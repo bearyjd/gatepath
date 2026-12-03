@@ -14,6 +14,13 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Added
 
+- **Android:** the system sign-in screen now detects a completed sign-in by
+  itself. While the login page is showing (and the screen is in the foreground)
+  it re-probes the network every ~2 s; two 204 answers in a row make it tell
+  Android to re-check the network, show "Signed in" and close. Previously Android
+  only re-checked after Dismiss, back or swipe-away, and otherwise took minutes
+  to notice. A venue that answers the probe with 204 before login can trigger an
+  early handoff; Android then re-checks and re-shows its sign-in notification.
 - **Android:** a sign-in log on the system sign-in screen. A "Log" button
   (between the title and Dismiss) and an "Export log" button on every status
   card export Gatepath's own step-by-step record of the sign-in: what Android
@@ -24,6 +31,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Fixed
 
+- **Android:** after logging in on the system sign-in screen the network is no
+  longer left flagged captive until the user taps Dismiss (see Added).
 - **Android:** the Tailscale exit-node check (a connection to
   `100.100.100.100:80`) now runs only when a VPN interface carries a
   Tailscale-range address (100.64.0.0/10 or `fd7a:115c:a1e0::/48`) or is named

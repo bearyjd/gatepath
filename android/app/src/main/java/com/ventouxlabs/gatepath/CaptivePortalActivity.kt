@@ -22,11 +22,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.ventouxlabs.gatepath.diag.LogRedaction
 import com.ventouxlabs.gatepath.diag.SignInTimeline
 import com.ventouxlabs.gatepath.diag.SignInTimelineStore
@@ -39,6 +45,7 @@ import com.ventouxlabs.gatepath.network.ConfinementState
 import com.ventouxlabs.gatepath.network.Lease
 import com.ventouxlabs.gatepath.network.PortalProbe
 import com.ventouxlabs.gatepath.network.ProbeResult
+import com.ventouxlabs.gatepath.network.SignInWatcher
 import com.ventouxlabs.gatepath.network.VpnDetector
 import com.ventouxlabs.gatepath.network.VpnKind
 import com.ventouxlabs.gatepath.network.androidPortalVerdict
@@ -54,6 +61,8 @@ import com.ventouxlabs.gatepath.ui.theme.GatepathTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -99,6 +108,16 @@ import javax.inject.Inject
  * A configuration change it does not handle in place (a language or font-size
  * switch) still rebuilds it; that rebuild answers nothing and leaves it to the
  * rebuilt screen.
+ * While the login page is showing (and only while this screen is STARTED, so
+ * never in the background) a [SignInWatcher] re-probes the network every ~2 s
+ * with the same probe `onCreate` uses. Two 204s in a row mean the portal let
+ * the user through: the screen reports [CaptivePortal.reportCaptivePortalDismissed]
+ * once (Dismiss, back and `onDestroy` then see it as already answered), shows a
+ * short "Signed in" confirmation and finishes. Android does not re-check on its
+ * own for minutes, so without this the user had to tap Dismiss. Known risk: a
+ * walled garden that allowlists the probe host answers 204 before login and
+ * causes a premature handoff. The cost is bounded: Android re-checks, and if
+ * the network is still captive it re-shows its sign-in notification.
  * If the process dies before `onDestroy` runs, nothing is answered and Android
  * re-checks on its own schedule. This activity never sends
  * [CaptivePortal.ignoreNetwork] ("the user rejects this network" — Android drops
@@ -129,6 +148,8 @@ class CaptivePortalActivity : ComponentActivity() {
 
     private var captivePortal: CaptivePortal? = null
     private var reported = false
+    private var signedIn by mutableStateOf(false)
+    private var watchJob: Job? = null
 
     /**
      * The lease this activity acquired in [onCreate], so [onDestroy] can
@@ -340,9 +361,12 @@ class CaptivePortalActivity : ComponentActivity() {
      */
     private fun render(state: ConfinementState, url: String?, network: Network, handoffUrl: String, vpnKind: VpnKind) {
         timeline?.record(if (url != null) "Showing the login page: ${LogRedaction.origin(url)}" else "Showing the '${state.schemaName}' card")
+        if (url != null) watchForSignIn(network)
         setContent {
             GatepathTheme {
-                if (url != null) {
+                if (signedIn) {
+                    SignedInConfirmation()
+                } else if (url != null) {
                     PortalScreen(
                         portalUrl = url,
                         network = network,
@@ -441,19 +465,71 @@ class CaptivePortalActivity : ComponentActivity() {
         }
     }
 
+    /** What the user sees for the moment between auto-detection and [finish]. */
+    @Composable
+    private fun SignedInConfirmation() {
+        Scaffold { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.signin_detected),
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+
+    /**
+     * Poll for sign-in while STARTED; [repeatOnLifecycle] cancels the probe loop
+     * when the screen stops and restarts it (fresh streak) when it returns.
+     * A second call while a watch is running, or after reporting, does nothing.
+     */
+    private fun watchForSignIn(network: Network) {
+        if (reported || watchJob?.isActive == true) return
+        val watcher = SignInWatcher(
+            probe = { withContext(Dispatchers.IO) { probe.probe(network, testUrl = monitor.probeUrl) } },
+        )
+        watchJob = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                watcher.awaitSignIn()
+                onSignInDetected()
+            }
+        }
+    }
+
+    private fun onSignInDetected() {
+        watchJob?.cancel()
+        if (!reportOnce("Sign-in detected: told Android to re-check the network")) return
+        signedIn = true
+        lifecycleScope.launch {
+            delay(SIGNED_IN_DISPLAY_MS)
+            finish()
+        }
+    }
+
+    /** Answers Android exactly once; false when something already did. */
+    private fun reportOnce(logLine: String): Boolean {
+        if (reported) return false
+        reported = true
+        captivePortal?.reportCaptivePortalDismissed()
+        timeline?.record(logLine)
+        return true
+    }
+
     /**
      * Tell the system the user signed in. The system re-validates the network
      * and clears the captive-portal flag. Subsequent connectivity goes
      * through the normal validated path.
      */
     private fun reportSignedIn() {
-        if (reported) {
-            finish()
-            return
-        }
-        reported = true
-        captivePortal?.reportCaptivePortalDismissed()
-        timeline?.record("Dismiss tapped: told Android to re-check the network")
+        reportOnce("Dismiss tapped: told Android to re-check the network")
         finish()
     }
 
@@ -566,5 +642,6 @@ class CaptivePortalActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "GatepathCaptive"
+        private const val SIGNED_IN_DISPLAY_MS = 1_500L
     }
 }
