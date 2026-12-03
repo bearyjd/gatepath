@@ -12,14 +12,16 @@ import kotlinx.coroutines.delay
  * [ProbeResult.Error] resets the streak; an Error does not count as a Portal.
  *
  * Probes are [intervalMs] apart, backing off to [slowIntervalMs] once
- * [slowAfterMs] of waiting has elapsed, and the watch gives up after
- * [maxDurationMs] of waiting so a stuck page does not poll forever.
+ * [slowAfterMs] has elapsed, and the watch gives up for good after
+ * [maxDurationMs] in total (probe time included, measured on [clock], a
+ * monotonic millisecond clock) so a stuck page does not poll forever. The
+ * budget and the "portal seen" fact survive cancel-and-restart of
+ * [awaitSignIn]; once exhausted it returns false immediately.
  *
  * [awaitSignIn] returns true on sign-in and false when it gave up. It is
  * cancellable (the caller's scope decides when polling is allowed, e.g. only
  * while the screen is visible); cancellation propagates and nothing is
- * reported. Elapsed time is the sum of the waits, not wall-clock, so [pause]
- * drives it in tests. No android.* types so the JVM test runner compiles it.
+ * reported. No android.* types so the JVM test runner compiles it.
  */
 class SignInWatcher(
     private val probe: suspend () -> ProbeResult,
@@ -29,25 +31,40 @@ class SignInWatcher(
     private val slowIntervalMs: Long = SLOW_INTERVAL_MS,
     private val slowAfterMs: Long = SLOW_AFTER_MS,
     private val maxDurationMs: Long = MAX_DURATION_MS,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    // Progress lives on the instance, not in awaitSignIn's locals: the caller
+    // cancels and restarts awaitSignIn whenever the screen stops and returns,
+    // and a restart must neither forget the portal nor get a fresh budget.
+    var probeCount = 0
+        private set
+    var portalSeenAtProbe: Int? = null
+        private set
+    private var startedAtMs: Long? = null
+    private var exhausted = false
+
     suspend fun awaitSignIn(): Boolean {
+        if (exhausted) return false
+        val startMs = startedAtMs ?: clock().also { startedAtMs = it }
         var streak = 0
-        var seenPortal = false
-        var elapsedMs = 0L
         while (true) {
+            probeCount++
             when (probe()) {
                 is ProbeResult.Portal -> {
-                    seenPortal = true
+                    if (portalSeenAtProbe == null) portalSeenAtProbe = probeCount
                     streak = 0
                 }
-                ProbeResult.Validated -> streak = if (seenPortal) streak + 1 else 0
+                ProbeResult.Validated -> streak = if (portalSeenAtProbe != null) streak + 1 else 0
                 is ProbeResult.Error -> streak = 0
             }
             if (streak >= requiredConsecutive) return true
+            val elapsedMs = clock() - startMs
             val wait = if (elapsedMs >= slowAfterMs) slowIntervalMs else intervalMs
-            if (elapsedMs + wait > maxDurationMs) return false
+            if (elapsedMs + wait > maxDurationMs) {
+                exhausted = true
+                return false
+            }
             pause(wait)
-            elapsedMs += wait
         }
     }
 

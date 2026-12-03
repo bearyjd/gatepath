@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -62,7 +63,6 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,9 +113,10 @@ import javax.inject.Inject
  * While the login page is showing for a venue whose first probe was a real
  * portal redirect (and only while this screen is STARTED, so never in the
  * background) a [SignInWatcher] re-probes the network every ~2 s (every 5 s
- * after the first minute, giving up after 10 minutes) with the same probe
+ * after the first minute, at most 10 minutes of watching in total) with the same probe
  * `onCreate` uses. Once it has seen the portal, two 204s in a row mean the
- * portal let the user through: the screen reports
+ * portal let the user through (a sign-in that clears while the screen is
+ * stopped is still detected on return): the screen reports
  * [CaptivePortal.reportCaptivePortalDismissed] once (Dismiss, back and
  * `onDestroy` then see it as already answered), shows a short "Signed in"
  * confirmation and finishes. Android does not re-check on its own for minutes,
@@ -155,6 +156,7 @@ class CaptivePortalActivity : ComponentActivity() {
     private var reported = false
     private var signedIn by mutableStateOf(false)
     private var watchJob: Job? = null
+    private var signInWatcher: SignInWatcher? = null
 
     /**
      * The lease this activity acquired in [onCreate], so [onDestroy] can
@@ -515,34 +517,47 @@ class CaptivePortalActivity : ComponentActivity() {
 
     /**
      * Poll for sign-in while STARTED; [repeatOnLifecycle] cancels the probe loop
-     * when the screen stops and restarts it (fresh streak) when it returns.
-     * A second call while a watch is running, or after reporting, does nothing.
+     * when the screen stops and restarts it when it returns. The watcher keeps
+     * its progress (portal seen, time budget) across those restarts, so a
+     * sign-in that clears while the screen is stopped is still detected on
+     * return, and the 10-minute budget is total, not per stint. A second call
+     * while a watch is running, or after reporting, does nothing.
      */
     private fun watchForSignIn(network: Network) {
         if (reported || watchJob?.isActive == true) return
-        val watcher = SignInWatcher(
+        val watcher = signInWatcher ?: SignInWatcher(
             probe = { withContext(Dispatchers.IO) { probe.probe(network, testUrl = monitor.probeUrl) } },
-        )
+            clock = SystemClock::elapsedRealtime,
+        ).also { signInWatcher = it }
         watchJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if (watcher.awaitSignIn()) {
-                    onSignInDetected()
+                    onSignInDetected(watcher)
                 } else {
-                    timeline?.record("Stopped watching for sign-in after 10 minutes; tap Dismiss when signed in")
-                    // Park until the screen stops: returning would restart this
-                    // block on the next STARTED and poll for another 10 minutes.
-                    awaitCancellation()
+                    timeline?.record("Stopped watching for sign-in after 10 minutes in total; tap Dismiss when signed in")
+                    // Cancelling the job (not just returning) stops
+                    // repeatOnLifecycle from re-entering this block on the next
+                    // START; the exhausted watcher would refuse anyway.
+                    watchJob?.cancel()
                 }
             }
         }
     }
 
-    private fun onSignInDetected() {
+    private fun onSignInDetected(watcher: SignInWatcher) {
         // Runs inside watchJob; cancelling it only takes effect at the next
         // suspension point, so everything below still runs to completion. It
         // stops repeatOnLifecycle from re-running the watcher on a later START.
         watchJob?.cancel()
-        if (!reportOnce("Sign-in detected: told Android to re-check the network")) return
+        // Integers only: no URL, header or response text goes in this line.
+        val portalAt = watcher.portalSeenAtProbe
+        if (!reportOnce(
+                "Sign-in detected after ${watcher.probeCount} probes (portal seen at probe $portalAt): " +
+                    "told Android to re-check the network",
+            )
+        ) {
+            return
+        }
         signedIn = true
         // A rebuild during this window (config change) cancels this scope;
         // the rebuilt screen sees the saved `reported` flag and finishes itself.

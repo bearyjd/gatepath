@@ -16,8 +16,9 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 - **Android:** the system sign-in screen now detects a completed sign-in by
   itself. While the login page is showing (and the screen is in the foreground)
-  it re-probes the network every ~2 s (every 5 s after the first minute, for at
-  most 10 minutes). Once a probe has been redirected to the portal, two 204
+  it re-probes the network every ~2 s (every 5 s after the first minute; at most
+  10 minutes of watching in total, and a sign-in that clears while the screen is
+  stopped is still detected on return). Once a probe has been redirected to the portal, two 204
   answers in a row make it tell Android to re-check the network, show "Signed
   in" and close. Previously Android only re-checked after Dismiss, back or
   swipe-away, and otherwise took minutes to notice, leaving the network flagged

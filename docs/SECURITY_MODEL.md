@@ -174,8 +174,9 @@ is written to disk or sent until the user exports.
   outcome (HTTP status, or the error reason and message), Android's captive
   flag, VPN interface names, whether Private DNS is strict, the
   classification, what was shown, card taps, page loads and failures,
-  refused certificates, off-domain hops, and what Gatepath told Android when
-  the screen closed.
+  refused certificates, off-domain hops, when the sign-in watcher detected a
+  completed sign-in or gave up (probe counts only, no URLs or headers), and what
+  Gatepath told Android when the screen closed.
 - **Stripped:** every known URL is reduced structurally to scheme + host
   (+ port) (`LogRedaction.origin`). Relative or unparseable URLs become a
   placeholder. Every line also passes a backstop (`LogRedaction.redact`). It
@@ -225,6 +226,19 @@ requests Gatepath originates on your behalf. Neither kind is the portal page.
 (`connectivitycheck.gstatic.com` on Android, `connectivity-check.ubuntu.com` on desktop)
 to decide whether a network is captive. Debug builds may retarget it so the e2e harness
 can aim at a mock (`AppModule.resolveProbeUrl`); release builds never do.
+
+On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated
+while the screen is STARTED and its sign-in watcher is armed, which happens only when the
+login page is shown for a network that was classified Confined because the initial probe
+was a portal redirect (not on the Unknown "try signing in anyway" page). The watcher sends
+repeated GETs to the same probe URL over the Wi-Fi network, every 2 s and every 5 s after
+the first minute, for at most 10 minutes of watching in total (the budget survives the
+screen stopping and returning; it is never restarted). The requests carry no extra headers
+or cookies, and the watcher itself holds no Wi-Fi pin. After at least one portal answer, two
+204 answers in a row make the screen call `CaptivePortal.reportCaptivePortalDismissed()`,
+which only asks Android to re-check the network, exactly like Dismiss, back or swipe-away.
+Gatepath never sends `ignoreNetwork` or use-as-is. A venue that answers 204 before login
+never triggers it.
 
 **2. The diagnostic battery.** Both platforms ship a battery now; each declares its probe
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
