@@ -157,13 +157,17 @@ class PortalLeaseGate<N : Any>(
         // be tested, so do not take one; the next re-check after the resume does.
         if (binding.isSuspended()) return LeaseRestore.UNAVAILABLE
         val acquired = binding.acquire(network, onLeaseDropped)
-        // Acquire first, release the stale lease after: it is then below the
-        // top, so releasing it never unbinds the process onto the default route.
-        stale?.let(binding::release)
         if (acquired == null) {
+            // Refused: releasing a stale lease that is the top would bind the
+            // next owner or null (the default route). Keep it for [close] and
+            // never move the process on a refusal.
+            lease = stale
             eligible = false
             return LeaseRestore.REFUSED
         }
+        // Acquire first, release the stale lease after: it is then below the
+        // top, so releasing it never unbinds the process onto the default route.
+        stale?.let(binding::release)
         if (!confirmedOrReleased(acquired)) return LeaseRestore.UNAVAILABLE
         lease = acquired
         return LeaseRestore.RESTORED

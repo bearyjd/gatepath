@@ -395,6 +395,23 @@ class PortalLeaseGateTest {
     }
 
     @Test
+    fun `a refused replacement never moves the process off the stale lease's route`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val gate = PortalLeaseGate(binding, wifi)
+        staleOnlyLease(binder, binding, gate)
+        val callsBefore = binder.calls.size
+        binder.refuse(wifi)
+
+        assertEquals(LeaseRestore.REFUSED, gate.restoreIfLost())
+
+        // Releasing the stale top lease would bind the (empty) stack's null, i.e. the default route.
+        assertEquals(listOf<Net?>(wifi), binder.calls.drop(callsBefore))
+        assertFalse(gate.isHeld)
+        assertEquals(LeaseRestore.NOT_HELD, gate.restoreIfLost())
+    }
+
+    @Test
     fun `an unconfirmable replacement is released and the stale lease with it`() {
         val binder = FakeBinder()
         val binding = ProcessBinding(binder)
