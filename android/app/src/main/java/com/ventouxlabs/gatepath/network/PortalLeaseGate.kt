@@ -3,9 +3,25 @@ package com.ventouxlabs.gatepath.network
 /** A portal screen's hold on the Wi-Fi pin, as `PinLifecycle` drives it; see [PortalLeaseGate]. */
 interface PinGate {
     val isHeld: Boolean
-    fun open(): Boolean
+    fun open(): LeaseOpen
     fun restoreIfLost(): LeaseRestore
     fun close()
+}
+
+/** What [PortalLeaseGate.open] found. */
+enum class LeaseOpen {
+    /** The lease is granted (and bound, or deferred to the resume while suspended). */
+    GRANTED,
+
+    /**
+     * Temporary contention: a [ProcessBinding.borrow] of another network held the
+     * process, so the new lease was released unbound. The gate stays eligible;
+     * [PortalLeaseGate.restoreIfLost] tries again.
+     */
+    CONTENDED,
+
+    /** The bind was refused (or could not be confirmed outside a borrow). Final for this gate. */
+    REFUSED,
 }
 
 /** What [PortalLeaseGate.restoreIfLost] found, and what it did about it. */
@@ -78,9 +94,9 @@ enum class LeaseRestore {
  * bound" means exactly a borrow of another network or a suspended binding. A
  * suspended [open] keeps its deferred lease and returns true (the resume binds
  * it, or refuses and drops it, calling [onLeaseDropped]); [isHeld] stays false
- * until then. A borrow at [open] is still treated as a refusal (it has no
- * retry path), while [restoreIfLost] reports
- * [LeaseRestore.UNAVAILABLE] and stays eligible to try again. When the
+ * until then. A borrow at [open] is [LeaseOpen.CONTENDED] and
+ * [restoreIfLost] reports [LeaseRestore.UNAVAILABLE]; either way the gate
+ * stays eligible to try again. When the
  * monitor's probe borrows the gate's own network (the production case) the
  * process is already bound to it and this confirms. A deferred re-bind
  * refused when a borrow ends drops the lease, so [isHeld] goes false and the
@@ -123,15 +139,23 @@ class PortalLeaseGate<N : Any>(
     override val isHeld: Boolean
         get() = lease?.let(binding::isBound) == true
 
-    /** The first acquire. False when the bind is refused or unconfirmed; see the class KDoc. */
-    override fun open(): Boolean {
+    /** The first acquire; see [LeaseOpen] and the class KDoc. */
+    override fun open(): LeaseOpen {
         check(!opened) { "PortalLeaseGate.open() called twice" }
         opened = true
-        val acquired = binding.acquire(network, onLeaseDropped)
+        val acquired = binding.acquire(network, onLeaseDropped) ?: return LeaseOpen.REFUSED
         // Suspended: the bind is deferred to the resume, not refused; keep the lease for it.
-        lease = acquired?.takeIf { binding.isSuspended() || confirmedOrReleased(it) }
-        eligible = lease != null
-        return eligible
+        if (binding.isSuspended() || binding.isBound(acquired)) {
+            lease = acquired
+            eligible = true
+            return LeaseOpen.GRANTED
+        }
+        // Unbound outside a suspension: a borrow of another network is contention;
+        // anything else (current() failing) cannot be confirmed, so fail closed.
+        val contended = binding.isBorrowing()
+        binding.release(acquired)
+        eligible = contended
+        return if (contended) LeaseOpen.CONTENDED else LeaseOpen.REFUSED
     }
 
     /**

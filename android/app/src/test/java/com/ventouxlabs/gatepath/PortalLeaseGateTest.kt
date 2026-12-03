@@ -1,5 +1,6 @@
 package com.ventouxlabs.gatepath
 
+import com.ventouxlabs.gatepath.network.LeaseOpen
 import com.ventouxlabs.gatepath.network.LeaseRestore
 import com.ventouxlabs.gatepath.network.NetworkBinder
 import com.ventouxlabs.gatepath.network.PortalLeaseGate
@@ -56,7 +57,7 @@ class PortalLeaseGateTest {
         val binding = ProcessBinding(binder)
         val gate = PortalLeaseGate(binding, wifi)
 
-        assertTrue(gate.open())
+        assertEquals(LeaseOpen.GRANTED, gate.open())
         assertTrue(gate.isHeld)
         assertEquals(wifi, binding.current())
     }
@@ -66,7 +67,7 @@ class PortalLeaseGateTest {
         val binder = FakeBinder().apply { refuse(wifi) }
         val gate = PortalLeaseGate(ProcessBinding(binder), wifi)
 
-        assertFalse(gate.open())
+        assertEquals(LeaseOpen.REFUSED, gate.open())
         assertFalse(gate.isHeld)
         val callsAfterOpen = binder.calls.toList()
 
@@ -248,17 +249,30 @@ class PortalLeaseGateTest {
     }
 
     @Test
-    fun `open during a borrow of another network fails closed`() = runTest {
-        val binder = FakeBinder().apply { refuse(wifi) }
+    fun `open during a borrow of another network is contention, not a refusal`() = runTest {
+        val binder = FakeBinder()
         val binding = ProcessBinding(binder)
         val gate = PortalLeaseGate(binding, wifi)
 
-        var opened: Boolean? = null
+        var opened: LeaseOpen? = null
         binding.borrow(Net(3)) { opened = gate.open() }
 
-        assertEquals(false, opened)
+        assertEquals(LeaseOpen.CONTENDED, opened)
         assertFalse(gate.isHeld)
         assertNull(binding.current())
+        // Still eligible: the retry binds once the borrow has ended.
+        assertEquals(LeaseRestore.RESTORED, gate.restoreIfLost())
+        assertTrue(gate.isHeld)
+        assertEquals(wifi, binding.current())
+    }
+
+    @Test
+    fun `a refused bind at open outside a borrow is a refusal, not contention`() {
+        val binder = FakeBinder().apply { refuse(wifi) }
+        val gate = PortalLeaseGate(ProcessBinding(binder), wifi)
+
+        assertEquals(LeaseOpen.REFUSED, gate.open())
+        assertEquals(LeaseRestore.NOT_HELD, gate.restoreIfLost())
     }
 
     @Test
@@ -436,7 +450,7 @@ class PortalLeaseGateTest {
         val gate = PortalLeaseGate(binding, wifi)
         binder.throwOnCurrent = true
 
-        assertFalse(gate.open())
+        assertEquals(LeaseOpen.REFUSED, gate.open())
         assertFalse(gate.isHeld)
         // Released, not orphaned: the stack emptied and the process unbound.
         assertEquals(listOf(wifi, null), binder.calls)
@@ -449,7 +463,7 @@ class PortalLeaseGateTest {
         val binder = FakeBinder()
         val binding = ProcessBinding(binder)
         val gate = PortalLeaseGate(binding, wifi)
-        assertTrue(gate.open())
+        assertEquals(LeaseOpen.GRANTED, gate.open())
 
         binding.suspendBinding()
         assertFalse(gate.isHeld)
@@ -470,7 +484,7 @@ class PortalLeaseGateTest {
         val binder = FakeBinder()
         val binding = ProcessBinding(binder)
         val gate = PortalLeaseGate(binding, wifi)
-        assertTrue(gate.open())
+        assertEquals(LeaseOpen.GRANTED, gate.open())
         binding.suspendBinding()
 
         binding.resumeBinding()
@@ -487,7 +501,7 @@ class PortalLeaseGateTest {
         val gate = PortalLeaseGate(binding, wifi)
 
         // Not a refusal: the bind is deferred to the resume, not refused.
-        assertTrue(gate.open())
+        assertEquals(LeaseOpen.GRANTED, gate.open())
         assertFalse(gate.isHeld)
 
         assertTrue(binding.resumeBinding())
@@ -500,7 +514,7 @@ class PortalLeaseGateTest {
         val binding = ProcessBinding(binder)
         var dropped = 0
         val gate = PortalLeaseGate(binding, wifi) { dropped++ }
-        assertTrue(gate.open())
+        assertEquals(LeaseOpen.GRANTED, gate.open())
         binding.suspendBinding()
         binder.refuse(wifi)
 

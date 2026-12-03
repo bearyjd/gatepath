@@ -1,5 +1,6 @@
 package com.ventouxlabs.gatepath
 
+import com.ventouxlabs.gatepath.network.LeaseOpen
 import com.ventouxlabs.gatepath.network.LeaseRestore
 import com.ventouxlabs.gatepath.network.NetworkBinder
 import com.ventouxlabs.gatepath.network.PinGate
@@ -11,6 +12,7 @@ import com.ventouxlabs.gatepath.ui.PinLifecycle
 import com.ventouxlabs.gatepath.ui.PinPage
 import com.ventouxlabs.gatepath.ui.PinRecovery
 import com.ventouxlabs.gatepath.ui.PinScheduler
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -129,9 +131,9 @@ class PinLifecycleTest {
         var opens = 0
         var closes = 0
         override val isHeld: Boolean get() = held
-        override fun open(): Boolean {
+        override fun open(): LeaseOpen {
             opens++
-            return held
+            return if (held) LeaseOpen.GRANTED else LeaseOpen.REFUSED
         }
         override fun restoreIfLost(): LeaseRestore {
             log?.add("restore")
@@ -675,5 +677,24 @@ class PinLifecycleTest {
         assertEquals(1, page.loads.size)
         assertEquals(1, events.failures.size)
         assertFalse(pin.requestAllowed(url))
+    }
+
+    @Test
+    fun `a screen started during a probe's borrow waits blank and loads once it ends`() = runTest {
+        binding.borrow(Net(3)) {
+            pin.onStart()
+            pin.attachNetwork(gate())
+        }
+
+        assertEquals(0, events.openRefusals)
+        assertFalse(pin.pinLost)
+        assertTrue(page.loads.isEmpty())
+        assertFalse(pin.requestAllowed(url))
+
+        scheduler.advance(PinLifecycle.CONTENTION_RETRY_MS)
+
+        assertEquals(listOf("load https://portal.example/"), page.loads)
+        assertTrue(events.failures.isEmpty())
+        assertTrue(pin.requestAllowed(url))
     }
 }

@@ -1,6 +1,7 @@
 package com.ventouxlabs.gatepath.ui
 
 import com.ventouxlabs.gatepath.network.LeaseRestore
+import com.ventouxlabs.gatepath.network.LeaseOpen
 import com.ventouxlabs.gatepath.network.PinGate
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -226,7 +227,7 @@ class PinLifecycle(
         gateOpened = true
         pinLost = false
         contentionRetries = 0
-        if (!opening.open()) {
+        if (opening.open() == LeaseOpen.REFUSED) {
             pinLost = true
             events.openRefused()
             return true
@@ -234,9 +235,9 @@ class PinLifecycle(
         if (lastLoadedUrl == null) {
             slot.publishNow(opening)
             // Opened while the app's binding is still suspended (the screen's
-            // ON_START can run before the process-level resume): the lease is
-            // granted but not bound yet, so wait blank like contention.
-            if (opening.isHeld) loadPortal() else recheck("opened before the binding resumed")
+            // ON_START can run before the process-level resume), or while a
+            // probe borrows another network: no pin yet, so wait blank and retry.
+            if (opening.isHeld) loadPortal() else recheck("opened before the pin was bound")
         } else {
             slot.publishAfterBlank(opening)
             if (publishPendingIfReady() == null) armDeadline()
