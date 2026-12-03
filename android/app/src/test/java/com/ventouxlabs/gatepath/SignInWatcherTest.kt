@@ -29,18 +29,43 @@ class SignInWatcherTest {
         }
     }
 
+    private val ok = ProbeResult.Validated
+
+    /** Runs the watcher to completion on virtual time; returns its verdict. */
+    private suspend fun run(probe: ScriptedProbe, watcher: SignInWatcher = SignInWatcher(probe = probe::probe)) =
+        watcher.awaitSignIn()
+
     @Test
-    fun `detects after two consecutive Validated results`() = runTest {
-        val probe = ScriptedProbe(listOf(portal, ProbeResult.Validated, ProbeResult.Validated)) { testScheduler.currentTime }
-        SignInWatcher(probe = probe::probe).awaitSignIn()
+    fun `Portal then two Validated reports sign-in`() = runTest {
+        val probe = ScriptedProbe(listOf(portal, ok, ok)) { testScheduler.currentTime }
+        assertTrue(run(probe))
         assertEquals(3, probe.callTimes.size)
     }
 
     @Test
-    fun `one Validated is not enough`() = runTest {
-        val probe = ScriptedProbe(listOf(ProbeResult.Validated, portal)) { testScheduler.currentTime }
+    fun `a venue that starts with 204s never reports`() = runTest {
+        val probe = ScriptedProbe(listOf(ok)) { testScheduler.currentTime }
         var detected = false
-        val job = launch { SignInWatcher(probe = probe::probe).awaitSignIn(); detected = true }
+        val job = launch { detected = SignInWatcher(probe = probe::probe).awaitSignIn() }
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(detected)
+        assertTrue(probe.callTimes.size > 5)
+        job.cancel()
+    }
+
+    @Test
+    fun `204s before the first Portal are ignored but a later Portal arms the watcher`() = runTest {
+        val probe = ScriptedProbe(listOf(ok, ok, ok, portal, ok, ok)) { testScheduler.currentTime }
+        assertTrue(run(probe))
+        assertEquals(6, probe.callTimes.size)
+    }
+
+    @Test
+    fun `one Validated after a Portal is not enough`() = runTest {
+        val probe = ScriptedProbe(listOf(portal, ok, portal)) { testScheduler.currentTime }
+        var detected = false
+        val job = launch { detected = SignInWatcher(probe = probe::probe).awaitSignIn() }
         advanceTimeBy(20_000)
         runCurrent()
         assertFalse(detected)
@@ -49,27 +74,34 @@ class SignInWatcherTest {
 
     @Test
     fun `a Portal between Validated results resets the streak`() = runTest {
-        val probe = ScriptedProbe(
-            listOf(ProbeResult.Validated, portal, ProbeResult.Validated, ProbeResult.Validated),
-        ) { testScheduler.currentTime }
-        SignInWatcher(probe = probe::probe).awaitSignIn()
-        assertEquals(4, probe.callTimes.size)
+        val probe = ScriptedProbe(listOf(portal, ok, portal, ok, ok)) { testScheduler.currentTime }
+        assertTrue(run(probe))
+        assertEquals(5, probe.callTimes.size)
     }
 
     @Test
-    fun `an Error between Validated results resets the streak`() = runTest {
-        val probe = ScriptedProbe(
-            listOf(ProbeResult.Validated, error, ProbeResult.Validated, ProbeResult.Validated),
-        ) { testScheduler.currentTime }
-        SignInWatcher(probe = probe::probe).awaitSignIn()
-        assertEquals(4, probe.callTimes.size)
+    fun `Portal then Validated, Error, Validated does not report on the third`() = runTest {
+        val probe = ScriptedProbe(listOf(portal, ok, error, ok, ok)) { testScheduler.currentTime }
+        assertTrue(run(probe))
+        assertEquals(5, probe.callTimes.size)
+    }
+
+    @Test
+    fun `an Error does not count as having seen the portal`() = runTest {
+        val probe = ScriptedProbe(listOf(error, ok, ok, ok)) { testScheduler.currentTime }
+        var detected = false
+        val job = launch { detected = SignInWatcher(probe = probe::probe).awaitSignIn() }
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(detected)
+        job.cancel()
     }
 
     @Test
     fun `never detects on Portal-only`() = runTest {
         val probe = ScriptedProbe(listOf(portal)) { testScheduler.currentTime }
         var detected = false
-        val job = launch { SignInWatcher(probe = probe::probe).awaitSignIn(); detected = true }
+        val job = launch { detected = SignInWatcher(probe = probe::probe).awaitSignIn() }
         advanceTimeBy(60_000)
         runCurrent()
         assertFalse(detected)
@@ -81,7 +113,7 @@ class SignInWatcherTest {
     fun `cancellation stops polling and does not report`() = runTest {
         val probe = ScriptedProbe(listOf(portal)) { testScheduler.currentTime }
         var detected = false
-        val job = launch { SignInWatcher(probe = probe::probe).awaitSignIn(); detected = true }
+        val job = launch { detected = SignInWatcher(probe = probe::probe).awaitSignIn() }
         advanceTimeBy(5_000)
         runCurrent()
         job.cancel()
@@ -95,14 +127,35 @@ class SignInWatcherTest {
 
     @Test
     fun `probes are spaced by the interval`() = runTest {
-        val probe = ScriptedProbe(listOf(ProbeResult.Validated)) { testScheduler.currentTime }
-        SignInWatcher(probe = probe::probe, intervalMs = 2_000).awaitSignIn()
-        assertEquals(listOf(0L, 2_000L), probe.callTimes)
+        val probe = ScriptedProbe(listOf(portal, ok)) { testScheduler.currentTime }
+        run(probe, SignInWatcher(probe = probe::probe, intervalMs = 2_000))
+        assertEquals(listOf(0L, 2_000L, 4_000L), probe.callTimes)
     }
 
     @Test
-    fun `default interval is two seconds and needs two in a row`() {
-        assertEquals(2_000L, SignInWatcher.DEFAULT_INTERVAL_MS)
-        assertEquals(2, SignInWatcher.REQUIRED_CONSECUTIVE)
+    fun `interval backs off after the first minute`() = runTest {
+        val probe = ScriptedProbe(listOf(portal)) { testScheduler.currentTime }
+        val watcher = SignInWatcher(
+            probe = probe::probe, intervalMs = 2_000, slowIntervalMs = 5_000,
+            slowAfterMs = 10_000, maxDurationMs = 30_000,
+        )
+        val job = launch { watcher.awaitSignIn() }
+        advanceTimeBy(40_000)
+        runCurrent()
+        job.cancel()
+        assertEquals(listOf(0L, 2_000L, 4_000L, 6_000L, 8_000L, 10_000L, 15_000L, 20_000L, 25_000L, 30_000L), probe.callTimes)
+    }
+
+    @Test
+    fun `gives up after the maximum duration and reports false`() = runTest {
+        val probe = ScriptedProbe(listOf(portal)) { testScheduler.currentTime }
+        val watcher = SignInWatcher(probe = probe::probe, maxDurationMs = 10_000)
+        var result: Boolean? = null
+        val job = launch { result = watcher.awaitSignIn() }
+        advanceTimeBy(60_000)
+        runCurrent()
+        job.cancel()
+        assertEquals(false, result)
+        assertTrue(probe.callTimes.last() <= 10_000)
     }
 }

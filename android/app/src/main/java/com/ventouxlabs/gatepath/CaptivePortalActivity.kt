@@ -27,8 +27,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -62,6 +62,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,16 +109,20 @@ import javax.inject.Inject
  * A configuration change it does not handle in place (a language or font-size
  * switch) still rebuilds it; that rebuild answers nothing and leaves it to the
  * rebuilt screen.
- * While the login page is showing (and only while this screen is STARTED, so
- * never in the background) a [SignInWatcher] re-probes the network every ~2 s
- * with the same probe `onCreate` uses. Two 204s in a row mean the portal let
- * the user through: the screen reports [CaptivePortal.reportCaptivePortalDismissed]
- * once (Dismiss, back and `onDestroy` then see it as already answered), shows a
- * short "Signed in" confirmation and finishes. Android does not re-check on its
- * own for minutes, so without this the user had to tap Dismiss. Known risk: a
- * walled garden that allowlists the probe host answers 204 before login and
- * causes a premature handoff. The cost is bounded: Android re-checks, and if
- * the network is still captive it re-shows its sign-in notification.
+ *
+ * While the login page is showing for a venue whose first probe was a real
+ * portal redirect (and only while this screen is STARTED, so never in the
+ * background) a [SignInWatcher] re-probes the network every ~2 s (every 5 s
+ * after the first minute, giving up after 10 minutes) with the same probe
+ * `onCreate` uses. Once it has seen the portal, two 204s in a row mean the
+ * portal let the user through: the screen reports
+ * [CaptivePortal.reportCaptivePortalDismissed] once (Dismiss, back and
+ * `onDestroy` then see it as already answered), shows a short "Signed in"
+ * confirmation and finishes. Android does not re-check on its own for minutes,
+ * so without this the user had to tap Dismiss. A venue that answers the probe
+ * with 204 before login (a walled garden allowlisting the probe host) is never
+ * handed off by this watcher, and neither is the Unknown "try signing in
+ * anyway" page, whose own probe already saw a 204; the user taps Dismiss there.
  * If the process dies before `onDestroy` runs, nothing is answered and Android
  * re-checks on its own schedule. This activity never sends
  * [CaptivePortal.ignoreNetwork] ("the user rejects this network" — Android drops
@@ -184,6 +189,13 @@ class CaptivePortalActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Android was already told this sign-in is done, then a configuration
+        // change rebuilt the screen inside the "Signed in" window: just close.
+        if (savedInstanceState?.getBoolean(STATE_REPORTED) == true) {
+            finish()
+            return
+        }
 
         captivePortal = readCaptivePortalExtra(intent)
         // Nullable on purpose. Substituting the constant here would make the
@@ -317,7 +329,15 @@ class CaptivePortalActivity : ComponentActivity() {
                 ?: (state as? ConfinementState.Confined)?.portalUrl
                 ?: CONNECTIVITY_CHECK_URL
             val vpnKind = VpnKind.fromInterfaces(vpn.interfaces)
-            render(state, if (state is ConfinementState.Confined) handoffUrl else null, network, handoffUrl, vpnKind)
+            render(
+                state,
+                if (state is ConfinementState.Confined) handoffUrl else null,
+                network,
+                handoffUrl,
+                vpnKind,
+                // Only a probe that was itself redirected proves the venue intercepts it.
+                watchSignIn = state is ConfinementState.Confined && bound is ProbeResult.Portal,
+            )
         }
     }
 
@@ -359,9 +379,16 @@ class CaptivePortalActivity : ComponentActivity() {
      * the WebView: for those we know *why* the page cannot load, and opening
      * it would reproduce the blank screen this flow exists to prevent.
      */
-    private fun render(state: ConfinementState, url: String?, network: Network, handoffUrl: String, vpnKind: VpnKind) {
+    private fun render(
+        state: ConfinementState,
+        url: String?,
+        network: Network,
+        handoffUrl: String,
+        vpnKind: VpnKind,
+        watchSignIn: Boolean = false,
+    ) {
         timeline?.record(if (url != null) "Showing the login page: ${LogRedaction.origin(url)}" else "Showing the '${state.schemaName}' card")
-        if (url != null) watchForSignIn(network)
+        if (url != null && watchSignIn) watchForSignIn(network)
         setContent {
             GatepathTheme {
                 if (signedIn) {
@@ -415,7 +442,7 @@ class CaptivePortalActivity : ComponentActivity() {
                                     ConfinementAction.OPEN_NETWORK_SETTINGS ->
                                         startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                                     ConfinementAction.SIGN_IN_HERE ->
-                                        render(state, handoffUrl, network, handoffUrl, vpnKind)
+                                        render(state, handoffUrl, network, handoffUrl, vpnKind, watchSignIn = false)
                                     // Unreachable here: Unknown is the only
                                     // state whose default action is sharing,
                                     // and it is remapped above.
@@ -498,16 +525,27 @@ class CaptivePortalActivity : ComponentActivity() {
         )
         watchJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                watcher.awaitSignIn()
-                onSignInDetected()
+                if (watcher.awaitSignIn()) {
+                    onSignInDetected()
+                } else {
+                    timeline?.record("Stopped watching for sign-in after 10 minutes; tap Dismiss when signed in")
+                    // Park until the screen stops: returning would restart this
+                    // block on the next STARTED and poll for another 10 minutes.
+                    awaitCancellation()
+                }
             }
         }
     }
 
     private fun onSignInDetected() {
+        // Runs inside watchJob; cancelling it only takes effect at the next
+        // suspension point, so everything below still runs to completion. It
+        // stops repeatOnLifecycle from re-running the watcher on a later START.
         watchJob?.cancel()
         if (!reportOnce("Sign-in detected: told Android to re-check the network")) return
         signedIn = true
+        // A rebuild during this window (config change) cancels this scope;
+        // the rebuilt screen sees the saved `reported` flag and finishes itself.
         lifecycleScope.launch {
             delay(SIGNED_IN_DISPLAY_MS)
             finish()
@@ -559,6 +597,11 @@ class CaptivePortalActivity : ComponentActivity() {
                 exportInFlight = false
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_REPORTED, reported)
     }
 
     override fun onDestroy() {
@@ -643,5 +686,6 @@ class CaptivePortalActivity : ComponentActivity() {
     companion object {
         private const val TAG = "GatepathCaptive"
         private const val SIGNED_IN_DISPLAY_MS = 1_500L
+        private const val STATE_REPORTED = "reported"
     }
 }
