@@ -145,14 +145,22 @@ class PortalLeaseGate<N : Any>(
         opened = true
         val acquired = binding.acquire(network, onLeaseDropped) ?: return LeaseOpen.REFUSED
         // Suspended: the bind is deferred to the resume, not refused; keep the lease for it.
-        if (binding.isSuspended() || binding.isBound(acquired)) {
+        if (binding.isSuspended()) {
             lease = acquired
             eligible = true
             return LeaseOpen.GRANTED
         }
-        // Unbound outside a suspension: a borrow of another network is contention;
-        // anything else (current() failing) cannot be confirmed, so fail closed.
+        // Decide contention first, then confirm the bind: if the borrow ends in
+        // between, its re-bind makes the lease bound and it is granted, never
+        // released while on top. Unbound otherwise: a borrow of another network
+        // is contention; anything else (current() failing) cannot be confirmed,
+        // so fail closed.
         val contended = binding.isBorrowing()
+        if (binding.isBound(acquired)) {
+            lease = acquired
+            eligible = true
+            return LeaseOpen.GRANTED
+        }
         binding.release(acquired)
         eligible = contended
         return if (contended) LeaseOpen.CONTENDED else LeaseOpen.REFUSED
@@ -182,17 +190,21 @@ class PortalLeaseGate<N : Any>(
         if (binding.isSuspended()) return LeaseRestore.UNAVAILABLE
         val acquired = binding.acquire(network, onLeaseDropped)
         if (acquired == null) {
-            // Refused: releasing a stale lease that is the top would bind the
-            // next owner or null (the default route). Keep it for [close] and
-            // never move the process on a refusal.
+            // Refused: the stale lease is kept so restoreIfLost itself never
+            // moves the process. The caller's failClosed() unpublishes and
+            // blanks the page first, then close() releases it (which may
+            // re-apply the next owner or unbind, by design).
             lease = stale
             eligible = false
             return LeaseRestore.REFUSED
         }
-        // Acquire first, release the stale lease after: it is then below the
-        // top, so releasing it never unbinds the process onto the default route.
+        // Acquire first, release the stale lease after the new one is confirmed:
+        // it is then below the top, so releasing it never unbinds the process
+        // onto the default route. Unconfirmed: the new lease goes first, then
+        // the stale one, so nothing is orphaned.
+        val confirmed = confirmedOrReleased(acquired)
         stale?.let(binding::release)
-        if (!confirmedOrReleased(acquired)) return LeaseRestore.UNAVAILABLE
+        if (!confirmed) return LeaseRestore.UNAVAILABLE
         lease = acquired
         return LeaseRestore.RESTORED
     }

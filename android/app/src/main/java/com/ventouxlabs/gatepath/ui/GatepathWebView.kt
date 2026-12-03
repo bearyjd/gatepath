@@ -443,7 +443,7 @@ fun GatepathWebView(
             // pin already reported BIND_REFUSED, and a stopped screen loads
             // the current URL at its ON_START re-check.
             if (!pin.loadPortal()) {
-                Log.w(TAG, "skipping loadUrl for url change (${url.urlForLog()}): no held pin on a started screen")
+                Log.w(TAG, "skipping loadUrl for url change (${url.urlForLog()}): no held pin on a started screen, or the session ended")
             }
         }
     }
@@ -456,7 +456,7 @@ fun GatepathWebView(
         // retryable (see PortalLoadErrorText.isRetryable), so the guard in
         // loadPortal is a defensive backstop here.
         if (reloadToken > 0 && !pin.loadPortal()) {
-            Log.w(TAG, "skipping reload (${url.urlForLog()}): no held pin on a started screen")
+            Log.w(TAG, "skipping reload (${url.urlForLog()}): no held pin on a started screen, or the session ended")
         }
     }
 

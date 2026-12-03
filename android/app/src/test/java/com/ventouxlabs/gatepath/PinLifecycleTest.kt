@@ -130,10 +130,11 @@ class PinLifecycleTest {
     ) : PinGate {
         var opens = 0
         var closes = 0
+        var openResult: LeaseOpen? = null
         override val isHeld: Boolean get() = held
         override fun open(): LeaseOpen {
             opens++
-            return if (held) LeaseOpen.GRANTED else LeaseOpen.REFUSED
+            return openResult ?: if (held) LeaseOpen.GRANTED else LeaseOpen.REFUSED
         }
         override fun restoreIfLost(): LeaseRestore {
             log?.add("restore")
@@ -713,5 +714,21 @@ class PinLifecycleTest {
 
         assertEquals(1, page.loads.size)
         assertFalse(gated.loadPortal())
+    }
+
+    @Test
+    fun `contention at open that never clears exhausts the retries and fails closed`() {
+        val fake = FakeGate(held = false, restore = LeaseRestore.UNAVAILABLE)
+        fake.openResult = LeaseOpen.CONTENDED
+        pin.onStart()
+        pin.attachNetwork(fake)
+
+        scheduler.advance((PinRecovery.MAX_CONTENTION_RETRIES + 1) * PinLifecycle.CONTENTION_RETRY_MS)
+
+        assertEquals(0, events.openRefusals)
+        assertEquals(1, events.failures.size)
+        assertEquals(1, fake.closes)
+        assertTrue(pin.pinLost)
+        assertTrue(page.loads.isEmpty())
     }
 }

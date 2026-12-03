@@ -423,6 +423,16 @@ class PortalLeaseGateTest {
         assertEquals(listOf<Net?>(wifi), binder.calls.drop(callsBefore))
         assertFalse(gate.isHeld)
         assertEquals(LeaseRestore.NOT_HELD, gate.restoreIfLost())
+
+        // The kept stale lease is released by close (what failClosed does after blanking).
+        gate.close()
+        assertNull(binder.calls.last())
+        assertNull(binding.current())
+        // Nothing left on the owner stack: a fresh acquire is the only owner and release unbinds it.
+        binder.refuse(null)
+        val probe = requireNotNull(binding.acquire(Net(9)))
+        binding.release(probe)
+        assertNull(binding.current())
     }
 
     @Test
@@ -437,10 +447,13 @@ class PortalLeaseGateTest {
         assertEquals(LeaseRestore.UNAVAILABLE, gate.restoreIfLost())
 
         assertFalse(gate.isHeld)
-        // Nothing orphaned: a single unbind, at the very end.
+        // Nothing orphaned: a single unbind, at the very end. The stale lease
+        // is released only after the unconfirmed new one, so the new lease's
+        // release re-applies the stale one first (never the other way round).
         val after = binder.calls.drop(callsBefore)
         assertEquals(1, after.count { it == null })
         assertNull(after.last())
+        assertEquals(listOf<Net?>(wifi, wifi, null), after)
     }
 
     @Test
