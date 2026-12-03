@@ -1,23 +1,18 @@
 package com.ventouxlabs.gatepath.ui
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Network
 import android.net.Uri
-import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
-import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,35 +25,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ventouxlabs.gatepath.BuildConfig
 import com.ventouxlabs.gatepath.diag.CONSOLE_CAPTURE_FILE_NAME
 import com.ventouxlabs.gatepath.diag.CertSummary
 import com.ventouxlabs.gatepath.diag.ConsoleCaptureBuffer
 import com.ventouxlabs.gatepath.diag.ConsoleCaptureEntry
 import com.ventouxlabs.gatepath.diag.ConsoleCaptureFile
-import com.ventouxlabs.gatepath.diag.LogRedaction
 import com.ventouxlabs.gatepath.diag.SignInTimeline
 import com.ventouxlabs.gatepath.network.AndroidProcessBinding
-import com.ventouxlabs.gatepath.network.BlockedDomains
-import com.ventouxlabs.gatepath.network.Lease
+import com.ventouxlabs.gatepath.network.PortalLeaseGate
 import java.io.File
 import java.net.URI
 
 private const val TAG = "GatepathWebView"
-
-/**
- * Captive portal URLs commonly carry MAC addresses, gateway/WAN IPs, and
- * session IDs in query params (Sky Admin, Cisco Meraki, Aruba, etc.). In
- * release builds we log only the host so those identifiers don't end up in
- * logcat where any app with READ_LOGS on a rooted/dev device could read them.
- * Debug builds get the full URL since visibility is the whole point.
- */
-private fun Uri.forLog(): String =
-    if (BuildConfig.DEBUG) toString() else (host ?: "(no host)")
-
-private fun String.urlForLog(): String =
-    if (BuildConfig.DEBUG) this else runCatching { Uri.parse(this).host ?: "(no host)" }
-        .getOrDefault("(unparseable)")
 
 /**
  * Composable that hosts a security-hardened [WebView] bound to the captive-portal [Network].
@@ -66,13 +49,33 @@ private fun String.urlForLog(): String =
  * Security guarantees (per docs/SECURITY_MODEL.md):
  * - Traffic bound to [network] via a [ProcessBinding] lease — see that class's
  *   KDoc for the owner/borrower model this WebView participates in. A refused
- *   lease fails closed: no `loadUrl` call runs (at any of this composable's
- *   three load sites), and [onLoadError] is invoked with
+ *   lease fails closed: no `loadUrl` call runs (every load goes through
+ *   [PinLifecycle.loadPortal]), and [onLoadError] is invoked with
  *   [PortalLoadErrorKind.BIND_REFUSED] instead. This matters beyond the
  *   ordinary in-app flow — `CaptivePortalActivity`'s system-handoff entry
  *   point also composes this WebView, from `ConfinementState.Unknown`'s
  *   `BOUND_VALIDATED` carve-out, where a validated probe does not by itself
  *   guarantee the process-wide bind succeeded.
+ * - The lease is held through a [PortalLeaseGate], and the pin sequencing
+ *   lives in [PinLifecycle] (pure Kotlin, unit-tested): every load and every
+ *   acquire needs a started screen and the current, published gate, and a
+ *   load needs its pin held right now, not merely granted once (the
+ *   whole-app-background watchdog clears every lease without telling its
+ *   holder, issue #189). The same check gates every request the page makes:
+ *   `shouldInterceptRequest` answers an empty 503 to everything but a blank
+ *   page while the pin is not held ([PinnedRequestPolicy]; check-then-connect,
+ *   and WebSockets and redirect hops are not individually covered), and
+ *   service-worker fetches get the same answer ([PinServiceWorkerClient]).
+ *   When this screen stops, the blank is requested before the background
+ *   watchdog can release the lease (requested, not guaranteed committed), and
+ *   the portal URL is reloaded when the screen comes back with the pin held
+ *   (form state is lost). On ON_START/ON_RESUME the lease is re-checked
+ *   ([PinRecovery]): a borrow of another network keeps the page blank and
+ *   retries (capped); a refusal blanks the page and then [onLoadError] gets
+ *   [PortalLoadErrorKind.BIND_REFUSED]. Disposal and a network replacement
+ *   blank the page before the lease is released, and a replacement's gate is
+ *   not consulted until the latest blank commits ([GateSlot]), or fails
+ *   closed after a deadline.
  * - JavaScript enabled (required for most portal pages); all other risky settings disabled.
  * - Cookies and DOM storage ENABLED for the session (portals require them for
  *   sign-in), but session-scoped: wiped on dispose along with cache and history.
@@ -122,18 +125,11 @@ fun GatepathWebView(
     val loadStarted by rememberUpdatedState(onLoadStarted)
     val loadError by rememberUpdatedState(onLoadError)
     val currentTimeline by rememberUpdatedState(timeline)
-    val webViewClient = remember(portalHost) {
-        buildWebViewClient(
-            portalHost,
-            { blockedNavigation() },
-            { blockedResource() },
-            { tlsCertErrorBypassed() },
-            { summary -> certSummary(summary) },
-            { loadStarted() },
-            { error -> loadError(error) },
-            timeline = { currentTimeline },
-        )
-    }
+    val currentUrl by rememberUpdatedState(url)
+    // Read live by the pin events below, so a fail-closed report after a URL
+    // change names the current portal host, not the one first composed.
+    val currentPortalHost by rememberUpdatedState(portalHost)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val consoleCapture = remember { ConsoleCaptureBuffer() }
     var sessionStartElapsedMs by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
@@ -251,19 +247,104 @@ fun GatepathWebView(
         }
     }
 
+    // The pin sequencing (issue #189): every load, every acquire and the
+    // blank/replacement/deadline ordering live in PinLifecycle, which is
+    // unit-tested. This only adapts the WebView, the main Handler and the
+    // reporting to it.
+    val handler = remember(webView) { Handler(Looper.getMainLooper()) }
+    val pin = remember(webView, handler) {
+        fun bindRefused(detail: String) = loadError(
+            PortalLoadError(kind = PortalLoadErrorKind.BIND_REFUSED, host = currentPortalHost, technicalDetail = detail),
+        )
+        PinLifecycle(
+            page = object : PinPage {
+                // Timers are process-global and may still be paused from the
+                // last time the whole app left the foreground; a load only
+                // runs with the pin held, so the page may run.
+                override fun load(url: String) {
+                    webView.resumeTimers()
+                    webView.loadUrl(url)
+                }
+
+                override fun loadBlank(blankUrl: String) {
+                    webView.stopLoading()
+                    webView.loadUrl(blankUrl)
+                }
+
+                override fun stopLoading() = webView.stopLoading()
+                override fun pauseTimers() = webView.pauseTimers()
+                override fun resumeTimers() = webView.resumeTimers()
+            },
+            scheduler = { delayMs, action ->
+                val runnable = Runnable(action)
+                handler.postDelayed(runnable, delayMs)
+                val cancel: () -> Unit = { handler.removeCallbacks(runnable) }
+                cancel
+            },
+            events = object : PinEvents {
+                override fun openRefused() {
+                    Log.w(TAG, "Wi-Fi pin refused at open; not loading: WebView traffic must not follow an unconfirmed route")
+                    currentTimeline?.record("WebView: Wi-Fi pin refused, page not loaded (fails closed)")
+                    bindRefused("acquire refused")
+                }
+
+                override fun failedClosed(detail: String) {
+                    Log.w(TAG, "Wi-Fi pin lost and not restored ($detail); page blanked (fails closed)")
+                    currentTimeline?.record(
+                        "WebView: Wi-Fi pin lost and could not be restored (a VPN refusing it, " +
+                            "or the Wi-Fi gone); page blanked (fails closed)",
+                    )
+                    bindRefused(detail)
+                }
+
+                override fun restored(trigger: String) {
+                    Log.i(TAG, "Wi-Fi pin restored ($trigger)")
+                    currentTimeline?.record("WebView: Wi-Fi pin restored after Gatepath returned to the foreground")
+                }
+
+                override fun loadSkipped(reason: String) {
+                    Log.d(TAG, "Load skipped: $reason")
+                }
+            },
+            url = { currentUrl },
+        )
+    }
+
+    // Process-wide service-worker client (installed once) plus this screen's
+    // registration: service-worker fetches never reach the client below.
+    DisposableEffect(pin) {
+        PinServiceWorkerClient.install()
+        val pinHeld = { pin.slot.get()?.isHeld == true }
+        PinServiceWorkerClient.pin.register(pinHeld)
+        onDispose {
+            PinServiceWorkerClient.pin.unregister(pinHeld)
+            // Queued rechecks and lease-drop callbacks must not outlive the
+            // screen. Compose disposes effects in reverse order, so this runs
+            // after the network effect's detach.
+            handler.removeCallbacksAndMessages(null)
+        }
+    }
+
+    val webViewClient = remember(portalHost, pin) {
+        buildWebViewClient(
+            portalHost,
+            pin,
+            { blockedNavigation() },
+            { blockedResource() },
+            { tlsCertErrorBypassed() },
+            { summary -> certSummary(summary) },
+            { loadStarted() },
+            { error -> loadError(error) },
+            timeline = { currentTimeline },
+        )
+    }
+
     // Assign after every composition so a same-network URL change installs
     // its host-bound client before the effects below drive loadUrl.
     SideEffect { webView.webViewClient = webViewClient }
 
-    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
-    // Non-null only while this composition holds a lease on `network`. Every
-    // loadUrl site below checks this instead of assuming a lease was granted
-    // — see DisposableEffect(network) for why a refusal must fail closed
-    // rather than silently load over whatever route happens to be bound.
-    var lease by remember { mutableStateOf<Lease<Network>?>(null) }
-
     DisposableEffect(network) {
-        // A null lease means ProcessBinding's own bind was refused (e.g.
+        // A refused open means ProcessBinding's own bind was refused (e.g.
         // EPERM under a secure VPN). This IS reachable in production: a
         // WebView is not only composed from ConfinementState.Confined — the
         // system-handoff entry point (CaptivePortalActivity.render()) also
@@ -273,30 +354,61 @@ fun GatepathWebView(
         // not guarantee the process-wide bind itself succeeded. Loading the
         // page anyway would route it over whichever route is currently bound
         // — likely a VPN's default route — which is the exact leak this app
-        // exists to prevent, so this fails closed instead: no loadUrl runs,
-        // and the caller is told via onLoadError(BIND_REFUSED).
-        val acquiredLease = processBinding.acquire(network)
-        lease = acquiredLease
-        if (acquiredLease == null) {
-            Log.w(TAG, "processBinding.acquire($network) refused; not loading — WebView traffic must not follow an unconfirmed route")
-            timeline?.record("WebView: Wi-Fi pin refused, page not loaded (fails closed)")
-            onLoadError(
-                PortalLoadError(
-                    kind = PortalLoadErrorKind.BIND_REFUSED,
-                    host = portalHost,
-                    technicalDetail = "acquire($network) refused",
-                ),
-            )
-        } else {
-            webView.loadUrl(url)
-            lastLoadedUrl = url
-        }
+        // exists to prevent, so PinLifecycle fails closed instead: no loadUrl
+        // runs, and the caller is told via onLoadError(BIND_REFUSED).
+        //
+        // Each network gets its own PortalLeaseGate: a replacement never
+        // inherits the previous gate's lease. It is opened only on a started
+        // screen (here if started, else at ON_START), and when an earlier
+        // document exists it stays unpublished until the latest blank commits.
+        pin.attachNetwork(PortalLeaseGate(processBinding, network, pin::leaseDropped))
 
         onDispose {
-            acquiredLease?.let(processBinding::release)
-            lease = null
-            clearPortalSessionState(webView)
-            flushConsoleCapture(context, consoleCapture)
+            // PinLifecycle unpublishes, blanks, then closes the lease (even if
+            // blanking throws); the session state is cleared regardless.
+            try {
+                pin.detachNetwork()
+            } finally {
+                clearPortalSessionState(webView)
+                flushConsoleCapture(context, consoleCapture)
+            }
+        }
+    }
+
+    // The background watchdog (GatepathApplication) releases every lease when
+    // the whole app leaves the foreground (ProcessLifecycleOwner's ON_STOP,
+    // dispatched in the same main-thread message as its ON_PAUSE, about
+    // 700 ms after the last activity pauses, or with no delay at all when the
+    // last activity has already stopped by then), and binds the process to
+    // null: from then on a live page's traffic would follow the default
+    // route, a covering VPN or cellular (issue #189). So this screen's own
+    // ON_STOP requests the blank (the last point before the release; loadUrl
+    // is asynchronous, so the blank may not have committed when the release
+    // runs, and the request interceptor is what refuses the rest); the whole
+    // app pausing stops the current load and pauses the page's timers; and
+    // ON_START/ON_RESUME re-check the pin (PinLifecycle, PinRecovery). Never
+    // on the release itself, and never from a stopped screen, so a WebView in
+    // an activity below cannot re-bind itself on top.
+    DisposableEffect(lifecycleOwner, pin) {
+        val screenObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> pin.onStart()
+                Lifecycle.Event.ON_RESUME -> pin.onResume()
+                Lifecycle.Event.ON_STOP -> pin.onStop()
+                else -> Unit
+            }
+        }
+        val appObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) pin.onAppPaused()
+        }
+        // addObserver replays ON_START/ON_RESUME synchronously when the screen
+        // is already started; that is what opens the first network's gate.
+        lifecycleOwner.lifecycle.addObserver(screenObserver)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(appObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(screenObserver)
+            ProcessLifecycleOwner.get().lifecycle.removeObserver(appObserver)
+            pin.onScreenDetached()
         }
     }
 
@@ -312,7 +424,7 @@ fun GatepathWebView(
         // far as the user's concerned, so clear the previous page's cookies /
         // DOM storage first — same as the network-change path — rather than
         // letting the old portal's session state bleed into the new one.
-        if (url != lastLoadedUrl) {
+        if (url != pin.lastLoadedUrl) {
             clearPortalSessionState(webView)
             // Flush the outgoing page's messages before clearing the buffer for
             // the new one, and reset offsetMs's baseline — otherwise the next
@@ -321,14 +433,11 @@ fun GatepathWebView(
             flushConsoleCapture(context, consoleCapture)
             consoleCapture.clear()
             sessionStartElapsedMs = SystemClock.elapsedRealtime()
-            // No held lease means DisposableEffect(network) already reported
-            // BIND_REFUSED and is showing the error card; loading a new URL
-            // over an unconfirmed route would defeat that fail-closed check.
-            if (lease != null) {
-                webView.loadUrl(url)
-                lastLoadedUrl = url
-            } else {
-                Log.w(TAG, "skipping loadUrl for url change ($url): no held lease")
+            // Without a held pin on a started screen nothing loads: a refused
+            // pin already reported BIND_REFUSED, and a stopped screen loads
+            // the current URL at its ON_START re-check.
+            if (!pin.loadPortal()) {
+                Log.w(TAG, "skipping loadUrl for url change (${url.urlForLog()}): no held pin on a started screen")
             }
         }
     }
@@ -337,18 +446,11 @@ fun GatepathWebView(
         // Skip the initial composition — DisposableEffect(network) already
         // issued the first load. Re-drive the original portal URL rather than
         // calling reload(), which would re-fetch whatever (often blank)
-        // document the failed load left behind.
-        if (reloadToken > 0) {
-            // Same fail-closed check as above: a BIND_REFUSED error is not
-            // retryable (see PortalLoadErrorText.isRetryable) precisely
-            // because nothing here re-attempts the lease, so this branch is
-            // a defensive backstop rather than something the UI can trigger.
-            if (lease != null) {
-                webView.loadUrl(url)
-                lastLoadedUrl = url
-            } else {
-                Log.w(TAG, "skipping reload ($url): no held lease")
-            }
+        // document the failed load left behind. A BIND_REFUSED error is not
+        // retryable (see PortalLoadErrorText.isRetryable), so the guard in
+        // loadPortal is a defensive backstop here.
+        if (reloadToken > 0 && !pin.loadPortal()) {
+            Log.w(TAG, "skipping reload (${url.urlForLog()}): no held pin on a started screen")
         }
     }
 
@@ -394,199 +496,4 @@ private fun clearPortalSessionState(webView: WebView) {
     CookieManager.getInstance().flush()
     webView.clearFormData()
     WebStorage.getInstance().deleteAllData()
-}
-
-/**
- * Everything about the certificate that is safe to export: the error class,
- * validity window, whether it is self-signed, and a SHA-256 fingerprint. The
- * subject and issuer are gateway-authored text and stay on the device.
- */
-private fun summarise(error: SslError): CertSummary {
-    val cert = error.certificate
-        ?: return CertSummary.of(error.primaryError, null, null, false, null)
-    val x509 = runCatching { cert.x509Certificate }.getOrNull()
-    val subject = runCatching { cert.issuedTo?.dName }.getOrNull()
-    val issuer = runCatching { cert.issuedBy?.dName }.getOrNull()
-    return CertSummary.of(
-        primaryError = error.primaryError,
-        notBefore = cert.validNotBeforeDate?.time,
-        notAfter = cert.validNotAfterDate?.time,
-        // Two absent names are not evidence of self-signing — only a real
-        // subject that equals the issuer is. Comparing nulls would report
-        // `selfSigned` for a certificate we learned nothing about.
-        subjectEqualsIssuer = subject != null && subject == issuer,
-        derEncoded = runCatching { x509?.encoded }.getOrNull(),
-    )
-}
-
-private fun buildWebViewClient(
-    portalHost: String,
-    onBlockedNavigation: () -> Unit,
-    onBlockedResource: () -> Unit,
-    onTlsCertErrorBypassed: () -> Unit,
-    onCertSummary: (CertSummary) -> Unit,
-    onLoadStarted: () -> Unit,
-    onLoadError: (PortalLoadError) -> Unit,
-    timeline: () -> SignInTimeline?,
-): WebViewClient = object : WebViewClient() {
-
-    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-        Log.d(TAG, "Page started: ${url.urlForLog()}")
-        timeline()?.record("Page started: ${LogRedaction.origin(url)}")
-        // A new main-frame load is underway: clear any error overlay so a
-        // successful retry (or a gateway redirect that finally works) shows
-        // the page instead of a stale failure.
-        onLoadStarted()
-    }
-
-    override fun onPageFinished(view: WebView, url: String) {
-        Log.d(TAG, "Page finished: ${url.urlForLog()}")
-        timeline()?.record("Page finished: ${LogRedaction.origin(url)}")
-    }
-
-    override fun onReceivedError(
-        view: WebView,
-        request: WebResourceRequest,
-        error: WebResourceError,
-    ) {
-        // Without this log, captive-portal load failures (DNS, EPERM via the
-        // sandboxed WebView process, TLS cert error, redirect loop, etc.)
-        // silently produce a blank page.
-        Log.w(
-            TAG,
-            "onReceivedError ${request.url.forLog()}: code=${error.errorCode} desc=${error.description} " +
-                "isMainFrame=${request.isForMainFrame}",
-        )
-        // Subresource failures are routine on captive splash pages (blocked
-        // trackers, absent CDNs) and the page still renders — only a
-        // main-frame failure means the user is looking at a blank screen.
-        if (!request.isForMainFrame) return
-        timeline()?.record("Page failed to load: ${LogRedaction.origin(request.url.toString())} (code=${error.errorCode} ${error.description})")
-        onLoadError(
-            PortalLoadError(
-                kind = PortalLoadErrorKind.fromWebViewErrorCode(error.errorCode),
-                host = runCatching { request.url.host ?: "" }.getOrDefault(""),
-                technicalDetail = "code=${error.errorCode} desc=${error.description}",
-            ),
-        )
-    }
-
-    override fun onReceivedHttpError(
-        view: WebView,
-        request: WebResourceRequest,
-        errorResponse: WebResourceResponse,
-    ) {
-        Log.w(
-            TAG,
-            "onReceivedHttpError ${request.url.forLog()}: status=${errorResponse.statusCode} " +
-                "reason=${errorResponse.reasonPhrase} isMainFrame=${request.isForMainFrame}",
-        )
-    }
-
-    // Captive-portal gateways routinely terminate their local login page with
-    // a self-signed cert, an expired cert, or a cert whose CN is the gateway's
-    // RFC1918 IP rather than a real hostname — none of which chain to a
-    // trusted root. The unoverridden WebViewClient default is
-    // handler.cancel(), which aborts the load with NO onReceivedError
-    // callback and no visible message: the WebView is just left blank. That
-    // silent-white-screen failure mode is what this override exists to close.
-    //
-    // The bypass is scoped to the portal host (and its subdomains) — see
-    // [SslErrorPolicy] for why proceeding unconditionally would be unsafe
-    // here: off-domain navigation is deliberately unblocked below, so a
-    // hostile gateway could otherwise steer the page to any host and MITM it
-    // with an untrusted cert.
-    override fun onReceivedSslError(
-        view: WebView,
-        handler: SslErrorHandler,
-        error: SslError,
-    ) {
-        val errorHost = runCatching { Uri.parse(error.url).host ?: "" }.getOrDefault("")
-        val proceed = SslErrorPolicy.shouldProceed(errorHost, portalHost)
-        Log.w(
-            TAG,
-            "onReceivedSslError ${error.url.urlForLog()}: primaryError=${error.primaryError} " +
-                "— ${if (proceed) "proceeding (portal host, cert errors expected)" else "cancelling (off-domain host=$errorHost, portal host=$portalHost)"}",
-        )
-        // Recorded whether or not we proceed: a refused certificate is the
-        // more interesting one to have in the evidence bundle.
-        onCertSummary(summarise(error))
-        if (proceed) {
-            onTlsCertErrorBypassed()
-            handler.proceed()
-        } else {
-            handler.cancel()
-            timeline()?.record("Certificate refused for $errorHost (primaryError=${error.primaryError})")
-            // cancel() fires no onReceivedError, so without this the refusal
-            // is exactly the silent white screen this whole flow exists to
-            // stop — just with a different cause.
-            onLoadError(
-                PortalLoadError(
-                    kind = PortalLoadErrorKind.CERT_REJECTED,
-                    host = errorHost,
-                    technicalDetail = "primaryError=${error.primaryError}",
-                ),
-            )
-        }
-    }
-
-    override fun shouldOverrideUrlLoading(
-        view: WebView,
-        request: WebResourceRequest,
-    ): Boolean {
-        val requestHost = runCatching { request.url.host ?: "" }.getOrDefault("")
-        val isSameOrigin = WebViewHostMatching.isSameOriginHost(requestHost, portalHost)
-        // Cisco Meraki, UniFi, Cisco ISE, and several other captive
-        // vendors POST the "Continue" / sign-in form to a backend on a
-        // DIFFERENT host than the splash page (eg splash on the AP IP,
-        // grant POST to n143.network-auth.com). Hard-blocking off-domain
-        // navigation cancelled those form submits → user saw "nothing
-        // happens" on Continue. Stock Android captive handler allows
-        // these navigations; we now match that.
-        //
-        // We still count off-domain navigations so the audit log records
-        // them, but we let the WebView follow them. Tracker subresources
-        // are handled the same way by shouldInterceptRequest below:
-        // observed and counted, not blocked. Nothing here cancels a
-        // request — see SECURITY_MODEL.md "Caveat — tracker-resource
-        // requests are logged, not blocked, on both platforms".
-        if (!isSameOrigin) {
-            Log.d(
-                TAG,
-                "Off-domain main-frame navigation to ${request.url.forLog()} (portal host=$portalHost) — allowing for captive flow",
-            )
-            onBlockedNavigation()
-            timeline()?.record("Followed off-domain navigation to ${LogRedaction.origin(request.url.toString())}")
-        }
-        return false // always let the WebView load it
-    }
-
-    override fun shouldInterceptRequest(
-        view: WebView,
-        request: WebResourceRequest,
-    ): WebResourceResponse? {
-        val host = runCatching {
-            request.url.host?.lowercase() ?: return null
-        }.getOrNull() ?: return null
-
-        // Meraki, Aruba, Sky and many other captive splash pages embed
-        // Google Analytics / Tag Manager. Returning an empty 200 for
-        // those scripts caused the page's inline init script to throw
-        // on the first `gtag(...)` call (ReferenceError), which killed
-        // ALL subsequent JS in that <script> block — including the
-        // Continue button's click-handler binding. Result: tap did
-        // nothing. Stock Android captive handler doesn't intercept
-        // these requests at all and works.
-        //
-        // We log + count the request so the audit log records what
-        // would have been blocked, but we let the WebView load it. The
-        // captive session is short-lived and we clear cookies +
-        // WebStorage on dispose, so persistent tracking is bounded to
-        // the sign-in flow.
-        if (BlockedDomains.isBlocked(host)) {
-            Log.d(TAG, "Tracker subresource ${request.url.forLog()} — allowing for captive flow")
-            onBlockedResource()
-        }
-        return null
-    }
 }

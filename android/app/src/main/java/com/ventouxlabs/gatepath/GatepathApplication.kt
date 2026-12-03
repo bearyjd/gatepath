@@ -30,7 +30,12 @@ class GatepathApplication : Application() {
         // trigger a clear. See SECURITY_MODEL.md "Caveat — bindProcessToNetwork
         // is process-wide" for the leak class this defends against, and
         // ProcessBinding's KDoc for why releaseAll() is safe to call even with
-        // a borrow (the monitor's probe) in flight.
+        // a borrow (the monitor's probe) in flight. The owners are not told:
+        // GatepathWebView requests a blank of its page on its own screen's
+        // ON_STOP (before this runs; possibly with no gap, and not guaranteed
+        // committed), refuses requests while its lease is not bound, and
+        // re-acquires it when its screen is started again (issue #189).
+        // This watchdog never re-binds anything itself.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             BindWatchdog {
                 clearProcessNetworkBinding("ProcessLifecycleOwner.onStop (app backgrounded)")
@@ -48,8 +53,11 @@ class GatepathApplication : Application() {
 
     private fun clearProcessNetworkBinding(reason: String) {
         runCatching {
-            processBinding.releaseAll()
-            Log.d(TAG, "Released all process-binding leases ($reason)")
+            if (processBinding.releaseAll()) {
+                Log.d(TAG, "Released all process-binding leases ($reason)")
+            } else {
+                Log.w(TAG, "Released all process-binding leases but the unbind was refused ($reason)")
+            }
         }.onFailure { ex ->
             Log.w(TAG, "Failed to release process-binding leases ($reason): ${ex.message}")
         }

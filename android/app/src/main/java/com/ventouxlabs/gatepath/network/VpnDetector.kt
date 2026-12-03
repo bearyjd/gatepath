@@ -37,20 +37,31 @@ object VpnDetector {
      */
     fun detect(): VpnInfo {
         val detected = mutableListOf<String>()
+        val vpnIfaces = mutableListOf<VpnIface>()
 
         runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             for (iface in ifaces.asSequence()) {
-                if (!iface.isUp) continue
-                if (VpnHeuristics.isVpnInterfaceName(iface.name)) {
-                    detected.add(VpnHeuristics.describeVpnInterface(iface.name))
+                // Per interface: one that throws (isUp, or its addresses) is
+                // skipped or kept without addresses, and the rest still count
+                // toward the Tailscale probe decision.
+                val name = runCatching { iface.name.takeIf { iface.isUp } }.getOrNull() ?: continue
+                if (VpnHeuristics.isVpnInterfaceName(name)) {
+                    detected.add(VpnHeuristics.describeVpnInterface(name))
+                    val addresses = runCatching {
+                        iface.inetAddresses.asSequence().mapNotNull { it.hostAddress }.toList()
+                    }.getOrElse { ex ->
+                        Log.w(TAG, "Addresses of $name unreadable: ${ex.message}")
+                        emptyList()
+                    }
+                    vpnIfaces.add(VpnIface(name, addresses))
                 }
             }
         }.onFailure { ex ->
             Log.w(TAG, "Interface enumeration failed: ${ex.message}")
         }
 
-        val isFullTunnel = checkTailscaleFullTunnel()
+        val isFullTunnel = VpnHeuristics.resolveTailscaleFullTunnel(vpnIfaces, ::checkTailscaleFullTunnel)
         return VpnInfo(interfaces = detected, isTailscaleFullTunnel = isFullTunnel)
     }
 

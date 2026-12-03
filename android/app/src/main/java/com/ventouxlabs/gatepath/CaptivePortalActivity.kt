@@ -43,6 +43,7 @@ import com.ventouxlabs.gatepath.network.VpnDetector
 import com.ventouxlabs.gatepath.network.VpnKind
 import com.ventouxlabs.gatepath.network.androidPortalVerdict
 import com.ventouxlabs.gatepath.network.classify
+import com.ventouxlabs.gatepath.network.handoffNetwork
 import com.ventouxlabs.gatepath.share.DiagnosticsSharer
 import com.ventouxlabs.gatepath.ui.ConfinementAction
 import com.ventouxlabs.gatepath.ui.ConfinementCard
@@ -86,7 +87,15 @@ import javax.inject.Inject
  * gesture, swiping the task away), which makes Android re-check the network:
  * signed in, it validates; still captive, the sign-in notification comes back.
  * A fold, unfold or rotation does not rebuild this screen (the manifest's
- * `configChanges`), so the lease, the classification and the page all stay.
+ * `configChanges`), so the classification and the page stay. The Wi-Fi pin
+ * does not survive the whole app going to the background (a fold that locks
+ * the phone, a screen timeout, a switch to another app): the background
+ * watchdog releases every lease then, including [lease]. Nothing here
+ * re-acquires it; this activity's lease only feeds classification, read
+ * through [leaseBound] so a cleared or unbound lease is not counted as held. The page's
+ * own lease is what matters: `GatepathWebView` requests a blank of its page
+ * when this screen stops, and re-acquires its lease when the screen is started
+ * again, or fails closed (issue #189).
  * A configuration change it does not handle in place (a language or font-size
  * switch) still rebuilds it; that rebuild answers nothing and leaves it to the
  * rebuilt screen.
@@ -125,9 +134,21 @@ class CaptivePortalActivity : ComponentActivity() {
      * The lease this activity acquired in [onCreate], so [onDestroy] can
      * release exactly that lease — see [ProcessBinding] for the owner-stack
      * model this participates in. Null until acquired (or if acquisition was
-     * refused).
+     * refused). Non-null does not mean still pinned once the app has been in
+     * the background: see the class KDoc and [ProcessBinding.isLive].
      */
     private var lease: Lease<Network>? = null
+
+    /**
+     * Whether [lease] is on the owner stack **and** the process is bound to
+     * its network right now ([ProcessBinding.isBound]), not merely granted
+     * once or still listed. Classification can take tens of seconds and
+     * [render] can run after the app has been in the background, by which
+     * time the watchdog's `releaseAll()` may have cleared it (issue #189), or
+     * a borrow may pin another network; `lease != null` or `isLive` would then
+     * still claim the pin is held.
+     */
+    private fun leaseBound(): Boolean = lease?.let(processBinding::isBound) == true
 
     /**
      * This sign-in's log, exported by the "Log" button. Shared through
@@ -155,18 +176,28 @@ class CaptivePortalActivity : ComponentActivity() {
             return
         }
 
-        // The captive portal Network is delivered via EXTRA_NETWORK on newer
-        // API levels. Fall back to the currently-bound or active network if
-        // the extra is missing.
-        val network: Network? = readNetworkExtra(intent)
-            ?: processBinding.current()
-            ?: connectivityManager.activeNetwork
+        // The captive portal Network is delivered via EXTRA_NETWORK; without
+        // it, the currently-bound or active network is considered. Either is
+        // adopted only while it is a Wi-Fi, not a VPN, that Android itself
+        // flags captive (see handoffNetwork): never cellular or a VPN taken
+        // for the captive Wi-Fi, even when the intent names one.
+        val network: Network? = handoffNetwork(
+            fromIntent = readNetworkExtra(intent),
+            fallback = runCatching { processBinding.current() }.getOrNull() ?: connectivityManager.activeNetwork,
+            isCaptiveWifi = { candidate ->
+                val caps = connectivityManager.getNetworkCapabilities(candidate)
+                caps != null &&
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            },
+        )
 
         if (network == null) {
             // Not "the user rejects this network": onDestroy answers
             // DISMISSED, so Android re-checks and re-posts its sign-in
             // notification instead of dropping the Wi-Fi.
-            Log.w(TAG, "No Network found for captive portal; finishing")
+            Log.w(TAG, "No captive Wi-Fi found (the intent's network, or the fallback without one, is not a Wi-Fi Android flags captive); finishing")
             finish()
             return
         }
@@ -219,7 +250,7 @@ class CaptivePortalActivity : ComponentActivity() {
             // URL when our probe got a 204 (a venue walled garden; see classify).
             // Skip the lookup when classify could not take that branch anyway.
             val urlToResolve = (bound as? ProbeResult.Portal)?.locationUrl
-                ?: androidPortalUrl?.takeIf { bound is ProbeResult.Validated && lease != null }
+                ?: androidPortalUrl?.takeIf { bound is ProbeResult.Validated && leaseBound() }
             val resolved = urlToResolve?.let { url ->
                 val host = runCatching { URI(url).host }.getOrNull()
                 if (host == null || host.all { it.isDigit() || it == '.' } || host.contains(':')) null
@@ -230,14 +261,14 @@ class CaptivePortalActivity : ComponentActivity() {
                     bound, null, vpn.interfaces, strict, resolved,
                     systemPortalUrl = intentPortalUrl,
                     systemFlagsCaptive = systemFlagsCaptive,
-                    processBindHeld = lease != null,
+                    processBindHeld = leaseBound(),
                 ),
             )
             Log.i(
                 TAG,
                 "System handoff confinement: ${state.schemaName} " +
                     "(probe=${probeLabel(bound)}, androidSaysPortal=${androidPortalUrl != null}, " +
-                    "bindHeld=${lease != null}, vpn=${vpn.interfaces})",
+                    "bindHeld=${leaseBound()}, vpn=${vpn.interfaces})",
             )
             signInLog.record("Probe of ${LogRedaction.origin(monitor.probeUrl)} over the Wi-Fi: ${probeDetail(bound)}")
             signInLog.record(
@@ -293,7 +324,7 @@ class CaptivePortalActivity : ComponentActivity() {
      *   the state, but that alone only proves the probe's own socket routed
      *   correctly — not that [lease] (the process-wide bind the WebView
      *   actually depends on) was granted. The sign-in offer under a VPN is
-     *   kept only when [lease] is also non-null; see
+     *   kept only when [lease] is also still bound ([leaseBound]); see
      *   [ConfinementStateText.handoffUnknown].
      *
      * [ConfinementState.Tunnelled], [ConfinementState.Blocked] and
@@ -334,7 +365,7 @@ class CaptivePortalActivity : ComponentActivity() {
                     // Unknown gets this entry point's own sentence and action;
                     // see this function's KDoc. Null for every other state.
                     val handoffUnknown = (state as? ConfinementState.Unknown)
-                        ?.let { ConfinementStateText.handoffUnknown(it.reason, vpnKind, label, processBindHeld = lease != null) }
+                        ?.let { ConfinementStateText.handoffUnknown(it.reason, vpnKind, label, processBindHeld = leaseBound()) }
                     // Scaffold, not a bare card: enableEdgeToEdge() is active,
                     // so without innerPadding the card draws under the status
                     // and navigation bars.
@@ -475,8 +506,11 @@ class CaptivePortalActivity : ComponentActivity() {
         // lease, not by comparing the process-wide slot's current value —
         // see ProcessBinding's KDoc for the full owner/borrower model this
         // replaced the old per-caller compare-and-null with.
-        lease?.let(processBinding::release)
+        // Forget it before releasing, so nothing reads a lease mid-release;
+        // ProcessBinding.release never throws.
+        val held = lease
         lease = null
+        held?.let(processBinding::release)
     }
 
     /** One line for the sign-in log. Error text is masked by LogRedaction.redact on the way in. */

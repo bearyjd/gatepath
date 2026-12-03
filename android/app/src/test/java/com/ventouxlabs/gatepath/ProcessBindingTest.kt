@@ -7,8 +7,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -25,12 +27,18 @@ class ProcessBindingTest {
 
     private data class Net(val id: Int)
 
-    /** Records every bind() call in order; can be told to refuse or throw for a network. */
+    /**
+     * Records every bind() call in order; can be told to refuse or throw for a
+     * network, or to refuse / throw on the null (unbind) call.
+     */
     private class FakeBinder : NetworkBinder<Net> {
         val calls = mutableListOf<Net?>()
         private var bound: Net? = null
         private var refused: Net? = null
         private var throwsOn: Net? = null
+        var refuseNull = false
+        var throwOnNull = false
+        var throwOnCurrent = false
 
         fun refuse(network: Net) {
             refused = network
@@ -42,13 +50,18 @@ class ProcessBindingTest {
 
         override fun bind(network: Net?): Boolean {
             calls.add(network)
+            if (network == null && throwOnNull) throw IllegalStateException("simulated unbind failure")
+            if (network == null && refuseNull) return false
             if (network != null && network === throwsOn) throw IllegalStateException("simulated bind failure")
             if (network != null && network === refused) return false
             bound = network
             return true
         }
 
-        override fun current(): Net? = bound
+        override fun current(): Net? {
+            if (throwOnCurrent) throw IllegalStateException("simulated current() failure")
+            return bound
+        }
     }
 
     @Test
@@ -225,30 +238,214 @@ class ProcessBindingTest {
     }
 
     @Test
-    fun `acquire during a borrow always succeeds even for a network the binder will refuse`() = runTest {
+    fun `a deferred bind refused when the borrow ends drops that lease and leaves the binder alone`() = runTest {
         val binder = FakeBinder()
         val binding = ProcessBinding(binder)
         val probe = Net(1)
         val badNet = Net(2)
         binder.refuse(badNet)
+        var dropped = 0
 
         var leaseDuringBorrow: Lease<Net>? = null
         binding.borrow(probe) {
             // acquire cannot test the real bind without disturbing the
-            // borrow's pinned network (see the class KDoc), so it always
-            // succeeds during a borrow -- even for a network the binder will
-            // actually refuse.
-            leaseDuringBorrow = binding.acquire(badNet)
+            // borrow's pinned network (see the class KDoc), so it pushes a
+            // lease without binding; isBound says it is not pinned yet.
+            leaseDuringBorrow = binding.acquire(badNet) { dropped++ }
+            assertFalse(binding.isBound(requireNotNull(leaseDuringBorrow)))
+            binder.calls.clear()
         }
 
-        assertNotNull(leaseDuringBorrow)
-        // The deferred bind (applied when the borrow ended) was refused, so
-        // the binder's own state was never updated to badNet: current()
-        // still reflects the last successful bind (the probe network), not
-        // the lease the stack claims to hold. This is the documented gap in
-        // the "a refused bind never claims the slot" guarantee during a
-        // borrow window.
+        // The deferred bind was refused when the borrow ended: the lease is
+        // dropped and its holder told, and the process is NOT unbound: null
+        // would follow the default route (a covering VPN) while the holder's
+        // page may still be visible. Before #189's rework a refusal left the
+        // prior binding in place, which netd then refuses sockets on: closed.
+        val lease = requireNotNull(leaseDuringBorrow)
+        assertFalse(binding.isLive(lease))
+        assertFalse(binding.isBound(lease))
+        assertEquals(1, dropped)
         assertEquals(probe, binding.current())
+        assertEquals(listOf<Net?>(badNet), binder.calls)
+    }
+
+    @Test
+    fun `a refused rebind on release drops that network's leases and does not fall through`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val netC = Net(3)
+        val netA = Net(1)
+        val netB = Net(2)
+        var droppedA = 0
+        var droppedC = 0
+        val leaseC = requireNotNull(binding.acquire(netC) { droppedC++ })
+        // An equal but distinct instance below the refused one: dropped too.
+        val leaseA2 = requireNotNull(binding.acquire(Net(1)) { droppedA++ })
+        val leaseA = requireNotNull(binding.acquire(netA) { droppedA++ })
+        val leaseB = requireNotNull(binding.acquire(netB))
+        // netA became unbindable while netB was on top (a VPN came up).
+        binder.refuse(netA)
+        binder.calls.clear()
+
+        binding.release(leaseB)
+
+        // Every lease on the refused network goes (equality, not identity),
+        // and each holder is told once.
+        assertFalse(binding.isLive(leaseA))
+        assertFalse(binding.isLive(leaseA2))
+        assertEquals(2, droppedA)
+        // The lower owner is kept but not re-bound: falling through to it, or
+        // to null, would move the process while a page may still be showing.
+        assertTrue(binding.isLive(leaseC))
+        assertFalse(binding.isBound(leaseC))
+        assertEquals(0, droppedC)
+        assertEquals(netB, binding.current())
+        assertEquals(listOf<Net?>(netA), binder.calls)
+    }
+
+    @Test
+    fun `a refused rebind leaves the binder's current network unchanged and makes no extra bind calls`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val netA = Net(1)
+        val netB = Net(2)
+        val leaseA = requireNotNull(binding.acquire(netA))
+        val leaseB = requireNotNull(binding.acquire(netB))
+        binder.refuse(netA)
+        binder.calls.clear()
+
+        binding.release(leaseB)
+
+        assertFalse(binding.isLive(leaseA))
+        assertEquals(netB, binding.current())
+        // Exactly the one refused re-bind: no unbind to null afterwards.
+        assertEquals(listOf<Net?>(netA), binder.calls)
+    }
+
+    @Test
+    fun `a rebind that throws on release is treated as refused, never escapes teardown`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val netA = Net(1)
+        val netB = Net(2)
+        val leaseA = requireNotNull(binding.acquire(netA))
+        val leaseB = requireNotNull(binding.acquire(netB))
+        binder.throwOn(netA)
+
+        // A throwing release would skip the rest of the caller's onDispose.
+        binding.release(leaseB)
+
+        assertFalse(binding.isLive(leaseA))
+        assertEquals(netB, binding.current())
+    }
+
+    @Test
+    fun `isBound is false, not a throw, when the binder's current() throws`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val lease = requireNotNull(binding.acquire(Net(1)))
+
+        binder.throwOnCurrent = true
+
+        assertFalse(binding.isBound(lease))
+    }
+
+    @Test
+    fun `isBorrowing is true only inside a borrow`() = runTest {
+        val binding = ProcessBinding(FakeBinder())
+        assertFalse(binding.isBorrowing())
+        binding.borrow(Net(1)) { assertTrue(binding.isBorrowing()) }
+        assertFalse(binding.isBorrowing())
+    }
+
+    @Test
+    fun `releasing a lease below the top does not touch the binder`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val leaseA = requireNotNull(binding.acquire(Net(1)))
+        val leaseB = requireNotNull(binding.acquire(Net(2)))
+        binder.calls.clear()
+
+        binding.release(leaseA)
+
+        // The bound network is unchanged, so a redundant re-bind of the top is
+        // only a chance for it to be refused and dropped.
+        assertEquals(emptyList<Net?>(), binder.calls)
+        assertTrue(binding.isBound(leaseB))
+    }
+
+    @Test
+    fun `a stale release after releaseAll never re-binds, so a refusal cannot drop the fresh owner`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val netA = Net(1)
+        val netB = Net(2)
+        val stale = requireNotNull(binding.acquire(netA))
+        binding.releaseAll()
+        val fresh = requireNotNull(binding.acquire(netB))
+        // netB would now be refused if anyone re-bound it (a VPN came up).
+        binder.refuse(netB)
+        binder.calls.clear()
+
+        binding.release(stale)
+
+        assertEquals(emptyList<Net?>(), binder.calls)
+        assertTrue(binding.isLive(fresh))
+        assertEquals(netB, binding.current())
+    }
+
+    @Test
+    fun `acquire whose bind throws is a refusal and claims nothing`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val net = Net(1)
+        binder.throwOn(net)
+
+        assertNull(binding.acquire(net))
+        assertNull(binding.current())
+    }
+
+    @Test
+    fun `releaseAll reports whether the unbind happened, and never throws`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val lease = requireNotNull(binding.acquire(Net(1)))
+
+        binder.refuseNull = true
+        assertFalse(binding.releaseAll())
+        assertFalse(binding.isLive(lease))
+
+        binder.refuseNull = false
+        binder.throwOnNull = true
+        assertFalse(binding.releaseAll())
+
+        binder.throwOnNull = false
+        assertTrue(binding.releaseAll())
+    }
+
+    @Test
+    fun `isBound needs the lease on the stack and the process bound to its network`() = runTest {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val wifi = Net(1)
+        val probe = Net(2)
+        val lease = requireNotNull(binding.acquire(wifi))
+        assertTrue(binding.isBound(lease))
+
+        binding.borrow(probe) {
+            // Live, but the process follows the probe's network right now.
+            assertTrue(binding.isLive(lease))
+            assertFalse(binding.isBound(lease))
+        }
+        assertTrue(binding.isBound(lease))
+
+        // A borrow of the same network (the production case: the monitor
+        // probes the captive Wi-Fi itself) keeps it bound. Equality, not
+        // identity: the same network arrives as different instances.
+        binding.borrow(Net(1)) { assertTrue(binding.isBound(lease)) }
+
+        binding.releaseAll()
+        assertFalse(binding.isBound(lease))
     }
 
     @Test
@@ -300,6 +497,27 @@ class ProcessBindingTest {
     }
 
     @Test
+    fun `isLive tracks acquire, release and releaseAll, by identity`() {
+        val binding = ProcessBinding(FakeBinder())
+        val net = Net(1)
+
+        // Two leases on the same network are still two leases.
+        val first = requireNotNull(binding.acquire(net))
+        val second = requireNotNull(binding.acquire(net))
+        assertTrue(binding.isLive(first))
+        assertTrue(binding.isLive(second))
+
+        binding.release(first)
+        assertFalse(binding.isLive(first))
+        assertTrue(binding.isLive(second))
+
+        // releaseAll leaves the holder's Lease object intact but no longer
+        // live: the stale-lease state behind issue #189.
+        binding.releaseAll()
+        assertFalse(binding.isLive(second))
+    }
+
+    @Test
     fun `release of a stale lease after releaseAll is a no-op`() {
         val binder = FakeBinder()
         val binding = ProcessBinding(binder)
@@ -311,8 +529,11 @@ class ProcessBindingTest {
         assertNull(binding.current())
 
         val leaseB = requireNotNull(binding.acquire(netB))
+        binder.calls.clear()
         binding.release(leaseA)
         assertEquals(netB, binding.current())
+        // No redundant re-bind of the fresh owner's network.
+        assertEquals(emptyList<Net?>(), binder.calls)
 
         binding.release(leaseB)
         assertNull(binding.current())

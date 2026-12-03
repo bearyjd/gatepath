@@ -14,7 +14,16 @@ private const val TAG = "ProcessBinding"
  * `AndroidNetworkBinder.kt`'s `AndroidProcessBinding` typealias for the one
  * production instantiation's spelling.
  */
-class Lease<N : Any> internal constructor(internal val network: N)
+class Lease<N : Any> internal constructor(
+    internal val network: N,
+    /**
+     * Called once if the lease is dropped because a re-bind of its network was
+     * refused (see [ProcessBinding.applyTop]); never for [ProcessBinding.release]
+     * or [ProcessBinding.releaseAll]. May run on a background thread (a borrow
+     * ends there), and never while [ProcessBinding]'s lock is held.
+     */
+    internal val onDropped: () -> Unit,
+)
 
 /**
  * Single owner of the process-wide `bindProcessToNetwork` slot.
@@ -49,21 +58,34 @@ class Lease<N : Any> internal constructor(internal val network: N)
  *
  * Trade-off: an owner [acquire] or [release] that happens *while a borrow is
  * in flight* updates the owner stack immediately, but the underlying bind is
- * not re-applied until the borrow ends. In practice this means a WebView's
- * traffic during the few seconds of a probe keeps following the probe's
- * network, exactly as it did under the old per-caller save/restore — but
- * unlike the old code, the process can never end up bound with no owner: the
- * slot is always re-applied to the real current state (the owner stack, or
- * the probe network) rather than to a snapshot that may already be stale.
+ * not re-applied until the borrow ends. For the few seconds of a probe the
+ * process is bound to the probe's network; a holder that gates on [isBound]
+ * (the sign-in WebView, via `PortalLeaseGate`) therefore sees its pin as not
+ * held while a *different* network is borrowed, and refuses its requests
+ * rather than letting them follow the probe's network. Unlike the old
+ * per-caller save/restore, the slot is only ever re-applied to the real
+ * current state (the owner stack, or the probe network), never to a snapshot
+ * that may already be stale. The one way it can stay bound with no owner is a
+ * refused re-bind that drops the last lease (see [applyTop]): it then stays on
+ * its previous network until the next release, acquire or [releaseAll].
  * One corollary: [acquire] during a borrow cannot test the real bind without
  * disturbing the borrow's pinned network, so it always succeeds and pushes a
- * lease; if the deferred bind would actually have been refused, that failure
- * surfaces only once the borrow ends (the slot then simply isn't what the
- * stack says it is) and is never reported back to that `acquire` caller —
- * this weakens the "a refused bind never claims the slot" guarantee during
- * the borrow window specifically; see `ProcessBindingTest` for the pinned
- * behavior and the stage-1 report for why this was left for stage 2 to
- * revisit. [releaseAll] is the one exception to the deferral: it always
+ * lease without binding. Two things keep that from failing open. [isBound]
+ * (unlike [isLive]) is false for such a lease until the process is actually
+ * bound to its network, so a holder gating on [isBound] does not trust it.
+ * And when the borrow ends, a deferred bind that is refused drops that lease
+ * from the stack (see [applyTop]) rather than leaving the stack claiming a
+ * network the process is not on; the holder is told through the lease's
+ * `onDropped` callback and sees it gone through [isLive].
+ *
+ * A refused re-bind never moves the process: [applyTop] neither falls
+ * through to a lower owner's network nor unbinds to null, so the process
+ * stays on whatever it was bound to. Unbinding would send a still-visible
+ * page's sockets down the default route (a covering VPN); staying put keeps
+ * them where netd refuses them under a secure VPN (`EPERM`), which fails
+ * closed. Lower owners stay live but not bound ([isBound] false) until their
+ * holder re-checks.
+ * [releaseAll] is the one exception to the deferral: it always
  * binds null immediately, borrow or not, because it is a leak defense that
  * cannot wait.
  *
@@ -92,36 +114,38 @@ class ProcessBinding<N : Any>(private val binder: NetworkBinder<N>) {
      * Binds [network] and pushes a new [Lease] onto the owner stack. Returns
      * null and leaves the stack untouched when the binder refuses the bind
      * (e.g. `EPERM` under a secure VPN), so a refused bind never claims the
-     * slot. See the class KDoc for the deferred-bind behavior while a
-     * [borrow] is in flight.
+     * slot. A bind that throws counts as refused. See the class KDoc for the
+     * deferred-bind behavior while a [borrow] is in flight.
      */
-    fun acquire(network: N): Lease<N>? {
+    fun acquire(network: N, onDropped: () -> Unit = {}): Lease<N>? {
         synchronized(lock) {
-            if (borrowing) {
-                val lease = Lease(network)
-                stack.add(lease)
-                return lease
-            }
-            if (!binder.bind(network)) return null
-            val lease = Lease(network)
+            if (!borrowing && !bindOrRefuse(network)) return null
+            val lease = Lease(network, onDropped)
             stack.add(lease)
             return lease
         }
     }
 
     /**
-     * Removes [lease] from the owner stack, wherever it sits. Releasing a
-     * lease that is not on the stack (already released, or stale after
-     * [releaseAll]) is a no-op. Rebinds to the new top, or null when the
+     * Removes [lease] from the owner stack, wherever it sits. Touches the
+     * binder only when the removed lease was the top: releasing a lease that
+     * is not on the stack (already released, or stale after [releaseAll]) or
+     * one below the top leaves the bound network unchanged, and a redundant
+     * re-bind of the current top could be refused and drop a still-live owner
+     * (see [applyTop]). A removed top re-binds the new top, or null when the
      * stack is empty, unless a [borrow] is in flight, in which case the
-     * rebind is deferred until it ends.
+     * re-bind is deferred until it ends. Never throws: it runs from teardown
+     * paths that must go on to clear their own state.
      */
     fun release(lease: Lease<N>) {
-        synchronized(lock) {
-            stack.remove(lease)
-            if (borrowing) return
-            applyTop()
+        val dropped = synchronized(lock) {
+            val index = stack.indexOfFirst { it === lease }
+            if (index < 0) return
+            val wasTop = index == stack.lastIndex
+            stack.removeAt(index)
+            if (wasTop && !borrowing) applyTop() else emptyList()
         }
+        notifyDropped(dropped)
     }
 
     /**
@@ -132,13 +156,46 @@ class ProcessBinding<N : Any>(private val binder: NetworkBinder<N>) {
      * process dies. Yanking a probe's network mid-flight is the correct
      * outcome here. The borrow's own restore afterwards binds null again
      * against an empty stack, which is a harmless no-op.
+     *
+     * Returns whether the unbind itself was accepted; a refused or throwing
+     * unbind returns false (and never throws), so the caller does not report
+     * a clear that did not happen. The stack is cleared either way.
      */
-    fun releaseAll() {
+    fun releaseAll(): Boolean {
         synchronized(lock) {
             stack.clear()
-            binder.bind(null)
+            return bindOrRefuse(null)
         }
     }
+
+    /**
+     * True while [lease] is on the owner stack: acquired, and not yet
+     * released or cleared by [releaseAll]. Compared by identity, so two
+     * leases on the same network are told apart. A holder must not treat a
+     * non-null [Lease] as "still pinned": [releaseAll] leaves every holder's
+     * object intact and only this says it is gone. See [PortalLeaseGate].
+     */
+    fun isLive(lease: Lease<N>): Boolean = synchronized(lock) { stack.any { it === lease } }
+
+    /**
+     * True while [lease] is live ([isLive]) **and** the binder reports the
+     * process bound to the lease's network right now. Stricter than [isLive]:
+     * false for a lease acquired during a [borrow] whose deferred bind has not
+     * run yet, and false while a borrow pins a different network. Network
+     * equality, not identity: production hands the same network over as
+     * different instances. This is what a holder may gate traffic on. A
+     * binder whose `current()` throws counts as unconfirmed: false.
+     */
+    fun isBound(lease: Lease<N>): Boolean = synchronized(lock) {
+        stack.any { it === lease } && currentOrNull() == lease.network
+    }
+
+    /**
+     * True while a [borrow] is in flight. Lets a holder tell a live-but-unbound
+     * lease held back by a borrow (temporary) from one left behind by a refused
+     * re-bind of a higher owner (see [applyTop]), which no borrow's end will fix.
+     */
+    fun isBorrowing(): Boolean = synchronized(lock) { borrowing }
 
     /** The binder's own view of the current binding, for diagnostics/logging. */
     fun current(): N? = binder.current()
@@ -188,16 +245,57 @@ class ProcessBinding<N : Any>(private val binder: NetworkBinder<N>) {
                 }
                 block()
             } finally {
-                synchronized(lock) {
+                val dropped = synchronized(lock) {
                     borrowing = false
                     applyTop()
                 }
+                notifyDropped(dropped)
             }
         }
     }
 
-    /** Must be called while holding [lock]. */
-    private fun applyTop() {
-        binder.bind(stack.lastOrNull()?.network)
+    /**
+     * Binds the top of the owner stack, or null when the stack is empty. When
+     * the top's bind is refused (a VPN that came up, the network gone) every
+     * lease on that network is dropped and returned, so the stack never
+     * claims it; and nothing else is bound: not the next owner down, and not
+     * null, so the process stays where it was (see the class KDoc for why that
+     * fails closed). A bind that throws is treated the same as a refusal.
+     * Deliberately log-free: Gradle unit tests run against android.jar's
+     * unmocked `Log`. Must be called while holding [lock]; the caller passes
+     * the result to [notifyDropped] after leaving it.
+     */
+    private fun applyTop(): List<Lease<N>> {
+        if (stack.isEmpty()) {
+            bindOrRefuse(null)
+            return emptyList()
+        }
+        val top = stack.last().network
+        if (bindOrRefuse(top)) return emptyList()
+        val dropped = stack.filter { it.network == top }
+        stack.removeAll { it.network == top }
+        return dropped
+    }
+
+    /** Tells each dropped lease's holder. Never called while holding [lock]; a throwing callback cannot skip the others. */
+    private fun notifyDropped(dropped: List<Lease<N>>) {
+        dropped.forEach { lease -> runCatching { lease.onDropped() } }
+    }
+
+    private fun currentOrNull(): N? = try {
+        binder.current()
+    } catch (e: RuntimeException) {
+        null
+    }
+
+    /**
+     * [NetworkBinder.bind], with a thrown [RuntimeException] (e.g. a
+     * `SecurityException` or `IllegalStateException` from the platform)
+     * counted as a refusal rather than escaping a teardown path.
+     */
+    private fun bindOrRefuse(network: N?): Boolean = try {
+        binder.bind(network)
+    } catch (e: RuntimeException) {
+        false
     }
 }
