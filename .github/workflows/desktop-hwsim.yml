@@ -112,7 +112,7 @@ jobs:
           fi
           echo "workspace cleared"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Builds the helper as the (non-root) runner user; bootstraps rustup into
       # ~/.cargo if cargo isn't already on PATH. Bakes the hwsim runner path in
@@ -128,9 +128,22 @@ jobs:
       - name: Run the hwsim no-leak harness
         run: sudo bash tests/e2e-hwsim/run.sh --dhcp "${{ inputs.dhcp }}"
 
+      # The #[ignore]d live D-Bus tests (polkit + NetworkManager wire shapes,
+      # incl. active_ap_state's open/secured flag read) need a real system bus,
+      # which this runner has. Nothing else in CI passes --ignored. Runs as the
+      # runner user (system-bus reads need no root); always() so a harness
+      # failure does not hide wire drift. LaunchPortal's test needs a running
+      # helper and is covered by the harness above, so it is skipped here.
+      - name: Run the live D-Bus integration tests
+        if: always()
+        working-directory: desktop/gatepath-netns-helper
+        run: >
+          cargo test --test dbus_integration -- --ignored --nocapture
+          --skip launch_portal_wire_arity
+
       - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-hwsim-artifacts
           path: |

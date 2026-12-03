@@ -600,4 +600,80 @@ class PinLifecycleTest {
         val order = page.ops.dropWhile { it != "restore" }.filter { it.startsWith("blank ") || it == "pause" || it == "close" }
         assertEquals(listOf("blank", "pause", "close"), order.map { it.substringBefore(' ') })
     }
+
+    // --- The background watchdog's suspend/resume, in either order against the screen's re-check ---
+
+    @Test
+    fun `app resume before the screen's ON_START re-check reloads once with one acquire`() {
+        loaded()
+        pin.onStop()
+        binding.suspendBinding()
+        assertFalse(pin.requestAllowed(url))
+
+        binding.resumeBinding()
+        pin.onStart()
+        pin.onResume()
+        scheduler.advance(PinLifecycle.CONTENTION_RETRY_MS * 3)
+
+        assertEquals(2, page.loads.size)
+        assertTrue(events.failures.isEmpty())
+        assertTrue(pin.requestAllowed(url))
+        assertEquals(listOf(wifi, null, wifi), binder.calls)
+    }
+
+    @Test
+    fun `the screen's ON_START re-check before the app resume waits blank, then reloads once with one acquire`() {
+        loaded()
+        pin.onStop()
+        binding.suspendBinding()
+
+        pin.onStart()
+        // Suspended: nothing loads and nothing is allowed out until the resume binds the pin.
+        assertEquals(1, page.loads.size)
+        assertFalse(pin.requestAllowed(url))
+        assertTrue(page.ops.last().startsWith("blank "))
+
+        binding.resumeBinding()
+        pin.onResume()
+        scheduler.advance(PinLifecycle.CONTENTION_RETRY_MS * 3)
+
+        assertEquals(2, page.loads.size)
+        assertTrue(events.failures.isEmpty())
+        assertTrue(pin.requestAllowed(url))
+        assertEquals(listOf(wifi, null, wifi), binder.calls)
+    }
+
+    @Test
+    fun `a screen started while the app is still suspended loads only after the resume`() {
+        binding.suspendBinding()
+        pin.onStart()
+        pin.attachNetwork(gate())
+
+        assertEquals(0, events.openRefusals)
+        assertTrue(page.loads.isEmpty())
+        assertFalse(pin.requestAllowed(url))
+
+        binding.resumeBinding()
+        pin.onResume()
+
+        assertEquals(listOf("load https://portal.example/"), page.loads)
+        assertTrue(events.failures.isEmpty())
+        assertEquals(listOf(null, wifi), binder.calls)
+    }
+
+    @Test
+    fun `a resume refused while the screen waits blank fails closed`() {
+        loaded()
+        pin.onStop()
+        binding.suspendBinding()
+        pin.onStart()
+        binder.refused = wifi
+
+        binding.resumeBinding()
+        scheduler.advance(0)
+
+        assertEquals(1, page.loads.size)
+        assertEquals(1, events.failures.size)
+        assertFalse(pin.requestAllowed(url))
+    }
 }

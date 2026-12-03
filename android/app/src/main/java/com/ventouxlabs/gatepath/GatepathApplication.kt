@@ -23,23 +23,41 @@ class GatepathApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AuditLog.init(filesDir)
-        // Watchdog: release every owner's lease (and force-bind null) when the
+        // Watchdog: force-bind null (keeping the owners' leases) when the
         // WHOLE app goes to background. ProcessLifecycleOwner debounces across
         // per-Activity pause/resume transitions (rotation, single-task switch,
         // intent-launched activity), so routine in-app navigation does NOT
         // trigger a clear. See SECURITY_MODEL.md "Caveat — bindProcessToNetwork
         // is process-wide" for the leak class this defends against, and
-        // ProcessBinding's KDoc for why releaseAll() is safe to call even with
-        // a borrow (the monitor's probe) in flight. The owners are not told:
-        // GatepathWebView requests a blank of its page on its own screen's
-        // ON_STOP (before this runs; possibly with no gap, and not guaranteed
-        // committed), refuses requests while its lease is not bound, and
-        // re-acquires it when its screen is started again (issue #189).
-        // This watchdog never re-binds anything itself.
+        // ProcessBinding's KDoc for why suspendBinding() is safe to call even with
+        // a borrow (the monitor's probe) in flight. On foreground it re-applies
+        // the top lease; a refused re-bind drops the leases on that network and
+        // tells their holders (onDropped), and the process stays unbound. The
+        // owners do not rely on the order of these callbacks: GatepathWebView
+        // requests a blank of its page on its own screen's ON_STOP (before the
+        // suspend; possibly with no gap, and not guaranteed committed), refuses
+        // requests while its lease is not bound, and reloads once it is bound
+        // again — whether its screen's ON_START re-check runs before or after
+        // the resume (issue #189).
         ProcessLifecycleOwner.get().lifecycle.addObserver(
-            BindWatchdog {
-                clearProcessNetworkBinding("ProcessLifecycleOwner.onStop (app backgrounded)")
-            }
+            BindWatchdog(
+                onAppBackgrounded = {
+                    runCatching { processBinding.suspendBinding() }
+                        .onSuccess {
+                            if (it) {
+                                Log.d(TAG, "Process binding suspended (app backgrounded)")
+                            } else {
+                                Log.w(TAG, "Process binding suspended but the unbind was refused (app backgrounded)")
+                            }
+                        }
+                        .onFailure { Log.w(TAG, "Failed to suspend process binding: ${it.message}") }
+                },
+                onAppForegrounded = {
+                    runCatching { processBinding.resumeBinding() }
+                        .onSuccess { if (!it) Log.w(TAG, "Resume: re-bind refused; that network's leases dropped, process left unbound") }
+                        .onFailure { Log.w(TAG, "Failed to resume process binding: ${it.message}") }
+                },
+            )
         )
     }
 

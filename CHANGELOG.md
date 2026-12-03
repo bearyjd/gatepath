@@ -36,10 +36,12 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   VPN or mobile data. Gatepath let go of the Wi-Fi when it went to the
   background and never took it back, so the page's next steps (the form you
   submit, the pages it opens) left over the wrong route, and a portal only
-  reachable on the hotel Wi-Fi failed. Now Gatepath asks the sign-in page to go
-  blank as soon as the sign-in screen leaves view, before it lets go of the
-  Wi-Fi (the blank itself finishes a moment later), and the page is reloaded from the portal's address when you come back and Gatepath
-  holds the Wi-Fi again. Anything you had typed into the page is lost. While
+  reachable on the hotel Wi-Fi failed. Now Gatepath only pauses its hold on the
+  Wi-Fi while in the background and puts it back when you return. It also asks
+  the sign-in page to go blank as soon as the sign-in screen leaves view, before
+  it pauses that hold (the blank itself finishes a moment later), and the page
+  is reloaded from the portal's address when you come back and Gatepath holds
+  the Wi-Fi again. Anything you had typed into the page is lost. While
   Gatepath does not hold the Wi-Fi, the page's loads and requests are refused
   instead of sent. If Android refuses the Wi-Fi when you return (a VPN came up,
   or the Wi-Fi is gone), the page stays blank and Gatepath says why. If

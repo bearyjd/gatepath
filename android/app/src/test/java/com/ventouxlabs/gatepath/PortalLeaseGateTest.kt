@@ -424,4 +424,74 @@ class PortalLeaseGateTest {
         // Released, not orphaned: the stack emptied and the process unbound.
         assertEquals(listOf(wifi, null), binder.calls)
     }
+
+    // --- The background watchdog's suspendBinding()/resumeBinding() ---
+
+    @Test
+    fun `while suspended the pin is not held and a re-check keeps the lease as contention`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val gate = PortalLeaseGate(binding, wifi)
+        assertTrue(gate.open())
+
+        binding.suspendBinding()
+        assertFalse(gate.isHeld)
+        binder.calls.clear()
+
+        assertEquals(LeaseRestore.UNAVAILABLE, gate.restoreIfLost())
+        // No acquire, no release, no bind: the suspended lease is kept for the resume.
+        assertEquals(emptyList<Net?>(), binder.calls)
+
+        binding.resumeBinding()
+        assertTrue(gate.isHeld)
+        assertEquals(LeaseRestore.STILL_HELD, gate.restoreIfLost())
+        assertEquals(listOf<Net?>(wifi), binder.calls)
+    }
+
+    @Test
+    fun `resume before the re-check needs no second acquire`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        val gate = PortalLeaseGate(binding, wifi)
+        assertTrue(gate.open())
+        binding.suspendBinding()
+
+        binding.resumeBinding()
+
+        assertEquals(LeaseRestore.STILL_HELD, gate.restoreIfLost())
+        assertEquals(listOf(wifi, null, wifi), binder.calls)
+    }
+
+    @Test
+    fun `a gate opened while suspended holds its lease unbound until the resume binds it`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        binding.suspendBinding()
+        val gate = PortalLeaseGate(binding, wifi)
+
+        // Not a refusal: the bind is deferred to the resume, not refused.
+        assertTrue(gate.open())
+        assertFalse(gate.isHeld)
+
+        assertTrue(binding.resumeBinding())
+        assertTrue(gate.isHeld)
+    }
+
+    @Test
+    fun `a resume refused for the gate's network drops the lease, tells the holder, and the re-check is refused`() {
+        val binder = FakeBinder()
+        val binding = ProcessBinding(binder)
+        var dropped = 0
+        val gate = PortalLeaseGate(binding, wifi) { dropped++ }
+        assertTrue(gate.open())
+        binding.suspendBinding()
+        binder.refuse(wifi)
+
+        assertFalse(binding.resumeBinding())
+
+        assertEquals(1, dropped)
+        assertFalse(gate.isHeld)
+        assertEquals(LeaseRestore.REFUSED, gate.restoreIfLost())
+        assertNull(binding.current())
+    }
 }

@@ -60,18 +60,18 @@ private const val TAG = "GatepathWebView"
  *   lives in [PinLifecycle] (pure Kotlin, unit-tested): every load and every
  *   acquire needs a started screen and the current, published gate, and a
  *   load needs its pin held right now, not merely granted once (the
- *   whole-app-background watchdog clears every lease without telling its
+ *   whole-app-background watchdog suspends the binding without telling its
  *   holder, issue #189). The same check gates every request the page makes:
  *   `shouldInterceptRequest` answers an empty 503 to everything but a blank
  *   page while the pin is not held ([PinnedRequestPolicy]; check-then-connect,
  *   and WebSockets and redirect hops are not individually covered), and
  *   service-worker fetches get the same answer ([PinServiceWorkerClient]).
  *   When this screen stops, the blank is requested before the background
- *   watchdog can release the lease (requested, not guaranteed committed), and
+ *   watchdog can suspend the binding (requested, not guaranteed committed), and
  *   the portal URL is reloaded when the screen comes back with the pin held
  *   (form state is lost). On ON_START/ON_RESUME the lease is re-checked
- *   ([PinRecovery]): a borrow of another network keeps the page blank and
- *   retries (capped); a refusal blanks the page and then [onLoadError] gets
+ *   ([PinRecovery]): a borrow of another network, or a binding not yet
+ *   resumed, keeps the page blank and retries (capped); a refusal blanks the page and then [onLoadError] gets
  *   [PortalLoadErrorKind.BIND_REFUSED]. Disposal and a network replacement
  *   blank the page before the lease is released, and a replacement's gate is
  *   not consulted until the latest blank commits ([GateSlot]), or fails
@@ -375,19 +375,20 @@ fun GatepathWebView(
         }
     }
 
-    // The background watchdog (GatepathApplication) releases every lease when
-    // the whole app leaves the foreground (ProcessLifecycleOwner's ON_STOP,
+    // The background watchdog (GatepathApplication) suspends the binding
+    // (keeping every lease) when the whole app leaves the foreground (ProcessLifecycleOwner's ON_STOP,
     // dispatched in the same main-thread message as its ON_PAUSE, about
     // 700 ms after the last activity pauses, or with no delay at all when the
     // last activity has already stopped by then), and binds the process to
     // null: from then on a live page's traffic would follow the default
     // route, a covering VPN or cellular (issue #189). So this screen's own
-    // ON_STOP requests the blank (the last point before the release; loadUrl
-    // is asynchronous, so the blank may not have committed when the release
+    // ON_STOP requests the blank (the last point before the suspend; loadUrl
+    // is asynchronous, so the blank may not have committed when the suspend
     // runs, and the request interceptor is what refuses the rest); the whole
     // app pausing stops the current load and pauses the page's timers; and
-    // ON_START/ON_RESUME re-check the pin (PinLifecycle, PinRecovery). Never
-    // on the release itself, and never from a stopped screen, so a WebView in
+    // ON_START/ON_RESUME re-check the pin (PinLifecycle, PinRecovery), before
+    // or after the watchdog's resume re-applies it on foreground. Never
+    // on the suspend itself, and never from a stopped screen, so a WebView in
     // an activity below cannot re-bind itself on top.
     DisposableEffect(lifecycleOwner, pin) {
         val screenObserver = LifecycleEventObserver { _, event ->

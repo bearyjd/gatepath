@@ -51,7 +51,10 @@ fun interface PinScheduler {
  * happen at the ON_START re-check (the page was blanked at ON_STOP).
  *
  * Ordering it guarantees: ON_STOP requests the blank while the lease is still
- * held (before the background watchdog's release); dispose unpublishes, then
+ * held (before the background watchdog's suspend); on return, the screen's
+ * re-check and the watchdog's resume may run in either order (a re-check
+ * while still suspended waits blank as contention, and the next one reloads
+ * once the resume has bound the pin); dispose unpublishes, then
  * blanks, then closes the lease, even if blanking throws; a replacement gate
  * is published only when the latest blank commits ([GateSlot]), and is
  * closed and the screen failed closed if that has not happened within
@@ -230,7 +233,10 @@ class PinLifecycle(
         }
         if (lastLoadedUrl == null) {
             slot.publishNow(opening)
-            loadPortal()
+            // Opened while the app's binding is still suspended (the screen's
+            // ON_START can run before the process-level resume): the lease is
+            // granted but not bound yet, so wait blank like contention.
+            if (opening.isHeld) loadPortal() else recheck("opened before the binding resumed")
         } else {
             slot.publishAfterBlank(opening)
             if (publishPendingIfReady() == null) armDeadline()

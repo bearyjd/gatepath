@@ -87,15 +87,15 @@ import javax.inject.Inject
  * gesture, swiping the task away), which makes Android re-check the network:
  * signed in, it validates; still captive, the sign-in notification comes back.
  * A fold, unfold or rotation does not rebuild this screen (the manifest's
- * `configChanges`), so the classification and the page stay. The Wi-Fi pin
- * does not survive the whole app going to the background (a fold that locks
- * the phone, a screen timeout, a switch to another app): the background
- * watchdog releases every lease then, including [lease]. Nothing here
- * re-acquires it; this activity's lease only feeds classification, read
- * through [leaseBound] so a cleared or unbound lease is not counted as held. The page's
+ * `configChanges`), so the lease, the classification and the page all stay.
+ * Backgrounding the whole app (a fold that locks the phone, a screen timeout,
+ * a switch to another app) suspends the bind but keeps [lease] on the owner
+ * stack, and foregrounding re-applies it; a re-bind refused then drops it.
+ * This activity's lease only feeds classification, read through [leaseBound]
+ * so a suspended, dropped or unbound lease is not counted as held. The page's
  * own lease is what matters: `GatepathWebView` requests a blank of its page
- * when this screen stops, and re-acquires its lease when the screen is started
- * again, or fails closed (issue #189).
+ * when this screen stops, refuses requests while its lease is not bound, and
+ * reloads once it is bound again, or fails closed (issue #189).
  * A configuration change it does not handle in place (a language or font-size
  * switch) still rebuilds it; that rebuild answers nothing and leaves it to the
  * rebuilt screen.
@@ -144,8 +144,9 @@ class CaptivePortalActivity : ComponentActivity() {
      * its network right now ([ProcessBinding.isBound]), not merely granted
      * once or still listed. Classification can take tens of seconds and
      * [render] can run after the app has been in the background, by which
-     * time the watchdog's `releaseAll()` may have cleared it (issue #189), or
-     * a borrow may pin another network; `lease != null` or `isLive` would then
+     * time the watchdog may have suspended the bind or a refused resume may
+     * have dropped it (issue #189), or a borrow may pin another network;
+     * `lease != null` or `isLive` would then
      * still claim the pin is held.
      */
     private fun leaseBound(): Boolean = lease?.let(processBinding::isBound) == true
@@ -216,12 +217,17 @@ class CaptivePortalActivity : ComponentActivity() {
         // routes via that interface. A refused acquire (e.g. EPERM under a
         // secure VPN — the Tunnelled/Blocked path) returns null and claims
         // nothing; classification below still runs and explains why.
+        // Opened from the notification while the app was in the background,
+        // the binding may still be suspended: the lease is then granted but
+        // its bind is deferred to the resume, so it is not logged as bound.
         lease = processBinding.acquire(network)
         if (lease == null) {
             Log.w(TAG, "processBinding.acquire($network) refused; not claiming the binding")
             signInLog.record("Wi-Fi pin refused (a VPN covering Gatepath refuses it)")
-        } else {
+        } else if (leaseBound()) {
             signInLog.record("Wi-Fi pin granted: Gatepath's traffic is bound to this network")
+        } else {
+            signInLog.record("Wi-Fi pin requested: the bind waits until Gatepath is back in the foreground")
         }
 
         Log.i(

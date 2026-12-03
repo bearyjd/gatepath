@@ -28,9 +28,11 @@ enum class LeaseRestore {
 
     /**
      * Temporary contention, not an answer: a [ProcessBinding.borrow] of another
-     * network holds the process right now, so the gate's lease is not bound
-     * (if still live, it is kept and the borrow's end re-pins it), or a new
-     * lease could not be tested (it is released). Not terminal: the next
+     * network holds the process right now, or the binding is suspended
+     * ([ProcessBinding.suspendBinding], app in the background), so the gate's
+     * lease is not bound (if still live, it is kept and the borrow's end or
+     * [ProcessBinding.resumeBinding] re-pins it), or a new lease could not be
+     * tested (it is released, or not taken while suspended). Not terminal: the next
      * [PortalLeaseGate.restoreIfLost] tries again. Requests stay refused
      * meanwhile, since [PortalLeaseGate.isHeld] is false.
      */
@@ -44,18 +46,24 @@ enum class LeaseRestore {
  * One portal WebView's hold on the Wi-Fi pin: the lease, plus whether it is
  * still live.
  *
- * [ProcessBinding.releaseAll] (the whole-app-background watchdog) clears every
- * owner's lease without telling the owners. A holder that gated its loads on
- * "my lease is non-null" kept loading after it, over whatever route the
- * process then followed — a covering VPN, or cellular (issue #189). So the
- * gate is [isHeld], which asks the [ProcessBinding] whether the lease is still
- * on its stack **and** the process is bound to its network
- * ([ProcessBinding.isBound]), and [restoreIfLost] is the only way back: the
- * screen calls it from its own ON_START and ON_RESUME, and (while started)
- * after a refused request and on the retry after contention. Never on the
- * revoke itself, which happens while the app is in the background, and never
- * from a screen that isn't started, so a WebView in a stopped activity below
- * cannot re-bind itself on top of the one the user is looking at.
+ * The whole-app-background watchdog suspends the binding
+ * ([ProcessBinding.suspendBinding]: bind null, keep the owner stack) and the
+ * foreground resumes it ([ProcessBinding.resumeBinding]: re-apply the top),
+ * without telling the owners; a refused resume drops this gate's lease and
+ * calls [onLeaseDropped]. A holder that gated its loads on "my lease is
+ * non-null" kept loading while unbound, over whatever route the process then
+ * followed — a covering VPN, or cellular (issue #189). So the gate is
+ * [isHeld], which asks the [ProcessBinding] whether the lease is still on its
+ * stack **and** the process is bound to its network, and not suspended
+ * ([ProcessBinding.isBound]). While suspended, [restoreIfLost] reports
+ * [LeaseRestore.UNAVAILABLE] and keeps the lease for the resume, so the
+ * screen's re-check may run before or after the resume without a second
+ * acquire or a spurious refusal. Otherwise [restoreIfLost] is the only way
+ * back: the screen calls it from its own ON_START and ON_RESUME, and (while
+ * started) after a refused request and on the retry after contention. Never
+ * on the suspend or a drop itself, and never from a screen that isn't
+ * started, so a WebView in a stopped activity below cannot re-bind itself on
+ * top of the one the user is looking at.
  *
  * A refusal is final for this gate: a refused [open] and a [LeaseRestore.REFUSED]
  * both leave it holding nothing, and later [restoreIfLost] calls do not try
@@ -67,8 +75,11 @@ enum class LeaseRestore {
  * it: [open] and [restoreIfLost] count a new lease as granted only if
  * [ProcessBinding.isBound] confirms it, and otherwise release it. Outside a
  * borrow a refused bind makes `acquire` return null, so "granted but not
- * bound" means exactly a borrow of another network: [open] still treats it as
- * a refusal (it has no retry path), while [restoreIfLost] reports
+ * bound" means exactly a borrow of another network or a suspended binding. A
+ * suspended [open] keeps its deferred lease and returns true (the resume binds
+ * it, or refuses and drops it, calling [onLeaseDropped]); [isHeld] stays false
+ * until then. A borrow at [open] is still treated as a refusal (it has no
+ * retry path), while [restoreIfLost] reports
  * [LeaseRestore.UNAVAILABLE] and stays eligible to try again. When the
  * monitor's probe borrows the gate's own network (the production case) the
  * process is already bound to it and this confirms. A deferred re-bind
@@ -117,7 +128,8 @@ class PortalLeaseGate<N : Any>(
         check(!opened) { "PortalLeaseGate.open() called twice" }
         opened = true
         val acquired = binding.acquire(network, onLeaseDropped)
-        lease = acquired?.takeIf(::confirmedOrReleased)
+        // Suspended: the bind is deferred to the resume, not refused; keep the lease for it.
+        lease = acquired?.takeIf { binding.isSuspended() || confirmedOrReleased(it) }
         eligible = lease != null
         return eligible
     }
@@ -131,13 +143,19 @@ class PortalLeaseGate<N : Any>(
         val stale = lease
         if (stale != null) {
             if (binding.isBound(stale)) return LeaseRestore.STILL_HELD
-            // Live but not bound. During a borrow of another network that
-            // is contention: keep the lease; the borrow's end re-pins (or
-            // drops) it. With no borrow, a higher owner's refused re-bind
-            // left it behind and nothing will re-pin it: start over.
-            if (binding.isLive(stale) && binding.isBorrowing()) return LeaseRestore.UNAVAILABLE
+            // Live but not bound. During a borrow of another network, or
+            // while suspended, that is contention: keep the lease; the
+            // borrow's end or the resume re-pins (or drops) it. Otherwise a
+            // higher owner's refused re-bind left it behind and nothing will
+            // re-pin it: start over.
+            if (binding.isLive(stale) && (binding.isBorrowing() || binding.isSuspended())) {
+                return LeaseRestore.UNAVAILABLE
+            }
             lease = null
         }
+        // Suspended with no live lease (dropped earlier): an acquire could not
+        // be tested, so do not take one; the next re-check after the resume does.
+        if (binding.isSuspended()) return LeaseRestore.UNAVAILABLE
         val acquired = binding.acquire(network, onLeaseDropped)
         // Acquire first, release the stale lease after: it is then below the
         // top, so releasing it never unbinds the process onto the default route.
