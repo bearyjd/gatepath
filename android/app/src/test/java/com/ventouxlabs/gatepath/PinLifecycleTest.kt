@@ -697,4 +697,21 @@ class PinLifecycleTest {
         assertTrue(events.failures.isEmpty())
         assertTrue(pin.requestAllowed(url))
     }
+
+    @Test
+    fun `a session that ended while the screen was stopped does not reload on return`() {
+        var active = true
+        val gated = PinLifecycle(page, scheduler, events, sessionActive = { active }) { url }
+        gated.onStart()
+        gated.attachNetwork(gate())
+        assertEquals(1, page.loads.size)
+
+        gated.onStop()
+        active = false
+        gated.onStart()
+        gated.onResume()
+
+        assertEquals(1, page.loads.size)
+        assertFalse(gated.loadPortal())
+    }
 }

@@ -59,6 +59,8 @@ fun PortalScreen(
     // its own "Share evidence".
     timeline: SignInTimeline? = null,
     onExportLog: (() -> Unit)? = null,
+    // Forwarded to GatepathWebView; see there. Default true: no session to end.
+    sessionActive: () -> Boolean = { true },
     modifier: Modifier = Modifier,
 ) {
     var loadError by remember { mutableStateOf<PortalLoadError?>(null) }
@@ -113,6 +115,7 @@ fun PortalScreen(
                 reloadToken = reloadToken,
                 incidentId = incidentId,
                 timeline = timeline,
+                sessionActive = sessionActive,
                 modifier = Modifier.fillMaxSize(),
             )
 

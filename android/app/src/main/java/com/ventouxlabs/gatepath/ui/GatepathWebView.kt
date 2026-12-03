@@ -109,9 +109,13 @@ fun GatepathWebView(
     // with LogRedaction.origin here, and every line is redacted again inside
     // SignInTimeline.record.
     timeline: SignInTimeline? = null,
+    // Whether the portal session is still active; loads stop once it is not,
+    // before the screen is removed. Default true: the system-launched screen has no session.
+    sessionActive: () -> Boolean = { true },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val currentSessionActive by rememberUpdatedState(sessionActive)
     val portalHost = remember(url) { runCatching { URI(url).host }.getOrNull() ?: "" }
 
     // The WebView itself survives URL changes on the same Network, but its
@@ -281,6 +285,7 @@ fun GatepathWebView(
                 val cancel: () -> Unit = { handler.removeCallbacks(runnable) }
                 cancel
             },
+            sessionActive = { currentSessionActive() },
             events = object : PinEvents {
                 override fun openRefused() {
                     Log.w(TAG, "Wi-Fi pin refused at open; not loading: WebView traffic must not follow an unconfirmed route")

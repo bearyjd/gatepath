@@ -70,6 +70,12 @@ class PinLifecycle(
     private val page: PinPage,
     private val scheduler: PinScheduler,
     private val events: PinEvents,
+    /**
+     * Whether the portal session is still active. A portal that completed while
+     * the app was backgrounded must not reload on return, before the screen is
+     * removed. The system-launched screen has no session: the default is true.
+     */
+    private val sessionActive: () -> Boolean = { true },
     private val url: () -> String,
 ) {
     /** The published gate; read by the request interceptors on any thread. */
@@ -201,7 +207,13 @@ class PinLifecycle(
     fun loadPortal(): Boolean {
         val current = slot.get()
         if (!mayLoad(current)) {
-            events.loadSkipped(if (started) "no held pin" else "screen not started")
+            events.loadSkipped(
+                when {
+                    !started -> "screen not started"
+                    !sessionActive() -> "session no longer active"
+                    else -> "no held pin"
+                },
+            )
             return false
         }
         val target = url()
@@ -218,7 +230,8 @@ class PinLifecycle(
     private fun isCurrent(candidate: PinGate?): Boolean =
         candidate != null && started && !pinLost && slot.get() === candidate
 
-    private fun mayLoad(candidate: PinGate?): Boolean = isCurrent(candidate) && candidate?.isHeld == true
+    private fun mayLoad(candidate: PinGate?): Boolean =
+        isCurrent(candidate) && candidate?.isHeld == true && sessionActive()
 
     /** Opens the attached gate once, and only on a started screen. True if it ran now. */
     private fun openIfStarted(): Boolean {
