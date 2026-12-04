@@ -40,6 +40,8 @@ OPENING_PORTAL = "Opening portal:"
 NM_FLAGS = "while the probe found no portal"
 VPN_DETECTED = "VPN interface detected: tun0"
 PROBE_FAILED = re.compile(r"Probe (URL|OS|protocol) error|Probe HTTP error")
+DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/0"
+NM_DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
 # `ip -o link show` prints a veth as "N: tun0@vpnpeer0: …".
 VPN_IFACE_LINK = "tun0@"
 PORTAL_PROCESSES = re.compile(
@@ -118,6 +120,54 @@ def _no_portal_state(tag: str, d: Path, nodes: list[dict[str, Any]] | None,
         fail(label, "; ".join(problems))
     else:
         ok(label, "no runner/WebKit process, no portal shell, no app session audit")
+
+
+def _signals(text: str) -> list[dict[str, str]]:
+    """dbus-monitor output → one dict per signal: sender, path, member, body."""
+    out: list[dict[str, str]] = []
+    for line in text.splitlines():
+        if line.startswith("signal "):
+            fields = dict(re.findall(r"(\w+)=([^ ;]+)", line))
+            out.append({**fields, "body": ""})
+        elif out:
+            out[-1]["body"] += line + "\n"
+    return out
+
+
+def check_trigger_shape(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
+    """The offer phase reproduces the real capture (#238): the device alone
+    goes PORTAL, the manager stays silent, and the device signal comes from
+    the owner of org.freedesktop.NetworkManager (what the app's sender pin
+    matches). Without this, a passing offer.shown could come from a manager
+    StateChanged or a start-up check and prove nothing about the device path."""
+    owner = str(facts.get("nm_owner") or "")
+    sigs = _signals(_read(d / "dbus-monitor.log"))
+    device_portal = [
+        s for s in sigs
+        if s.get("member") == "PropertiesChanged" and s.get("path") == DEVICE_PATH
+        and s.get("sender") == owner and NM_DEVICE_IFACE in s["body"]
+        and "Ip4Connectivity" in s["body"] and "uint32 2" in s["body"]
+    ]
+    manager = [s for s in sigs if s.get("member") == "StateChanged"]
+    problems = []
+    if facts.get("signals") != "device" or facts.get("initial_ip4_connectivity") != 1:
+        problems.append(f"trigger mode {facts.get('signals')!r} from "
+                        f"Ip4Connectivity {facts.get('initial_ip4_connectivity')!r} "
+                        "(want device-only from NONE=1)")
+    if facts.get("offer_before_trigger") is not False:
+        problems.append("an offer existed before the device signal (start-up check?)")
+    if not owner.startswith(":"):
+        problems.append(f"NM name owner unknown: {owner!r}")
+    if not device_portal:
+        problems.append(f"no device PropertiesChanged Ip4Connectivity=2 from the NM owner "
+                        f"{owner!r} ({len(sigs)} NM signal(s) captured)")
+    if manager:
+        problems.append(f"the manager was not silent: {len(manager)} StateChanged")
+    if problems:
+        fail("offer.trigger_shape", "; ".join(problems))
+    else:
+        ok("offer.trigger_shape", f"device-only PORTAL from NM owner {owner}, "
+           "no manager StateChanged, no offer before it")
 
 
 def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
@@ -264,12 +314,17 @@ def check(root: Path, report: dict[str, Any], fail: Fail, ok: Ok) -> None:
             ok("substrate.harness", "blackhole route + session bus up")
             continue
         facts = step.get("data") or {}
-        if not facts.get("monitor_up"):
-            fail(f"{name}.harness", "the app's portal monitor never started (see app.log)")
+        # The polling fallback finds a PORTAL reading on its own, which would
+        # hide whether the app wakes on the right signal: require event-driven.
+        if not facts.get("monitor_up") or facts.get("monitor_path") != "event-driven":
+            fail(f"{name}.harness", "the app's monitor is not on the event-driven NM "
+                 f"path (monitor_up={facts.get('monitor_up')}, "
+                 f"path={facts.get('monitor_path')}); see app.log")
         else:
-            ok(f"{name}.harness", f"monitor path: {facts.get('monitor_path')}")
+            ok(f"{name}.harness", "monitor path: event-driven")
         d = base / name
         if name == "offer":
+            check_trigger_shape(d, facts, fail, ok)
             check_offer(d, facts, fail, ok)
         elif name == "no-vpn":
             _check_no_offer(name, d, facts, fail, ok, vpn=False, connectivity=2)

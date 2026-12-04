@@ -34,6 +34,25 @@ BASE_NODES = [
     {"role": "button", "name": "Run diagnostics", "showing": True, "visible": True},
     {"role": "grouping", "name": vta.NM_PROMPT_TEXT, "showing": True, "visible": True},
 ]
+# dbus-monitor's format, as captured in the offer phase: device-only changes.
+_DEV_SIG = ("signal time=1.{n} sender=:1.4 -> destination=(null destination) serial={n} "
+            "path=/org/freedesktop/NetworkManager/Devices/0; "
+            "interface=org.freedesktop.DBus.Properties; member=PropertiesChanged\n"
+            '   string "org.freedesktop.NetworkManager.Device"\n'
+            "   array [\n      dict entry(\n         string \"{prop}\"\n"
+            "         variant             {value}\n      )\n   ]\n   array [\n   ]\n")
+DEVICE_ONLY_MONITOR = "".join(
+    _DEV_SIG.format(n=n, prop=prop, value=value)
+    for n, (prop, value) in enumerate([
+        ("State", "uint32 100"),
+        ("ActiveConnection", 'object path "/org/freedesktop/NetworkManager/ActiveConnection/1"'),
+        ("Ip4Connectivity", "uint32 1"),
+        ("Ip4Connectivity", "uint32 2"),
+    ], start=10)
+)
+MANAGER_SIGNAL = ("signal time=2.0 sender=:1.4 -> destination=(null destination) serial=30 "
+                  "path=/org/freedesktop/NetworkManager; "
+                  "interface=org.freedesktop.NetworkManager; member=StateChanged\n   uint32 70\n")
 REFUSED = {"action": "setup_captive", "decision": {"kind": "refused", "reason": "kernel_error"}}
 
 
@@ -72,6 +91,7 @@ def _good_tree(root: Path) -> dict:
     _write(offer, "atspi-preclick.json", {"nodes": pre_nodes})
     _write(offer, "atspi-postclick.json", {"nodes": _nodes(vta.NM_REFUSAL_TEXT)})
     _write(offer, "atspi-click.json", {"clicked": True, "actions": ["click"]})
+    _write(offer, "dbus-monitor.log", DEVICE_ONLY_MONITOR)
 
     for name, log in (("no-vpn", MONITOR + PROBE_FAIL), ("full-under-vpn", MONITOR + PROBE_FAIL + VPN_SEEN)):
         d = root / "vpn-trigger" / name
@@ -88,13 +108,15 @@ def _good_tree(root: Path) -> dict:
             {"name": "substrate", "ok": True, "data": {}},
             {"name": "offer", "ok": True, "data": {
                 "links": LINKS_VPN, "ip4_connectivity": 2, "monitor_up": True,
-                "monitor_path": "event-driven", "helper_audit_lines_before": 0}},
+                "monitor_path": "event-driven", "helper_audit_lines_before": 0,
+                "initial_ip4_connectivity": 1, "signals": "device",
+                "offer_before_trigger": False, "nm_owner": ":1.4"}},
             {"name": "no-vpn", "ok": True, "data": {
                 "links": LINKS_NO_VPN, "ip4_connectivity": 2, "monitor_up": True,
-                "helper_audit_lines_before": 1}},
+                "monitor_path": "event-driven", "helper_audit_lines_before": 1}},
             {"name": "full-under-vpn", "ok": True, "data": {
                 "links": LINKS_VPN, "ip4_connectivity": 4, "monitor_up": True,
-                "helper_audit_lines_before": 1}},
+                "monitor_path": "event-driven", "helper_audit_lines_before": 1}},
         ],
     }
     _write(root, "scenario-report.json", report)
@@ -246,6 +268,33 @@ def test_nm_never_asked_under_vpn_makes_full_vacuous(tmp_path):
     _good_tree(tmp_path)
     _write(tmp_path, "vpn-trigger/full-under-vpn/dbusmock-nm.log", "")
     assert _failed_labels(tmp_path) == {"full-under-vpn.premise"}
+
+
+def test_polling_fallback_fails_the_harness(tmp_path):
+    report = _good_tree(tmp_path)
+    report["steps"][1]["data"]["monitor_path"] = "polling"
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"offer.harness"}
+
+
+def test_a_manager_state_changed_breaks_the_trigger_shape(tmp_path):
+    _good_tree(tmp_path)
+    _append(tmp_path / "vpn-trigger/offer/dbus-monitor.log", MANAGER_SIGNAL)
+    assert _failed_labels(tmp_path) == {"offer.trigger_shape"}
+
+
+def test_device_signal_from_another_sender_breaks_the_trigger_shape(tmp_path):
+    _good_tree(tmp_path)
+    p = tmp_path / "vpn-trigger/offer/dbus-monitor.log"
+    p.write_text(p.read_text().replace("sender=:1.4", "sender=:1.99"))
+    assert _failed_labels(tmp_path) == {"offer.trigger_shape"}
+
+
+def test_an_offer_before_the_trigger_breaks_the_trigger_shape(tmp_path):
+    report = _good_tree(tmp_path)
+    report["steps"][1]["data"]["offer_before_trigger"] = True
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"offer.trigger_shape"}
 
 
 def test_a_missing_phase_is_a_failure_not_a_skip(tmp_path):

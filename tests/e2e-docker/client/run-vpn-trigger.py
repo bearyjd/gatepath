@@ -14,12 +14,19 @@ Substrate, the same for every phase:
   * A VPN-named link (`tun0`, a veth whose peer name matches no VPN prefix)
     when the phase wants a VPN. vpn_detector matches on the name only; the
     link carries no traffic.
-  * The mock NM's per-device `Ip4Connectivity`, set before the app starts and
-    followed by a `StateChanged` emission once the app's monitor is up, so the
-    phase works whether the app took the event-driven or the polling path.
-    (Against python-dbusmock it is the polling path: the mock's introspection
-    does not list the signal, so dasbus cannot subscribe. The report records
-    `monitor_path` per phase.)
+  * The mock NM (client/dbusmock_nm.py) advertises the manager's
+    `StateChanged` like real NM, so the app takes its event-driven path (the
+    report records `monitor_path`; the assertions require event-driven).
+  * The trigger has the shape of a real capture (#238): the `offer` phase
+    starts with the Wi-Fi device at Ip4Connectivity NONE(1), so the app's
+    start-up check finds nothing, then the device alone goes PORTAL via
+    `PropertiesChanged` on org.freedesktop.NetworkManager.Device while the
+    manager stays silent (State 60, no `StateChanged`). An app that wakes only
+    on the manager signal never re-checks, so it never offers. The negative
+    phases set their reading before start-up and trigger in `manager` mode
+    (device changes + manager `StateChanged`), so any wake-up path fires.
+  * `dbus-monitor` records every NM signal per phase, with its sender, plus
+    the current owner of org.freedesktop.NetworkManager.
 
 Phases (each a fresh app process, so no gate state carries over):
   offer          tun0 + PORTAL(2) → consent banner; AT-SPI click on "Open";
@@ -46,7 +53,6 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-import dbus
 
 ART = Path("/tmp/artifacts/vpn-trigger")
 REPORT_PATH = Path("/tmp/artifacts/scenario-report.json")
@@ -60,14 +66,10 @@ PROBE_URL = "http://connectivity-check.ubuntu.com/"
 VPN_IFACE = "tun0"
 VPN_PEER = "vpnpeer0"  # matches no vpn_detector prefix
 
-NM_BUS = "org.freedesktop.NetworkManager"
-NM_PATH = "/org/freedesktop/NetworkManager"
-DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/0"
-DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
-MOCK_IFACE = "org.freedesktop.DBus.Mock"
+NM_MOCK = "/opt/e2e/dbusmock_nm.py"
 NM_CONNECTIVITY_PORTAL = 2
 NM_CONNECTIVITY_FULL = 4
-NM_STATE_CONNECTED_SITE = 60
+NM_CONNECTIVITY_NONE = 1
 
 MONITOR_UP = re.compile(r"event-driven NM-signal path active|falling back to polling")
 OFFER_SHOWN = "NM-triggered sign-in offer shown"
@@ -83,7 +85,10 @@ def log(msg: str) -> None:
 
 
 def sh(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, check=check, capture_output=True, text=True)
+    res = subprocess.run(argv, check=False, capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"{argv} rc={res.returncode}: {res.stderr.strip()[-1500:]}")
+    return res
 
 
 # ─── substrate knobs ────────────────────────────────────────────────────────
@@ -96,15 +101,29 @@ def set_vpn(present: bool) -> None:
 
 
 def set_nm_connectivity(value: int) -> None:
-    bus = dbus.SystemBus()
-    device = dbus.Interface(bus.get_object(NM_BUS, DEVICE_PATH), MOCK_IFACE)
-    device.UpdateProperties(DEVICE_IFACE, {"Ip4Connectivity": dbus.UInt32(value)})
+    sh("python3", NM_MOCK, "set", str(value))
 
 
-def emit_state_changed() -> None:
-    bus = dbus.SystemBus()
-    root = dbus.Interface(bus.get_object(NM_BUS, NM_PATH), MOCK_IFACE)
-    root.EmitSignal(NM_BUS, "StateChanged", "u", [dbus.UInt32(NM_STATE_CONNECTED_SITE)])
+def trigger_nm(value: int, signals: str) -> None:
+    """device = manager silent (device PropertiesChanged only); manager = the
+    same plus a manager StateChanged. See dbusmock_nm.py."""
+    sh("python3", NM_MOCK, "trigger", str(value), "--signals", signals)
+
+
+def nm_owner() -> str:
+    return sh(
+        "dbus-send", "--system", "--print-reply=literal", "--dest=org.freedesktop.DBus",
+        "/org/freedesktop/DBus", "org.freedesktop.DBus.GetNameOwner",
+        "string:org.freedesktop.NetworkManager", check=False,
+    ).stdout.strip()
+
+
+def start_dbus_monitor(path: Path) -> subprocess.Popen:
+    return subprocess.Popen(
+        ["dbus-monitor", "--system",
+         "type='signal',sender='org.freedesktop.NetworkManager'"],
+        stdout=path.open("w"), stderr=subprocess.STDOUT,
+    )
 
 
 # ─── app + session bus ──────────────────────────────────────────────────────
@@ -208,13 +227,20 @@ def audit_line_count() -> int:
 
 def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
               env: dict[str, str]) -> dict[str, Any]:
+    """*connectivity* is the reading the trigger ends on. The offer phase
+    starts at NONE and reaches it through device signals only."""
     phase_dir = ART / name
     phase_dir.mkdir(parents=True, exist_ok=True)
-    facts: dict[str, Any] = {"vpn": vpn, "ip4_connectivity": connectivity, "click": click}
+    initial = NM_CONNECTIVITY_NONE if click else connectivity
+    signals = "device" if click else "manager"
+    facts: dict[str, Any] = {"vpn": vpn, "ip4_connectivity": connectivity, "click": click,
+                             "initial_ip4_connectivity": initial, "signals": signals}
     log(f"phase {name}: vpn={vpn} Ip4Connectivity={connectivity}")
 
     set_vpn(vpn)
-    set_nm_connectivity(connectivity)
+    set_nm_connectivity(initial)
+    facts["nm_owner"] = nm_owner()
+    monitor = start_dbus_monitor(phase_dir / "dbus-monitor.log")
     facts["links"] = sh("ip", "-o", "link", "show", check=False).stdout
     mock_offset = DBUSMOCK_LOG.stat().st_size if DBUSMOCK_LOG.exists() else 0
     facts["helper_audit_lines_before"] = audit_line_count()
@@ -226,8 +252,13 @@ def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
         "event-driven" if "event-driven NM-signal path active" in text
         else "polling" if "falling back to polling" in text else "unknown"
     )
-    emit_state_changed()
-    facts["state_changed_emitted"] = True
+    # Let the start-up check finish first (it probes once; the probe fails
+    # against the blackhole), so the trigger below is what decides.
+    facts["startup_probe_ran"] = app.wait_for(PROBE_RAN, 10.0)
+    time.sleep(2.0)
+    facts["offer_before_trigger"] = OFFER_SHOWN in app.text()
+    trigger_nm(connectivity, signals)
+    facts["triggered"] = True
 
     if click:
         facts["offer_seen"] = app.wait_for(OFFER_SHOWN, PHASE_WAIT_SECONDS)
@@ -249,13 +280,14 @@ def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
         snapshot(phase_dir, "postclick", env, app)
     else:
         facts["probe_ran"] = app.wait_for(PROBE_RAN, PHASE_WAIT_SECONDS)
-        # One more trigger, then give the (synchronous) VPN check + NM lookup
-        # time to finish and any offer time to reach the window.
-        emit_state_changed()
+        # Give the (synchronous) VPN check + NM lookup time to finish and any
+        # offer time to reach the window.
         time.sleep(SETTLE_SECONDS * 2)
         snapshot(phase_dir, "final", env, app)
 
     facts["app_exit_before_stop"] = app.stop()
+    monitor.terminate()
+    monitor.wait()
     if DBUSMOCK_LOG.exists():
         with DBUSMOCK_LOG.open("rb") as fh:
             fh.seek(mock_offset)
