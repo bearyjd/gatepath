@@ -10,10 +10,14 @@ plugins {
 
 android {
     namespace = "com.ventouxlabs.gatepath"
-    // androidx from the 2026-06 Compose BOM (core-ktx 1.19, lifecycle 2.11)
-    // requires compileSdk 37. targetSdk stays 35 — bumping it changes runtime
+    // androidx from the 2026-11 Compose BOM (Compose 1.13) requires compileSdk
+    // 37.1 (minor API level 1). targetSdk stays 35 — bumping it changes runtime
     // behavior and needs its own validation pass.
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.ventouxlabs.gatepath"
