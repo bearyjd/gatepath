@@ -232,3 +232,8 @@ def test_confirmed_recent_entry_showing_the_original_is_dropped() -> None:
 
 def test_pending_window_is_bounded() -> None:
     assert 60 <= PENDING_WINDOW_SECONDS <= 3600
+
+
+def test_revert_finding_the_pin_persisted_only_warns() -> None:
+    report = recover(_journal(), BOOT, FakePinner(revert_outcome=RevertOutcome.PIN_PERSISTED), now=LATER)
+    assert _only(report) is RecoveryStatus.WARN_SAVED_TO_DISK

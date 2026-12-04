@@ -529,3 +529,16 @@ def test_update2_explicitly_rejected_is_definitely_not_applied(kind: str) -> Non
     t = Denied()
     pinner = NMProfilePinner(t)
     assert pinner.pin(pinner.read_source("wlan0").source).outcome is PinOutcome.NOT_APPLIED
+
+
+def test_revert_of_a_pin_saved_to_disk_is_reported_not_edited(caplog: pytest.LogCaptureFixture) -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t, pinner = _pinned()
+    t.unsaved = False  # another tool saved the profile while it was pinned
+    before = len(t.updates)
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.PIN_PERSISTED
+    assert result.observed is Observed.PIN
+    assert len(t.updates) == before
+    assert caplog.records and MAC not in caplog.text and MAC_NM not in caplog.text

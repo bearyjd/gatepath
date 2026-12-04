@@ -36,6 +36,10 @@ The caller has already read the device while ACTIVATED (before setup) and
    refusal and is harmless). It never sends a second ``REVERT`` while one is
    in flight.
 
+A revert that finds our pin already SAVED TO DISK by another tool
+(``REVERT_PERSISTED``) does not edit disk: it emits ``WARN_PIN_PERSISTED``
+and keeps the journal entry, so the next startup warns again.
+
 Executor contract: every ``PIN`` and ``REVERT`` action must produce exactly
 one result event (:py:func:`pin_event` / :py:func:`revert_event`); the
 journal entry is cleared only on ``CLEAR_JOURNAL``. NEVER revert on the 20 s
@@ -77,6 +81,7 @@ class PinState(enum.Enum):
     OWED = "owed"  # pinned or possibly pinned; a revert is owed
     REVERTING = "reverting"  # REVERT issued
     RELEASED = "released"  # journal entry cleared
+    PERSISTED = "persisted"  # pin saved to disk by another tool; warned, entry kept
     ABANDONED = "abandoned"  # gave up; entry left to startup recovery
 
 
@@ -92,6 +97,7 @@ class Event(enum.Enum):
     REVERT_SAW_ORIGINAL = "revert_saw_original"
     REVERT_SAW_OTHER = "revert_saw_other"
     REVERT_FAILED = "revert_failed"
+    REVERT_PERSISTED = "revert_persisted"
     LAUNCH_OK = "launch_ok"
     LAUNCH_REFUSED = "launch_refused"
     PINNED_PROFILE_ACTIVATED = "pinned_profile_activated"
@@ -109,10 +115,17 @@ class Action(enum.Enum):
     CLEAR_JOURNAL = "clear_journal"
     LAUNCH = "launch"
     REVERT = "revert"
+    WARN_PIN_PERSISTED = "warn_pin_persisted"  # surface to the user; no MAC
     DISENGAGE = "disengage"
 
 
-_TERMINAL_PIN = frozenset({PinState.NONE, PinState.RELEASED, PinState.ABANDONED})
+_REVERT_RESULTS = frozenset({
+    Event.REVERT_OK, Event.REVERT_SAW_OTHER, Event.REVERT_SAW_ORIGINAL,
+    Event.REVERT_FAILED, Event.REVERT_PERSISTED,
+})
+_TERMINAL_PIN = frozenset(
+    {PinState.NONE, PinState.RELEASED, PinState.ABANDONED, PinState.PERSISTED}
+)
 
 
 @dataclass(frozen=True)
@@ -150,6 +163,8 @@ def pin_event(result: PinResult) -> Event:
 def revert_event(result: RevertResult) -> Event:
     if result.outcome is RevertOutcome.REVERTED:
         return Event.REVERT_OK
+    if result.outcome is RevertOutcome.PIN_PERSISTED:
+        return Event.REVERT_PERSISTED
     if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.OTHER:
         return Event.REVERT_SAW_OTHER
     if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.ORIGINAL:
@@ -195,6 +210,9 @@ def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Tr
 def _on_revert_result(session: PinSession, event: Event, now: float) -> Optional[Transition]:
     if session.pin is not PinState.REVERTING:
         return None
+    if event is Event.REVERT_PERSISTED:
+        # Keep the entry: the next startup recovery warns again, then drops it.
+        return _launch_if_resolving(_with(session, Action.WARN_PIN_PERSISTED, pin=PinState.PERSISTED))
     if event is Event.REVERT_OK or (event is Event.REVERT_SAW_OTHER and session.confirmed):
         return _launch_if_resolving(_with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED))
     if session.attempts >= MAX_REVERT_ATTEMPTS:
@@ -249,7 +267,7 @@ def step(session: PinSession, event: Event, now: float) -> Transition:
         result: Optional[Transition] = _on_shutdown(session)
     elif event in (Event.PIN_OK, Event.PIN_FAILED, Event.PIN_AMBIGUOUS):
         result = _on_pin_result(session, event, now)
-    elif event in (Event.REVERT_OK, Event.REVERT_SAW_OTHER, Event.REVERT_SAW_ORIGINAL, Event.REVERT_FAILED):
+    elif event in _REVERT_RESULTS:
         result = _on_revert_result(session, event, now)
     elif event in (Event.LAUNCH_OK, Event.LAUNCH_REFUSED):
         result = _on_launch_result(session, event)

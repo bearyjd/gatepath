@@ -118,6 +118,8 @@ def _recover_entry(
         return RecoveryStatus.REVERTED
     if result.outcome is RevertOutcome.VALUE_CHANGED:
         return RecoveryStatus.LEFT_ALONE_CHANGED
+    if result.outcome is RevertOutcome.PIN_PERSISTED:
+        return RecoveryStatus.WARN_SAVED_TO_DISK
     return RecoveryStatus.REVERT_FAILED
 
 

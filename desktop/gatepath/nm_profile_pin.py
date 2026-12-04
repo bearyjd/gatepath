@@ -124,6 +124,9 @@ class RevertOutcome(enum.Enum):
     VALUE_CHANGED = "value_changed"
     NM_ERROR = "nm_error"
     NOT_WIFI = "not_wifi"
+    #: Our pin is in the profile but the profile is no longer Unsaved: another
+    #: tool saved it to disk. Gatepath never edits disk; it only reports this.
+    PIN_PERSISTED = "pin_persisted"
 
 
 @dataclass(frozen=True)
@@ -338,6 +341,12 @@ class NMProfilePinner:
             cloned = self._cloned_text(current)
             if not (matches(assigned) and (cloned is None or matches(cloned))):
                 return self._not_ours(assigned, cloned, original_policy)
+            if not self._unsaved(settings_path):
+                logger.warning(
+                    "MAC pin: the pinned address was saved to disk by another tool; "
+                    "Gatepath does not edit disk. Reset the profile's MAC policy by hand."
+                )
+                return RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)
             packed = None if original_policy is None else self._t.pack_string(original_policy)
             update = _with_assigned(current, packed)
         except Exception as exc:  # noqa: BLE001
@@ -350,6 +359,10 @@ class NMProfilePinner:
             return RevertResult(RevertOutcome.NM_ERROR, Observed.PIN)
         logger.info("MAC pin: reverted in memory")
         return RevertResult(RevertOutcome.REVERTED, Observed.PIN)
+
+    def _unsaved(self, settings_path: str) -> bool:
+        flags = self._t.get_property(settings_path, f"{_NM}.Settings.Connection", "Flags")
+        return isinstance(flags, int) and bool(flags & SETTINGS_FLAG_UNSAVED)
 
     def _cloned_text(self, settings: Settings) -> Optional[str]:
         """The legacy byte-array ``cloned-mac-address`` as colon hex, or None

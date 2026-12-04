@@ -311,3 +311,15 @@ def test_shutdown_while_pin_in_flight_then_other_is_inconclusive() -> None:
 def test_only_a_confirmed_pin_marks_the_journal_entry_confirmed() -> None:
     _, actions = _run(_AMBIG + [Event.REVERT_SAW_ORIGINAL])
     assert Action.CONFIRM_JOURNAL not in actions
+
+
+def test_pin_persisted_warns_and_keeps_the_journal() -> None:
+    session, _ = _run(_LIVE + [Event.PINNED_PROFILE_ACTIVATED])
+    session, actions = step(session, Event.REVERT_PERSISTED, T0)
+    assert actions == (Action.WARN_PIN_PERSISTED,)
+    assert session.pin is PinState.PERSISTED
+    assert step(session, Event.TICK, T0 + PIN_MAX_SECONDS * 2)[1] == ()
+
+
+def test_revert_event_maps_persisted() -> None:
+    assert revert_event(RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)) is Event.REVERT_PERSISTED
