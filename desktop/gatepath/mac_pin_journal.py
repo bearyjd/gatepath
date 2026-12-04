@@ -66,6 +66,10 @@ class Journal:
         kept = tuple(e for e in self.entries if e.profile_uuid != entry.profile_uuid)
         return Journal(entries=kept + (entry,))
 
+    @property
+    def is_full(self) -> bool:
+        return len(self.entries) >= MAX_ENTRIES
+
     def without(self, profile_uuid: str) -> "Journal":
         return Journal(entries=tuple(e for e in self.entries if e.profile_uuid != profile_uuid))
 
@@ -145,6 +149,10 @@ class JournalUnreadable(Exception):
     """The journal exists but could not be read or validated in full."""
 
 
+class JournalFull(Exception):
+    """Saving would exceed :py:data:`MAX_ENTRIES`; the caller must not pin."""
+
+
 def _parse(raw: object) -> tuple[Journal, Optional[str]]:
     """The valid entries, plus a description of any problem (None if clean)."""
     if not isinstance(raw, dict) or raw.get("version") != SCHEMA_VERSION:
@@ -152,10 +160,12 @@ def _parse(raw: object) -> tuple[Journal, Optional[str]]:
     items = raw.get("entries")
     if not isinstance(items, list):
         return Journal(), "entries missing"
-    if len(items) > MAX_ENTRIES:
-        return Journal(), "too many entries"
-    journal = Journal()
     problem = None
+    if len(items) > MAX_ENTRIES:
+        # Never read an over-cap file as empty: keep the first entries (bounded
+        # work) and report the problem so nobody overwrites the file.
+        items, problem = items[:MAX_ENTRIES], "too many entries"
+    journal = Journal()
     for item in items:
         entry = _parse_entry(item)
         if entry is None:
@@ -163,6 +173,13 @@ def _parse(raw: object) -> tuple[Journal, Optional[str]]:
             continue
         journal = journal.with_entry(entry)
     return journal, problem
+
+
+def read_journal(path: Path) -> tuple[Journal, Optional[str]]:
+    """The valid entries and a problem description (None if the file is
+    missing or clean). Never raises. Persist an update only when the problem
+    is None, or entries the reader could not see would be lost."""
+    return _load(path)
 
 
 def _load(path: Path) -> tuple[Journal, Optional[str]]:
@@ -202,7 +219,11 @@ def load_journal_for_update(path: Path) -> Journal:
 
 
 def save_journal(journal: Journal, path: Path) -> None:
-    """Atomic 0600 write. Raises OSError on failure (callers must not pin then)."""
+    """Atomic 0600 write. Raises OSError on failure, or :py:class:`JournalFull`
+    above :py:data:`MAX_ENTRIES` (the file is then left as it was). Callers
+    must not pin after either."""
+    if len(journal.entries) > MAX_ENTRIES:
+        raise JournalFull(f"journal holds more than {MAX_ENTRIES} entries")
     payload = {
         "version": SCHEMA_VERSION,
         "entries": [

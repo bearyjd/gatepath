@@ -19,12 +19,15 @@ The current boot_id unreadable: do nothing, keep the journal as is.
 
 from __future__ import annotations
 
+import dataclasses
 import enum
 import logging
 from dataclasses import dataclass
 from typing import Callable, Optional, Protocol
 
-from gatepath.mac_pin_journal import Journal, JournalEntry, value_matches
+from pathlib import Path
+
+from gatepath.mac_pin_journal import Journal, JournalEntry, read_journal, save_journal, value_matches
 from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
 
 logger = logging.getLogger(__name__)
@@ -65,6 +68,8 @@ class EntryResult:
 class RecoveryReport:
     journal: Journal
     results: tuple[EntryResult, ...]
+    #: recover_from_file only: whether the updated journal was written back.
+    saved: bool = False
 
 
 def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> RecoveryStatus:
@@ -92,7 +97,9 @@ def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> 
     return RecoveryStatus.REVERT_FAILED
 
 
-def recover(journal: Journal, boot_id: Optional[str], pinner: ProfilePinner) -> RecoveryReport:
+def recover(
+    journal: Journal, boot_id: Optional[str], pinner: ProfilePinner, *, now: float = 0.0
+) -> RecoveryReport:
     """Process every entry; return the journal to persist and per-entry results."""
     if boot_id is None:
         logger.warning("MAC pin recovery skipped: current boot id unreadable")
@@ -107,3 +114,22 @@ def recover(journal: Journal, boot_id: Optional[str], pinner: ProfilePinner) -> 
         if status not in _KEEP:
             remaining = remaining.without(entry.profile_uuid)
     return RecoveryReport(journal=remaining, results=tuple(results))
+
+
+def recover_from_file(
+    path: Path, boot_id: Optional[str], pinner: ProfilePinner, *, now: float
+) -> RecoveryReport:
+    """Load, recover, and write back ONLY if the file read cleanly: a journal
+    with a problem (over the cap, a malformed entry) is never overwritten, so
+    entries this run could not see are not lost. ``now`` is the wall clock."""
+    journal, problem = read_journal(path)
+    report = recover(journal, boot_id, pinner, now=now)
+    if problem is not None:
+        logger.warning("MAC pin recovery: journal has a problem (%s); not rewriting it", problem)
+        return report
+    try:
+        save_journal(report.journal, path)
+    except Exception as exc:  # noqa: BLE001 - OSError or JournalFull; keep the old file
+        logger.warning("MAC pin recovery: could not save the journal (%s)", type(exc).__name__)
+        return report
+    return dataclasses.replace(report, saved=True)

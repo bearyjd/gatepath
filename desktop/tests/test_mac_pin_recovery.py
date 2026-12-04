@@ -155,3 +155,36 @@ def test_deleted_profile_entry_is_dropped() -> None:
     report = recover(_journal(), BOOT, FakePinner(read_outcome=ReadOutcome.PROFILE_GONE))
     assert _only(report) is RecoveryStatus.DROPPED_PROFILE_GONE
     assert report.journal == Journal()
+
+
+
+def test_recover_from_file_saves_a_clean_journal(tmp_path) -> None:
+    from gatepath.mac_pin_journal import load_journal, save_journal
+    from gatepath.mac_pin_recovery import recover_from_file
+
+    path = tmp_path / "j.json"
+    save_journal(_journal(boot=OLD_BOOT), path)
+    report = recover_from_file(path, BOOT, FakePinner(), now=2.0)
+    assert report.saved is True
+    assert load_journal(path) == Journal()
+
+
+def test_recover_from_file_never_overwrites_a_problem_journal(tmp_path) -> None:
+    import json
+
+    from gatepath.mac_pin_recovery import recover_from_file
+
+    path = tmp_path / "j.json"
+    good = json.loads(json.dumps({"version": 1, "entries": []}))
+    entry = _journal(boot=OLD_BOOT).entries[0]
+    raw = {
+        "profile_uuid": entry.profile_uuid, "boot_id": entry.boot_id, "salt": entry.salt,
+        "value_hash": entry.value_hash, "original_policy": entry.original_policy,
+        "created_at": entry.created_at,
+    }
+    good["entries"] = [raw, {"profile_uuid": "broken"}]
+    path.write_text(json.dumps(good))
+    before = path.read_bytes()
+    report = recover_from_file(path, BOOT, FakePinner(), now=2.0)
+    assert report.saved is False
+    assert path.read_bytes() == before

@@ -172,16 +172,40 @@ def test_journal_path_uses_xdg_state_home(tmp_path: Path) -> None:
 # ── entry cap and refusing to overwrite an unreadable journal ──────────────
 
 
-def test_too_many_entries_reads_as_empty(tmp_path: Path) -> None:
+def _over_cap_file(path: Path) -> list:
     from gatepath.mac_pin_journal import MAX_ENTRIES
 
     raw = _valid_raw()
-    entries = []
-    for i in range(MAX_ENTRIES + 1):
-        entries.append(dict(raw, profile_uuid=f"3f2504e0-4f89-41d3-9a0c-{i:012x}"))
-    path = tmp_path / "j.json"
+    entries = [dict(raw, profile_uuid=f"3f2504e0-4f89-41d3-9a0c-{i:012x}") for i in range(MAX_ENTRIES + 1)]
     path.write_text(json.dumps({"version": 1, "entries": entries}))
-    assert load_journal(path) == Journal()
+    return entries
+
+
+def test_over_cap_file_is_never_read_as_empty(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import MAX_ENTRIES, read_journal
+
+    path = tmp_path / "j.json"
+    _over_cap_file(path)
+    journal, problem = read_journal(path)
+    assert len(journal.entries) == MAX_ENTRIES
+    assert problem is not None
+    assert len(load_journal(path).entries) == MAX_ENTRIES
+
+
+def test_save_refuses_more_than_max_entries(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import MAX_ENTRIES, JournalFull
+
+    path = tmp_path / "j.json"
+    journal = Journal()
+    for i in range(MAX_ENTRIES):
+        journal = journal.with_entry(new_entry(f"3f2504e0-4f89-41d3-9a0c-{i:012x}", BOOT, MAC, "random", now=1.0))
+    save_journal(journal, path)
+    before = path.read_bytes()
+    full = journal.with_entry(new_entry(UUID_B.replace("3302", "ffff"), BOOT, MAC, "random", now=1.0))
+    with pytest.raises(JournalFull):
+        save_journal(full, path)
+    assert path.read_bytes() == before
+    assert journal.is_full and not Journal().is_full
 
 
 def test_max_entries_is_small() -> None:
