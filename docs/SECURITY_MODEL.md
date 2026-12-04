@@ -666,24 +666,27 @@ only in debug builds and is stripped from release, like every other
 - **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
-  therefore also used as a trigger, but only when **all** of these hold: the netns
-  helper is available (otherwise the portal would open in-process on a URL the VPN
-  still routes, and an NM-triggered open never falls back to an in-process WebView:
-  it shows the VPN banner and stops), a VPN interface is detected (it does not widen
-  detection for non-VPN users), no session is active, and the cooldown (60 s after a
-  session was last seen active) has elapsed. It fires once per captive episode of an
-  interface, and an episode is spent only when a window actually opened. A spent
-  interface re-arms only after NetworkManager reports that device present and not
-  captive on two consecutive checks; an unreachable NetworkManager or an absent
-  device (the helper's own PHY move removes the Wi-Fi device from the host) never
-  re-arms. So closing the window without signing in does not reopen it until then.
-  An NM-triggered open that produces no window (helper refusal at setup or launch,
-  session build failure, error) starts a 300 s decline cooldown, and 3 consecutive
-  declines in one episode stop the trigger (one WARNING is logged) until NM stops
-  reporting the device captive on two consecutive checks; a successful open or a
-  re-arm resets the count. Exact worst case for helper attempts: at most 3 per
-  captive episode, and, because declined attempts are at least 300 s apart, at most
-  12 per hour even if NM flaps and re-arms repeatedly.
+  therefore also used, but only to **offer** a window, and only when all of these
+  hold: the netns helper is available, a VPN interface is detected (no widening for
+  non-VPN users; with no VPN no NM lookup is made at all), no session is active, and
+  the gate allows it. The offer is an in-window banner with fixed text ("Sign-in page
+  detected behind your VPN. Open it in the isolated window?") and an explicit "Open"
+  button; **nothing engages the helper until the user clicks**. An unanswered prompt
+  expires after 120 s and counts as a decline. An NM-triggered open never falls back
+  to an in-process WebView: if the helper is unavailable or refuses it shows the VPN
+  banner and stops.
+- **NM trigger bounds (exact):** one offer in flight at a time; after a window opens
+  the interface is spent until NM reports that device `FULL` (connectivity 4) on two
+  consecutive checks (UNKNOWN, NONE, LIMITED, an unreachable NM, or an absent device,
+  e.g. the Wi-Fi device moved into the helper's netns, never re-arm and reset the
+  streak); no offer within 60 s after a session was last seen active or an open; a
+  dismissed or refused offer starts a 300 s cooldown (global, because a refusal is
+  usually systemic: helper or policy) and 3 consecutive declines in one episode stop
+  that interface until it re-arms (one WARNING); a probe-path session racing an offer
+  is skipped and is not a decline. **Hard cap: at most 4 NM-triggered attempts
+  (opened or declined) per rolling hour, and at most 3 per captive episode**, however
+  often NM flaps; at that cap the trigger is suppressed with one WARNING until an
+  attempt ages out. Each attempt that engages the helper needed a user click.
   **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
   switch can still hide the portal from detection entirely.**
 - **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM
