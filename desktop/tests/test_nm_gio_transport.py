@@ -153,3 +153,20 @@ def test_lost_or_unknown_outcomes_never_map_to_nm_rejected(name: str) -> None:
         GioNMTransport(connection=_RaisingConnection(err)).update2("/s/1", {}, 0x42)
     assert not isinstance(info.value, NMRejected)
     assert info.value.dbus_name == name
+
+
+def test_every_call_uses_no_interactive_authorization() -> None:
+    from gi.repository import Gio
+
+    class Recording:
+        def __init__(self) -> None:
+            self.flags: list[object] = []
+
+        def call_sync(self, *args: object) -> object:
+            self.flags.append(args[6])
+            raise Gio.DBusError.new_for_dbus_error("org.freedesktop.DBus.Error.NoReply", "x")
+
+    conn = Recording()
+    with pytest.raises(Exception):
+        GioNMTransport(connection=conn).update2("/s/1", {}, 0x42)
+    assert conn.flags == [Gio.DBusCallFlags.NONE]

@@ -216,3 +216,44 @@ def test_packaging_entry_points_name_no_stage2_module() -> None:
 
 def test_stage2_exclusion_is_by_relative_path() -> None:
     assert STAGE2_PATHS == {f"{m}.py" for m in STAGE2_MODULES}
+
+
+# ── logging and polkit rules for the Stage 2 modules ───────────────────────
+
+_STAGE2_SOURCES = sorted(_PKG / p for p in STAGE2_PATHS) + [_PKG / "private_file.py"]
+_LOG_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical", "log"})
+
+
+def _logged_exception_names(tree: ast.AST) -> list[int]:
+    handler_names = {
+        node.name for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and node.name
+    }
+    lines = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _LOG_METHODS
+        ):
+            args = list(node.args) + [k.value for k in node.keywords]
+            if any(isinstance(a, ast.Name) and a.id in handler_names for a in args):
+                lines.append(node.lineno)
+    return lines
+
+
+def test_stage2_never_logs_an_exception_object() -> None:
+    offenders = {
+        p.name: _logged_exception_names(ast.parse(p.read_text()))
+        for p in _STAGE2_SOURCES
+    }
+    assert {k: v for k, v in offenders.items() if v} == {}
+
+
+def test_the_log_guard_catches_a_logged_exception() -> None:
+    src = "try:\n    pass\nexcept Exception as exc:\n    logger.warning('x %s', exc)\n"
+    assert _logged_exception_names(ast.parse(src)) == [4]
+
+
+def test_stage2_never_asks_for_interactive_authorization() -> None:
+    for p in _STAGE2_SOURCES:
+        assert "ALLOW_INTERACTIVE_AUTHORIZATION" not in p.read_text(), p.name

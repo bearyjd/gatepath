@@ -318,10 +318,9 @@ class JournalWriteResult:
 def record_pin(path: Path, entry: JournalEntry) -> JournalWriteResult:
     """The pin path's journal write. Never overwrites an unreadable journal,
     never replaces an entry for the same profile, never exceeds the cap."""
-    try:
-        journal = load_journal_for_update(path)
-    except JournalUnreadable as exc:
-        logger.warning("MAC pin journal unreadable (%s); not pinning", exc)
+    journal, problem = _load(path)
+    if problem is not None:
+        logger.warning("MAC pin journal unreadable (%s); not pinning", problem)
         return JournalWriteResult(JournalWrite.UNREADABLE, path)
     if journal.has_profile(entry.profile_uuid):
         return JournalWriteResult(JournalWrite.PROFILE_HAS_ENTRY)
