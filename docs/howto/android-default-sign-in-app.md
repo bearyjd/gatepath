@@ -1,7 +1,8 @@
 # Make Gatepath your default sign-in app (Android)
 
 **Goal:** when a Wi-Fi network needs sign-in, Android opens Gatepath straight
-away, with no chooser. It is reversible, but read the warning below first.
+away, with no chooser (this is the expected result; see "What was tested"). It is
+reversible, but read the warning below first.
 
 **Why it isn't a normal setting:** Android shows a chooser listing the system's
 **Captive Portal Login** and Gatepath. The "Just once / Always" buttons apply to
@@ -20,17 +21,19 @@ handler off, so Gatepath is the only app that can handle sign-in.
 
 - Install Gatepath and, if you use a VPN, **exclude Gatepath in the VPN app's
   split-tunnelling** (see [`SECURITY_MODEL.md`](../SECURITY_MODEL.md)).
-- **What happens on the networks Gatepath refuses.** If a VPN covers Gatepath,
-  its card says it can't sign in safely and offers **Open VPN app**. If strict
-  Private DNS blocks the portal's hostname, the card offers **Open network
-  settings**. Both cards also say "or use the system notification", **which no
-  longer works once the stock handler is disabled.** Neither card can re-enable
-  it. Fix the VPN or DNS setting the card names, or re-enable Captive Portal
-  Login (step 4) and sign in with the system handler for that network.
+- **What happens on the networks Gatepath refuses.** Several of its cards end
+  with "or use the system notification", **which no longer works once the stock
+  handler is disabled**: the VPN card (a VPN covers Gatepath, with **Open VPN
+  app**), the VPN kill-switch card (blocked), the "tried to sign in under a VPN"
+  card, and the strict-Private-DNS card (**Open network settings**, which opens
+  the Wi-Fi settings screen, not Private DNS itself). None of them can re-enable
+  the stock handler. Fix what the card names (exclude Gatepath in the VPN app, or
+  set Private DNS to Automatic), or re-enable Captive Portal Login (step 4) and
+  sign in with the system handler for that network.
 - **You end up with no handler at all if** Gatepath is uninstalled, crashes on
   start, fails an update, or its signing key changes, until you re-enable the
-  stock handler. `--user 0` (adb) affects the main user only; a work profile or
-  another user keeps its own handler.
+  stock handler. Both routes affect the current user only (`--user 0` for adb);
+  a work profile or another user keeps its own handler.
 
 ## Steps (Settings)
 
@@ -44,7 +47,9 @@ handler off, so Gatepath is the only app that can handle sign-in.
 
    ![The same screen after disabling, now showing Enable](images/android-captive-portal-login-disabled.png)
 
-The next time a network needs sign-in, Gatepath opens directly.
+The next time a network needs sign-in, Gatepath should open directly. This was
+not run end to end on a live portal in the disabled state (see below); the
+evidence is that `query-activities` lists Gatepath as the only handler.
 
 ## Steps (adb, no menus)
 
@@ -73,7 +78,8 @@ find out. It needed no root on the tested phone; other builds may refuse.
 - Other devices and Android versions: the Disable button may be greyed out if
   the app is a protected or updatable module. Use the adb command, or keep
   choosing Gatepath in the chooser each time.
-- Not tested: a live portal sign-in in the adb-disabled state, and the confirm
-  dialog after tapping Disable was not captured. After disabling by adb,
+- Not tested: a live portal sign-in with the stock handler disabled, by either
+  route (so "opens directly" is the expected behaviour, not an observed one),
+  and the confirm dialog after tapping Disable was not captured. After disabling by adb,
   `query-activities` showed Gatepath as the only handler, the same as after the
   Settings route, but the two routes were not compared further.

@@ -118,7 +118,8 @@ Exactly these permissions are declared, per the security model:
 Android's chooser only offers "Always" for the system's Captive Portal Login,
 not for Gatepath, and there is no default-app setting for captive portals. To
 always get Gatepath, turn the stock handler off (Settings, or two adb commands),
-which is reversible but leaves you with no fallback on networks Gatepath refuses (read the warning first). Step-by-step with screenshots, the risks and what was
+which is reversible but leaves you with no fallback on networks Gatepath
+refuses (read the warning first). Step-by-step with screenshots, the risks and what was
 tested: [`docs/howto/android-default-sign-in-app.md`](../docs/howto/android-default-sign-in-app.md).
 
 ## Security model
