@@ -37,13 +37,21 @@ journal entry must be written BEFORE :py:meth:`NMProfilePinner.pin`.
 
 from __future__ import annotations
 
-import enum
 import logging
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from gatepath.mac_handoff import normalise_mac
 from gatepath.mac_pin_policy import ProfileFacts, is_locally_administered_unicast, profile_facts
+from gatepath.nm_pin_results import (  # noqa: F401 - re-exported
+    Observed,
+    PinOutcome,
+    PinResult,
+    ProfileState,
+    ReadOutcome,
+    RevertOutcome,
+    RevertResult,
+)
 from gatepath.nm_pin_errors import (  # noqa: F401 - re-exported
     ConnectionNotFound,
     NMCallError,
@@ -89,38 +97,6 @@ class NMTransport(Protocol):
     def update2(self, path: str, settings: Settings, flags: int) -> None: ...
 
 
-class ReadOutcome(enum.Enum):
-    OK = "ok"
-    NM_ERROR = "nm_error"
-    NOT_ACTIVATED = "not_activated"
-    ADDRESS_UNREADABLE = "address_unreadable"
-    PROFILE_UNREADABLE = "profile_unreadable"
-    NOT_WIFI = "not_wifi"
-    PROFILE_GONE = "profile_gone"
-
-
-class PinOutcome(enum.Enum):
-    PINNED = "pinned"
-    #: Definitely not applied: NM failed before Update2 was sent.
-    NOT_APPLIED = "not_applied"
-    #: Definitely not applied: the profile no longer qualifies.
-    PROFILE_CHANGED = "profile_changed"
-    #: Update2 was sent and raised (error reply, timeout, lost reply): NM may
-    #: or may not have applied it. Keep the journal entry and compare-and-revert.
-    AMBIGUOUS = "ambiguous"
-    NOT_WIFI = "not_wifi"
-
-
-class RevertOutcome(enum.Enum):
-    REVERTED = "reverted"
-    VALUE_CHANGED = "value_changed"
-    NM_ERROR = "nm_error"
-    NOT_WIFI = "not_wifi"
-    #: Our pin is in the profile but the profile is no longer Unsaved: another
-    #: tool saved it to disk. Gatepath never edits disk; it only reports this.
-    PIN_PERSISTED = "pin_persisted"
-
-
 @dataclass(frozen=True)
 class PinSource:
     """Everything read before setup. ``original_policy`` is the in-memory
@@ -148,35 +124,6 @@ class PinSource:
 class ReadResult:
     outcome: ReadOutcome
     source: Optional[PinSource] = None
-
-
-@dataclass(frozen=True)
-class PinResult:
-    outcome: PinOutcome
-
-
-class Observed(enum.Enum):
-    """What a revert found in the profile before deciding."""
-
-    PIN = "pin"  # our pinned value: reverted (or the revert's Update2 failed)
-    ORIGINAL = "original"  # the pre-pin value: the pin may never have landed,
-    # or its Update2 may still be pending in NM (polkit is asynchronous)
-    OTHER = "other"  # a third party changed it
-    UNKNOWN = "unknown"  # could not read
-
-
-@dataclass(frozen=True)
-class RevertResult:
-    outcome: RevertOutcome
-    observed: Observed = Observed.UNKNOWN
-
-
-@dataclass(frozen=True)
-class ProfileState:
-    outcome: ReadOutcome
-    settings_path: str = ""
-    current_value: Optional[str] = field(default=None, repr=False)
-    unsaved: bool = False
 
 
 def _with_assigned(settings: Settings, value: Optional[object]) -> Settings:
@@ -308,17 +255,31 @@ class NMProfilePinner:
             log_nm_error("pin (Update2, outcome unknown)", exc)
             return PinResult(PinOutcome.AMBIGUOUS)
         logger.info("MAC pin: pinned in memory")
-        return PinResult(PinOutcome.PINNED)
+        return PinResult(PinOutcome.PINNED, unsaved_flag_seen=self._flag_seen(source.settings_path))
+
+    def _flag_seen(self, settings_path: str) -> bool:
+        try:
+            seen = self._unsaved(settings_path)
+        except Exception as exc:  # noqa: BLE001
+            log_nm_error("pin (read Flags)", exc)
+            return False
+        if not seen:
+            logger.warning("MAC pin: NM did not mark the in-memory pin Unsaved; disk saves undetectable")
+        return seen
 
     def revert(
         self,
         settings_path: str,
         matches: Callable[[Optional[str]], bool],
         original_policy: Optional[str],
+        *,
+        unsaved_flag_verified: bool = False,
     ) -> RevertResult:
         """Compare-and-revert: restore ``original_policy`` (None removes the
         key) only if the current value still ``matches`` the pin. In memory,
-        no reapply, same flags as the pin."""
+        no reapply, same flags as the pin. ``unsaved_flag_verified``: NM was
+        seen to mark our pin Unsaved, so "not Unsaved" now means saved to
+        disk (PIN_PERSISTED); without it the result is UNSAVED_FLAG_UNRELIABLE."""
         try:
             current = self._t.get_settings(settings_path)
             if _WIRELESS not in current:
@@ -329,11 +290,7 @@ class NMProfilePinner:
             if not (matches(assigned) and (cloned is None or matches(cloned))):
                 return self._not_ours(assigned, cloned, original_policy)
             if not self._unsaved(settings_path):
-                logger.warning(
-                    "MAC pin: the pinned address was saved to disk by another tool; "
-                    "Gatepath does not edit disk. Reset the profile's MAC policy by hand."
-                )
-                return RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)
+                return self._not_unsaved(unsaved_flag_verified)
             packed = None if original_policy is None else self._t.pack_string(original_policy)
             update = _with_assigned(current, packed)
         except Exception as exc:  # noqa: BLE001
@@ -346,6 +303,16 @@ class NMProfilePinner:
             return RevertResult(RevertOutcome.NM_ERROR, Observed.PIN)
         logger.info("MAC pin: reverted in memory")
         return RevertResult(RevertOutcome.REVERTED, Observed.PIN)
+
+    def _not_unsaved(self, verified: bool) -> RevertResult:
+        if not verified:
+            logger.warning("MAC pin: profile not marked Unsaved and the flag is unverified; not reverting")
+            return RevertResult(RevertOutcome.UNSAVED_FLAG_UNRELIABLE, Observed.PIN)
+        logger.warning(
+            "MAC pin: the pinned address was saved to disk by another tool; "
+            "Gatepath does not edit disk. Reset the profile's MAC policy by hand."
+        )
+        return RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)
 
     def _unsaved(self, settings_path: str) -> bool:
         flags = self._t.get_property(settings_path, f"{_NM}.Settings.Connection", "Flags")

@@ -47,6 +47,8 @@ class ProfilePinner(Protocol):
         settings_path: str,
         matches: Callable[[Optional[str]], bool],
         original_policy: Optional[str],
+        *,
+        unsaved_flag_verified: bool = False,
     ) -> RevertResult: ...
 
 
@@ -60,6 +62,7 @@ class RecoveryStatus(enum.Enum):
     READ_FAILED = "read_failed"
     REVERT_FAILED = "revert_failed"
     BOOT_UNKNOWN = "boot_unknown"
+    FLAG_UNRELIABLE = "flag_unreliable"  # cannot tell disk from memory; keep
 
 
 _KEEP = frozenset({
@@ -67,6 +70,7 @@ _KEEP = frozenset({
     RecoveryStatus.REVERT_FAILED,
     RecoveryStatus.BOOT_UNKNOWN,
     RecoveryStatus.KEPT_PENDING,
+    RecoveryStatus.FLAG_UNRELIABLE,
 })
 
 #: How long an unconfirmed entry is kept while its value does not show the
@@ -109,19 +113,26 @@ def _recover_entry(
         if _may_still_land(entry, now):
             return RecoveryStatus.KEPT_PENDING
         return RecoveryStatus.LEFT_ALONE_CHANGED
+    if not state.unsaved and not entry.unsaved_flag_verified:
+        return RecoveryStatus.FLAG_UNRELIABLE
     if not state.unsaved:
         logger.warning(
             "MAC pin: a pinned address was saved to disk on a profile; Gatepath "
             "does not edit disk. Reset that profile's cloned MAC policy by hand."
         )
         return RecoveryStatus.WARN_SAVED_TO_DISK
-    result = pinner.revert(state.settings_path, matches, entry.original_policy)
+    result = pinner.revert(
+        state.settings_path, matches, entry.original_policy,
+        unsaved_flag_verified=entry.unsaved_flag_verified,
+    )
     if result.outcome is RevertOutcome.REVERTED:
         return RecoveryStatus.REVERTED
     if result.outcome is RevertOutcome.VALUE_CHANGED:
         return RecoveryStatus.LEFT_ALONE_CHANGED
     if result.outcome is RevertOutcome.PIN_PERSISTED:
         return RecoveryStatus.WARN_SAVED_TO_DISK
+    if result.outcome is RevertOutcome.UNSAVED_FLAG_UNRELIABLE:
+        return RecoveryStatus.FLAG_UNRELIABLE
     return RecoveryStatus.REVERT_FAILED
 
 

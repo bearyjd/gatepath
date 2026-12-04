@@ -538,7 +538,7 @@ def test_revert_of_a_pin_saved_to_disk_is_reported_not_edited(caplog: pytest.Log
     t, pinner = _pinned()
     t.unsaved = False  # another tool saved the profile while it was pinned
     before = len(t.updates)
-    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random", unsaved_flag_verified=True)
     assert result.outcome is RevertOutcome.PIN_PERSISTED
     assert result.observed is Observed.PIN
     assert len(t.updates) == before
@@ -602,3 +602,47 @@ def test_update2_nm_call_error_without_a_rejection_is_ambiguous(name: str) -> No
 
     pinner = NMProfilePinner(Lost())
     assert pinner.pin(pinner.read_source("wlan0").source).outcome is PinOutcome.AMBIGUOUS
+
+
+
+# ── the Unsaved flag is only trusted once it was seen on our own pin ───────
+
+
+def test_pin_records_that_nm_marked_the_profile_unsaved() -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    assert pinner.pin(pinner.read_source("wlan0").source).unsaved_flag_seen is True
+
+
+def test_pin_records_a_missing_unsaved_flag(caplog: pytest.LogCaptureFixture) -> None:
+    t = FakeTransport()
+    t.unsaved = False  # NM did not set Unsaved for an in-memory Update2
+    pinner = NMProfilePinner(t)
+    result = pinner.pin(pinner.read_source("wlan0").source)
+    assert result.outcome is PinOutcome.PINNED
+    assert result.unsaved_flag_seen is False
+    assert caplog.records and MAC not in caplog.text
+
+
+def test_pin_treats_an_unreadable_flag_as_not_seen() -> None:
+    class NoFlags(FakeTransport):
+        def get_property(self, path: str, iface: str, name: str) -> object:
+            if name == "Flags":
+                raise RuntimeError("gone")
+            return super().get_property(path, iface, name)
+
+    pinner = NMProfilePinner(NoFlags())
+    result = pinner.pin(pinner.read_source("wlan0").source)
+    assert result.outcome is PinOutcome.PINNED and result.unsaved_flag_seen is False
+
+
+def test_revert_without_a_verified_flag_never_reports_persisted_or_success() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t, pinner = _pinned()
+    t.unsaved = False
+    before = len(t.updates)
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.UNSAVED_FLAG_UNRELIABLE
+    assert result.observed is Observed.PIN
+    assert len(t.updates) == before

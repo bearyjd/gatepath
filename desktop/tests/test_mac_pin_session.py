@@ -254,7 +254,7 @@ def test_bounds() -> None:
 @pytest.mark.parametrize(
     ("outcome", "event"),
     [
-        (PinOutcome.PINNED, Event.PIN_OK),
+        (PinOutcome.PINNED, Event.PIN_OK_FLAG_UNSEEN),  # flag not seen by default
         (PinOutcome.AMBIGUOUS, Event.PIN_AMBIGUOUS),
         (PinOutcome.NOT_APPLIED, Event.PIN_FAILED),
         (PinOutcome.PROFILE_CHANGED, Event.PIN_FAILED),
@@ -369,3 +369,32 @@ def test_step_at_reads_the_shared_clock_boot_time_not_the_wall_clock() -> None:
     # Pinned at T0 on boot time; a wall-clock jump forward does not expire it.
     assert step_at(session, Event.TICK, clock_at(T0 + 1, wall=10**10))[1] == ()
     assert step_at(session, Event.TICK, clock_at(T0 + PIN_MAX_SECONDS, wall=0.0))[1] == (Action.REVERT,)
+
+
+
+# ── Unsaved-flag verification travels with the session ─────────────────────
+
+
+def test_pin_event_distinguishes_a_missing_unsaved_flag() -> None:
+    from gatepath.nm_profile_pin import PinOutcome, PinResult
+
+    assert pin_event(PinResult(PinOutcome.PINNED, unsaved_flag_seen=True)) is Event.PIN_OK
+    assert pin_event(PinResult(PinOutcome.PINNED, unsaved_flag_seen=False)) is Event.PIN_OK_FLAG_UNSEEN
+
+
+def test_pin_ok_verifies_the_flag_and_flag_unseen_does_not() -> None:
+    verified, _ = _run([Event.SETUP_OK, Event.JOURNAL_OK, Event.PIN_OK])
+    unseen, actions = _run([Event.SETUP_OK, Event.JOURNAL_OK, Event.PIN_OK_FLAG_UNSEEN])
+    assert verified.flag_verified is True
+    assert unseen.flag_verified is False and unseen.confirmed is True
+    assert actions[-2:] == [Action.CONFIRM_JOURNAL, Action.LAUNCH]
+
+
+def test_unreliable_flag_on_revert_keeps_the_entry_and_stays_owed() -> None:
+    from gatepath.nm_profile_pin import Observed, RevertOutcome, RevertResult
+
+    assert revert_event(RevertResult(RevertOutcome.UNSAVED_FLAG_UNRELIABLE, Observed.PIN)) is Event.REVERT_FLAG_UNRELIABLE
+    session, _ = _run(_LIVE + [Event.PINNED_PROFILE_ACTIVATED])
+    session, actions = step(session, Event.REVERT_FLAG_UNRELIABLE, T0)
+    assert Action.CLEAR_JOURNAL not in actions
+    assert session.pin is PinState.OWED

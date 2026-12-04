@@ -35,6 +35,7 @@ class FakePinner:
         self.revert_outcome = revert_outcome
         self.reverts: list[tuple[str, Optional[str]]] = []
         self.reads: list[str] = []
+        self.flag_args: list[bool] = []
 
     def read_state(self, profile_uuid: str) -> ProfileState:
         self.reads.append(profile_uuid)
@@ -43,8 +44,14 @@ class FakePinner:
         return ProfileState(ReadOutcome.OK, "/settings/1", self.value, self.unsaved)
 
     def revert(
-        self, settings_path: str, matches: Callable[[Optional[str]], bool], original: Optional[str]
+        self,
+        settings_path: str,
+        matches: Callable[[Optional[str]], bool],
+        original: Optional[str],
+        *,
+        unsaved_flag_verified: bool = False,
     ) -> RevertResult:
+        self.flag_args.append(unsaved_flag_verified)
         if self.revert_outcome is not None:
             return RevertResult(self.revert_outcome)
         if not matches(self.value):
@@ -90,9 +97,13 @@ def test_policy_word_now_is_left_alone() -> None:
     assert pinner.reverts == []
 
 
+def _verified() -> Journal:
+    return _journal().confirm(UUID_A, unsaved_flag_verified=True)
+
+
 def test_saved_to_disk_with_pinned_value_only_warns(caplog) -> None:
     pinner = FakePinner(unsaved=False)
-    report = recover(_journal(), BOOT, pinner, clock=clock_at(LATER))
+    report = recover(_verified(), BOOT, pinner, clock=clock_at(LATER))
     assert _only(report) is RecoveryStatus.WARN_SAVED_TO_DISK
     assert pinner.reverts == []
     assert caplog.records
@@ -226,7 +237,7 @@ def test_unconfirmed_entry_from_the_future_is_not_kept_forever() -> None:
 
 
 def test_confirmed_recent_entry_showing_the_original_is_dropped() -> None:
-    journal = _unconfirmed().confirm(UUID_A)
+    journal = _unconfirmed().confirm(UUID_A, unsaved_flag_verified=True)
     report = recover(journal, BOOT, FakePinner(value="random"), clock=clock_at(2.0))
     assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
 
@@ -264,3 +275,26 @@ def test_suspend_counts_toward_the_window() -> None:
     journal = Journal().with_entry(new_entry(UUID_A, BOOT, MAC, "random", clock=clock_at(100.0)))
     report = recover(journal, BOOT, FakePinner(value="random"), clock=clock_at(100.0 + 3600.0, wall=1_700_000_000.0))
     assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
+
+
+
+def test_missing_unsaved_flag_without_verification_is_kept_not_warned() -> None:
+    pinner = FakePinner(unsaved=False)
+    report = recover(_journal(), BOOT, pinner, clock=clock_at(LATER))
+    assert _only(report) is RecoveryStatus.FLAG_UNRELIABLE
+    assert len(report.journal.entries) == 1
+    assert pinner.reverts == []
+
+
+def test_revert_gets_the_entry_flag_verification() -> None:
+    pinner = FakePinner()
+    recover(_verified(), BOOT, pinner, clock=clock_at(LATER))
+    recover(_journal(), BOOT, pinner, clock=clock_at(LATER))
+    assert pinner.flag_args == [True, False]
+
+
+def test_revert_reporting_an_unreliable_flag_keeps_the_entry() -> None:
+    journal = _journal()
+    report = recover(journal, BOOT, FakePinner(revert_outcome=RevertOutcome.UNSAVED_FLAG_UNRELIABLE), clock=clock_at(LATER))
+    assert _only(report) is RecoveryStatus.FLAG_UNRELIABLE
+    assert report.journal == journal

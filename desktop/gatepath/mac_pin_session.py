@@ -95,6 +95,7 @@ class Event(enum.Enum):
     JOURNAL_HAS_ENTRY = "journal_has_entry"  # profile already journaled: never pin again
     JOURNAL_BLOCKED = "journal_blocked"  # unreadable or full: warn, never pin
     PIN_OK = "pin_ok"
+    PIN_OK_FLAG_UNSEEN = "pin_ok_flag_unseen"  # applied, but NM did not mark it Unsaved
     PIN_FAILED = "pin_failed"
     PIN_AMBIGUOUS = "pin_ambiguous"
     REVERT_OK = "revert_ok"
@@ -102,6 +103,7 @@ class Event(enum.Enum):
     REVERT_SAW_OTHER = "revert_saw_other"
     REVERT_FAILED = "revert_failed"
     REVERT_PERSISTED = "revert_persisted"
+    REVERT_FLAG_UNRELIABLE = "revert_flag_unreliable"
     LAUNCH_OK = "launch_ok"
     LAUNCH_REFUSED = "launch_refused"
     PINNED_PROFILE_ACTIVATED = "pinned_profile_activated"
@@ -126,7 +128,7 @@ class Action(enum.Enum):
 
 _REVERT_RESULTS = frozenset({
     Event.REVERT_OK, Event.REVERT_SAW_OTHER, Event.REVERT_SAW_ORIGINAL,
-    Event.REVERT_FAILED, Event.REVERT_PERSISTED,
+    Event.REVERT_FAILED, Event.REVERT_PERSISTED, Event.REVERT_FLAG_UNRELIABLE,
 })
 _TERMINAL_PIN = frozenset(
     {PinState.NONE, PinState.RELEASED, PinState.ABANDONED, PinState.PERSISTED}
@@ -144,6 +146,9 @@ class PinSession:
     #: PIN_OK was received: NM acknowledged our Update2, so nothing of ours
     #: is still queued and a third party's value means the pin is gone.
     confirmed: bool = False
+    #: PIN_OK (not PIN_OK_FLAG_UNSEEN): NM marked our pin Unsaved. The executor
+    #: records it on CONFIRM_JOURNAL and passes it to every REVERT.
+    flag_verified: bool = False
 
     @property
     def finished(self) -> bool:
@@ -159,7 +164,7 @@ def start() -> Transition:
 
 def pin_event(result: PinResult) -> Event:
     if result.outcome is PinOutcome.PINNED:
-        return Event.PIN_OK
+        return Event.PIN_OK if result.unsaved_flag_seen else Event.PIN_OK_FLAG_UNSEEN
     if result.outcome is PinOutcome.AMBIGUOUS:
         return Event.PIN_AMBIGUOUS
     return Event.PIN_FAILED  # NOT_APPLIED, PROFILE_CHANGED, NOT_WIFI: never sent
@@ -184,6 +189,8 @@ def revert_event(result: RevertResult) -> Event:
         return Event.REVERT_OK
     if result.outcome is RevertOutcome.PIN_PERSISTED:
         return Event.REVERT_PERSISTED
+    if result.outcome is RevertOutcome.UNSAVED_FLAG_UNRELIABLE:
+        return Event.REVERT_FLAG_UNRELIABLE
     if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.OTHER:
         return Event.REVERT_SAW_OTHER
     if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.ORIGINAL:
@@ -209,10 +216,11 @@ def _launch_if_resolving(transition: Transition) -> Transition:
 def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Transition]:
     if session.pin is not PinState.IN_FLIGHT:
         return None
-    if event is Event.PIN_OK:
+    if event in (Event.PIN_OK, Event.PIN_OK_FLAG_UNSEEN):
         result = _with(
             session, Action.CONFIRM_JOURNAL,
             pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS, confirmed=True,
+            flag_verified=event is Event.PIN_OK,
         )
     elif event is Event.PIN_FAILED:
         result = _with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED)
@@ -295,7 +303,7 @@ def step(session: PinSession, event: Event, now: float) -> Transition:
         return session, ()
     if event is Event.APP_SHUTDOWN:
         result: Optional[Transition] = _on_shutdown(session)
-    elif event in (Event.PIN_OK, Event.PIN_FAILED, Event.PIN_AMBIGUOUS):
+    elif event in (Event.PIN_OK, Event.PIN_OK_FLAG_UNSEEN, Event.PIN_FAILED, Event.PIN_AMBIGUOUS):
         result = _on_pin_result(session, event, now)
     elif event in _REVERT_RESULTS:
         result = _on_revert_result(session, event, now)

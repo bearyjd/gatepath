@@ -37,6 +37,7 @@ STAGE2_MODULES = frozenset({
     "nm_profile_pin",
     "nm_gio_transport",
     "nm_pin_errors",
+    "nm_pin_results",
     "mac_pin_clock",
     "mac_pin_session",
     "mac_pin_recovery",

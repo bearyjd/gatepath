@@ -68,6 +68,9 @@ class JournalEntry:
     #: NM acknowledged the pin's Update2 (PIN_OK). Until then a queued Update2
     #: may still land, so recovery must not drop the entry too early.
     confirmed: bool = False
+    #: After the confirmed pin, NM showed the profile as Unsaved, so a later
+    #: "not Unsaved" means another tool saved it to disk.
+    unsaved_flag_verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,10 +92,11 @@ class Journal:
     def is_full(self) -> bool:
         return len(self.entries) >= MAX_ENTRIES
 
-    def confirm(self, profile_uuid: str) -> "Journal":
+    def confirm(self, profile_uuid: str, *, unsaved_flag_verified: bool) -> "Journal":
         """New journal with that profile's entry marked confirmed."""
         return Journal(entries=tuple(
-            dataclasses.replace(e, confirmed=True) if e.profile_uuid == profile_uuid else e
+            dataclasses.replace(e, confirmed=True, unsaved_flag_verified=unsaved_flag_verified)
+            if e.profile_uuid == profile_uuid else e
             for e in self.entries
         ))
 
@@ -167,6 +171,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         _valid_policy(raw.get("original_policy")),
         isinstance(created, (int, float)) and not isinstance(created, bool),
         isinstance(raw.get("confirmed", False), bool),
+        isinstance(raw.get("unsaved_flag_verified", False), bool),
         _valid_boottime(raw.get("created_boottime")),
     )
     if not all(checks):
@@ -180,6 +185,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         created_at=float(created),
         created_boottime=float(raw["created_boottime"]),
         confirmed=raw.get("confirmed", False),
+        unsaved_flag_verified=raw.get("unsaved_flag_verified", False),
     )
 
 
@@ -282,6 +288,7 @@ def save_journal(journal: Journal, path: Path) -> None:
                 "created_at": e.created_at,
                 "created_boottime": e.created_boottime,
                 "confirmed": e.confirmed,
+                "unsaved_flag_verified": e.unsaved_flag_verified,
             }
             for e in journal.entries
         ],

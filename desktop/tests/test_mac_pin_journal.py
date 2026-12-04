@@ -247,10 +247,13 @@ def test_load_for_update_refuses_a_journal_with_a_bad_entry(tmp_path: Path) -> N
 def test_entries_start_unconfirmed_and_confirm_returns_a_new_journal(tmp_path: Path) -> None:
     journal = Journal().with_entry(_entry())
     assert journal.entries[0].confirmed is False
-    confirmed = journal.confirm(UUID_A)
+    confirmed = journal.confirm(UUID_A, unsaved_flag_verified=True)
     assert confirmed.entries[0].confirmed is True
+    assert confirmed.entries[0].unsaved_flag_verified is True
     assert journal.entries[0].confirmed is False
-    assert confirmed.confirm(UUID_B) == confirmed
+    assert confirmed.confirm(UUID_B, unsaved_flag_verified=True) == confirmed
+    unseen = journal.confirm(UUID_A, unsaved_flag_verified=False).entries[0]
+    assert unseen.confirmed is True and unseen.unsaved_flag_verified is False
     save_journal(confirmed, tmp_path / "j.json")
     assert load_journal(tmp_path / "j.json") == confirmed
 
@@ -402,5 +405,17 @@ def test_entry_with_bad_boot_time_is_dropped(tmp_path: Path, value: object) -> N
     raw = dict(_valid_raw(), created_boottime=value)
     if value is None:
         raw.pop("created_boottime")
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
+    assert load_journal(tmp_path / "j.json") == Journal()
+
+
+
+def test_entry_without_flag_key_reads_unverified(tmp_path: Path) -> None:
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [_valid_raw()]}))
+    assert load_journal(tmp_path / "j.json").entries[0].unsaved_flag_verified is False
+
+
+def test_entry_with_non_bool_flag_key_is_dropped(tmp_path: Path) -> None:
+    raw = dict(_valid_raw(), unsaved_flag_verified=1)
     (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
     assert load_journal(tmp_path / "j.json") == Journal()
