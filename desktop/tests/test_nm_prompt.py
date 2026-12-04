@@ -104,6 +104,7 @@ def test_check_timeout_is_skipped_with_a_neutral_notice_and_late_result_ignored(
     assert rig.reports == [Outcome.SKIPPED]
     assert rig.opened == []
     assert rig.notices and "VPN" not in rig.notices[0]
+    assert "Could not confirm" in rig.notices[0]
 
 
 def test_failed_check_is_skipped_with_a_neutral_notice() -> None:
@@ -129,6 +130,7 @@ def test_worker_exception_is_a_skip_not_a_crash() -> None:
     done(None)  # the runner maps a raising check to None
 
     assert rig.reports == [Outcome.SKIPPED]
+    assert "Could not confirm" in rig.notices[0]
 
 
 def test_timer_setup_failure_declines_and_leaves_no_pending_offer(caplog) -> None:
@@ -173,3 +175,31 @@ def test_expiry_declines_without_the_window() -> None:
 
     assert rig.reports == [Outcome.DECLINED]
     assert rig.banner.revealed is False
+
+
+def test_session_started_between_click_and_result_engages_nothing() -> None:
+    state = {"active": False}
+    rig = _Rig(is_session_active=lambda: state["active"])
+    rig.offer()
+    rig.ctl.on_clicked()
+    _work, done = rig.async_jobs[0]
+
+    state["active"] = True  # a probe-path session started meanwhile
+    done(True)
+
+    assert rig.opened == []
+    assert rig.reports == [Outcome.SKIPPED]
+
+
+def test_close_while_the_check_is_in_flight_resolves_once_and_engages_nothing() -> None:
+    rig = _Rig()
+    rig.offer()
+    rig.ctl.on_clicked()
+    _work, done = rig.async_jobs[0]
+
+    rig.ctl.cancel_pending(Outcome.DECLINED)  # the window closed
+    done(True)  # the result arrives afterwards
+
+    assert rig.opened == []
+    assert rig.reports == [Outcome.DECLINED]
+    assert rig.notices == []

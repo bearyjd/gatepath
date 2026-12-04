@@ -72,14 +72,14 @@ class _Isolation:
         self._never.wait(5)
 
 
-def _window(isolation, interface: Optional[str], *, vpn: bool = True):
+def _window(isolation, interface: Optional[str], *, vpn: bool = True, run_async=None):
     cls, app = _window_cls()
     win = cls(
         application=app,
         isolation=isolation,
         captive_interface_lookup=_Lookup(interface) if isolation is not None else None,
         nm_vpn_active=lambda: vpn,
-        nm_run_async=lambda work, done: done(work()),  # synchronous for tests
+        nm_run_async=run_async or (lambda work, done: done(work())),  # sync by default
     )
     win.in_process_calls = []
     win._open_portal_in_process = win.in_process_calls.append  # type: ignore[method-assign]
@@ -370,3 +370,40 @@ def test_session_end_hook_fires_when_a_session_closes() -> None:
     win._controller.close(CloseReason.USER_DISMISSED)
 
     assert ended == [1]
+
+
+def test_result_arriving_after_the_window_closed_engages_nothing() -> None:
+    jobs: list = []
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0", run_async=lambda work, done: jobs.append((work, done)))
+    report = _Report()
+    _prompted(win, report)
+    win._on_nm_prompt_clicked(win._nm_prompt)  # the check is now in flight
+    win._on_close_request(win)  # click then close
+
+    _work, done = jobs[0]
+    done(True)  # late result
+
+    assert iso.engaged == 0
+    assert report.calls == [Outcome.DECLINED]
+    assert win._vpn_banner.get_revealed() is False
+
+
+def test_session_end_hook_fires_after_the_helper_is_disengaged() -> None:
+    from gatepath.portal_session import CloseReason
+
+    events: list[str] = []
+
+    class _Recording(_Isolation):
+        def disengage(self):
+            events.append("disengage")
+            return super().disengage()
+
+    iso = _Recording(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0")
+    win.set_session_ended_callback(lambda: events.append("ended"))
+    win._controller.set_active(_session())
+
+    win._on_subprocess_done(CloseReason.PORTAL_COMPLETED)
+
+    assert events == ["disengage", "ended"]

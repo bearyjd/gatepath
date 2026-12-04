@@ -67,11 +67,13 @@ def _consumed_gate(clock: Optional[_Clock] = None) -> NMRetriggerGate:
 
 
 def test_gate_fires_until_consumed_then_not() -> None:
-    gate = _gate(clock=_Clock())
+    clock = _Clock()
+    gate = _gate(clock=clock)
 
     assert gate.observe(CAPTIVE) == "wlan0"
     assert gate.observe(CAPTIVE) is None  # in flight: no second trigger
     gate.release()  # the launcher skipped it
+    clock.now += 31  # past the skip cooldown
     assert gate.observe(CAPTIVE) == "wlan0"  # unspent
     gate.consume()
     assert gate.observe(CAPTIVE) is None
@@ -155,7 +157,8 @@ def test_second_signal_while_still_portal_does_not_retrigger() -> None:
 
 
 def test_launcher_refusal_leaves_the_episode_unspent() -> None:
-    gate = _gate(clock=_Clock())
+    clock = _Clock()
+    gate = _gate(clock=clock)
     fn = with_nm_portal_fallback(
         lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
     )
@@ -163,6 +166,7 @@ def test_launcher_refusal_leaves_the_episode_unspent() -> None:
     assert _url(fn()) == CHECK_URL
     assert fn() is None  # in flight: the open has not resolved yet
     gate.release()  # the launcher declined to open: the episode is unspent
+    clock.now += 31
     assert _url(fn()) == CHECK_URL
 
 
@@ -309,11 +313,13 @@ def test_in_flight_interface_has_a_safety_expiry() -> None:
 
 
 def test_release_is_not_a_strike() -> None:
-    gate = _gate(clock=_Clock())
+    clock = _Clock()
+    gate = _gate(clock=clock)
 
     for _ in range(5):
         assert gate.observe(CAPTIVE) == "wlan0"
         gate.release()
+        clock.now += 31
 
 
 def _cycle(gate: NMRetriggerGate, clock: _Clock, *, decline: bool = False) -> None:
@@ -595,3 +601,42 @@ def test_two_full_readings_five_seconds_apart_rearm() -> None:
     gate.observe(CLEAR)  # the second counted reading
 
     assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_a_skip_starts_a_short_cooldown_so_the_offer_is_not_repeated_instantly() -> None:
+    clock = _Clock()
+    gate = _gate(clock=clock)
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.release()
+
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 29
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 2  # 31 s after the skip
+    assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_a_skip_spends_no_budget() -> None:
+    clock = _Clock()
+    gate = _gate(clock=clock, budget_max=1)
+    for _ in range(3):
+        assert gate.observe(CAPTIVE) == "wlan0"
+        gate.release()
+        clock.now += 31
+
+
+def test_strikes_under_an_unreadable_token_cannot_be_evaded_by_flipping() -> None:
+    clock = _Clock()
+    gate = _gate(clock=clock, budget_max=10)
+    for _ in range(3):
+        assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
+        gate.decline()
+        clock.now += 301
+    assert gate.observe(_captive()) is None  # token unreadable: still struck out
+
+    gate2 = _gate(clock=clock, budget_max=10)
+    for _ in range(3):
+        assert gate2.observe(_captive()) == "wlan0"  # unreadable from the start
+        gate2.decline()
+        clock.now += 301
+    assert gate2.observe(_captive(_links("conn-B"))) is None  # readable later: same
