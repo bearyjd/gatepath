@@ -630,6 +630,8 @@ pub struct FakeNetnsConnectivity {
     netns_mac_after_dhcp: Mutex<Option<MacAddr>>,
 }
 
+// NOTE: tests asserting this fake's teardown count mostly exercise the
+// stand-in itself; the production Drop is covered by the scripted-`ip` tests.
 #[cfg(test)]
 #[derive(Debug)]
 struct FakeSession {

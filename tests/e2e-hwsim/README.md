@@ -73,6 +73,12 @@ Flags:
 for p in preserve stable permanent random; do sudo bash tests/e2e-hwsim/run.sh --mac-policy "$p"; done
 ```
 
+That loop is four profiles; the fifth, `default` (profile left unset), is the
+plain no-flag run `sudo bash tests/e2e-hwsim/run.sh`, so the full matrix is five
+runs. Note the harness reads NetworkManager as **root**, whereas the app reads
+it as the logged-in user: profiles with `connection.permissions` restricted to
+another user are not covered.
+
 `run.sh` only collects artifacts (host sysfs MAC, the in-netns MAC the runner
 writes as `netns_mac` in its verdict, and the AP's `iw station dump` before /
 during / after); the separate pass `assert_mac.py` judges them. It asserts the

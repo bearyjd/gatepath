@@ -206,3 +206,41 @@ def test_record_policy_fails_closed_without_printing_when_the_read_fails() -> No
     )
     assert proc.returncode != 0
     assert proc.stdout.strip() == ""
+
+
+# ── record_policy.py: a failed policy read must fail for EVERY profile ─────
+
+_rp_spec = importlib.util.spec_from_file_location(
+    "record_policy", REPO_ROOT / "tests" / "e2e-hwsim" / "record_policy.py"
+)
+assert _rp_spec and _rp_spec.loader
+record_policy = importlib.util.module_from_spec(_rp_spec)
+_rp_spec.loader.exec_module(record_policy)
+
+
+class _Src:
+    def __init__(self, *, activated=True, policy="random", policy_raises=False) -> None:
+        self._a, self._p, self._r = activated, policy, policy_raises
+
+    def is_activated(self, interface: str) -> bool:
+        return self._a
+
+    def cloned_mac_policy(self, interface: str):
+        if self._r:
+            raise RuntimeError("bus gone")
+        return self._p
+
+
+def test_policy_read_failure_is_not_recorded_as_unset() -> None:
+    # The `default` profile expects null: swallowing the error would let a
+    # FAILED read pass as "unset".
+    assert record_policy.record(_Src(policy_raises=True), "wlan0") is None
+
+
+@pytest.mark.parametrize("policy", ["random", "stable", None, "explicit"])
+def test_successful_policy_read_is_recorded_verbatim_including_null(policy) -> None:
+    assert record_policy.record(_Src(policy=policy), "wlan0") == {"policy": policy}
+
+
+def test_deactivated_device_records_nothing() -> None:
+    assert record_policy.record(_Src(activated=False), "wlan0") is None

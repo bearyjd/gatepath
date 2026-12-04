@@ -77,6 +77,15 @@ def normalise_mac(value: object) -> Optional[str]:
     return None
 
 
+def is_current_session(captured: int, current: int) -> bool:
+    """True iff a background result still belongs to the live session.
+
+    The handoff check can run for ~20 s after a session ends; if a new session
+    has opened since, its result must be dropped, not shown in the new one.
+    """
+    return captured == current
+
+
 def take_snapshot(source: DeviceMacSource, interface: str) -> MacSnapshot:
     """Read address + policy. Never raises: an unreadable side is just None."""
     try:

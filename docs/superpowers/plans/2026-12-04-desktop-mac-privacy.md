@@ -74,10 +74,12 @@ Adds no new privileged argv.
   shell, output parsed by `MacAddr::parse` and never echoed. It takes no new
   caller-controlled value, so no new validator or cargo-fuzz target is owed.
   "Adds no new privileged argv" above is therefore not literally true.
-- **`mac_addr=0` is not "keep current".** In wpa_supplicant it selects the
-  permanent hardware MAC, so it may rewrite a `stable`/`random` address.
-  Unverified until the hwsim `random` run; the helper re-reads the MAC after
-  DHCP and refuses on a change.
+- **`mac_addr=0` is the documented default, probably inert.** wpa_supplicant's
+  sample config lists `#mac_addr=0` ("use permanent MAC address") as the
+  default, so the line is explicit documentation and no behaviour is claimed
+  for it. The 2026-12-04 hwsim run saw no rewrite, which is the expected
+  result on virtual radios and says nothing about real drivers. The helper
+  re-reads the MAC after DHCP and refuses on a change, as a detector.
 - **Policy source.** The profile keyword is read from the string
   `802-11-wireless.assigned-mac-address` (the D-Bus `cloned-mac-address` is a
   deprecated byte array that only holds an explicit MAC). Global NM defaults

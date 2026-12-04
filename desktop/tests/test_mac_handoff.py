@@ -358,3 +358,14 @@ def test_nm_source_only_touches_read_surface() -> None:
     assert bus.calls, "the source must have read through the bus"
     # The fake profile exposes GetSettings only: any Update*/Delete call would
     # raise AttributeError, so reaching here proves nothing mutating was used.
+
+
+# ── stale background result must not surface in a newer session ───────────
+
+
+def test_result_from_an_older_session_is_stale() -> None:
+    from gatepath.mac_handoff import is_current_session  # noqa: PLC0415
+
+    assert is_current_session(captured=3, current=3) is True
+    assert is_current_session(captured=3, current=4) is False
+    assert is_current_session(captured=4, current=3) is False

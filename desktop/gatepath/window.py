@@ -24,6 +24,7 @@ from gatepath.mac_handoff import (
     MAC_CHANGED_WARNING,
     DeviceMacSource,
     MacSnapshot,
+    is_current_session,
     await_handoff_outcome,
     take_snapshot,
 )
@@ -184,6 +185,10 @@ try:
             self._mac_source = mac_source
             self._mac_before: Optional[MacSnapshot] = None
             self._mac_interface: Optional[str] = None
+            # Bumped by every open_portal: a handoff check that outlives its
+            # session (it can wait ~20 s) is dropped instead of warning inside
+            # the next one.
+            self._mac_session = 0
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -360,7 +365,9 @@ try:
             degrade to the in-process path (the existing default).
             """
             logger.info("Opening portal: %s", portal_url)
-            # A warning from a previous session must not linger into this one.
+            # A warning from a previous session must not linger into this one,
+            # and an in-flight check from it must not land in this one.
+            self._mac_session += 1
             self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
                 return
@@ -472,18 +479,19 @@ try:
             )
             if source is None or before is None or interface is None:
                 return
+            session = self._mac_session
 
             def work() -> None:
                 outcome = await_handoff_outcome(source, interface, before)
                 if outcome.should_warn:
-                    GLib.idle_add(self._show_mac_warning)
+                    GLib.idle_add(self._show_mac_warning, session)
 
             threading.Thread(
                 target=work, name="gatepath-mac-handoff", daemon=True
             ).start()
 
-        def _show_mac_warning(self) -> bool:
-            if self._alive:
+        def _show_mac_warning(self, session: int) -> bool:
+            if self._alive and is_current_session(session, self._mac_session):
                 self._mac_banner.set_title(GLib.markup_escape_text(MAC_CHANGED_WARNING))
                 self._mac_banner.set_revealed(True)
             return False
