@@ -761,7 +761,8 @@ only in debug builds and is stripped from release, like every other
   `ACTIVATED` or moves to a different active connection; connectivity changes, a
   repeated `ACTIVATED`, the same connection or `/` never extend it. Re-association
   or VPN flapping does reopen it, so re-reads are capped at 30 per device and 60 in
-  total per rolling hour. VPN and other non-Wi-Fi devices still wake a check but
+  total per rolling hour (measured on `CLOCK_BOOTTIME` where available, so time spent
+  suspended counts toward both the window and the caps). VPN and other non-Wi-Fi devices still wake a check but
   never open a re-read window. At most 64 devices are tracked and a device at
   `State` <= 30 (disconnected, unavailable, unmanaged) is dropped. A re-read can
   only lead to an NM offer through the gate: if the HTTP probe finds a portal during

@@ -35,10 +35,9 @@ from __future__ import annotations
 import logging
 import re
 import threading
-import time
 from typing import Any, Callable, Optional, Protocol
 
-from gatepath.nm_recheck_timer import RecheckTimer
+from gatepath.nm_recheck_timer import RecheckTimer, boottime_clock
 
 # Same logger name as portal_monitor (as nm_retrigger_gate does), so log
 # filters and caplog assertions keep matching after the extraction.
@@ -240,7 +239,7 @@ class DbusNMConnectivitySignals:
         bus=None,  # type: ignore[no-untyped-def]
         *,
         scheduler: Optional[Scheduler] = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = boottime_clock,
         device_type_reader: Optional[DeviceTypeReader] = None,
     ) -> None:
         if bus is None:

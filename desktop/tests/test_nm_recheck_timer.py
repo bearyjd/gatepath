@@ -304,3 +304,51 @@ def test_raising_recheck_is_logged_and_the_timer_keeps_running(caplog) -> None:
         assert fn() is True
 
     assert any("re-read failed" in r.message for r in caplog.records)
+
+
+# ── clock ───────────────────────────────────────────────────────────────
+
+
+def test_clock_uses_boottime_when_the_platform_has_it(monkeypatch) -> None:
+    import gatepath.nm_recheck_timer as mod
+
+    seen = []
+    monkeypatch.setattr(mod.time, "CLOCK_BOOTTIME", 77, raising=False)
+    monkeypatch.setattr(mod.time, "clock_gettime", lambda cid: seen.append(cid) or 1234.5)
+
+    assert mod.boottime_clock() == 1234.5
+    assert seen == [77]
+
+
+def test_clock_falls_back_to_monotonic_without_boottime(monkeypatch) -> None:
+    import gatepath.nm_recheck_timer as mod
+
+    monkeypatch.delattr(mod.time, "CLOCK_BOOTTIME", raising=False)
+    monkeypatch.setattr(mod.time, "monotonic", lambda: 42.0)
+
+    assert mod.boottime_clock() == 42.0
+
+
+def test_timer_and_signals_default_to_the_boottime_clock() -> None:
+    import inspect
+
+    import gatepath.nm_recheck_timer as mod
+    from gatepath.nm_device_signals import DbusNMConnectivitySignals
+
+    for fn in (mod.RecheckTimer.__init__, DbusNMConnectivitySignals.__init__):
+        assert inspect.signature(fn).parameters["clock"].default is mod.boottime_clock
+
+
+def test_time_suspended_counts_toward_the_window() -> None:
+    # Injected clock: a 10-minute suspend right after activation. GLib's
+    # timeout fires 20 s of loop time later, but the clock (BOOTTIME in
+    # production) says 620 s: the window is over, so no re-read runs.
+    sched, calls, now = FakeScheduler(), [], [0.0]
+    timer = RecheckTimer(lambda: calls.append(now[0]), sched, clock=lambda: now[0])
+    timer.note_type(DEVICE_PATH, WIFI)
+    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
+    now[0] = 620.0
+
+    sched.advance(20)
+
+    assert calls == [] and not timer.armed

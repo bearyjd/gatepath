@@ -42,6 +42,18 @@ RECHECK_GLOBAL_MAX = 60
 RECHECK_CAP_WINDOW_SECONDS = 3600.0
 
 
+def boottime_clock() -> float:
+    """Seconds on ``CLOCK_BOOTTIME`` where available (Linux), else monotonic.
+
+    BOOTTIME keeps counting while the machine is suspended, so the 5-minute
+    window and the hourly caps age across a suspend instead of resuming where
+    they stopped. Like ``mac_pin_clock`` (not imported: that module is the
+    unwired Stage-2 MAC pin)."""
+    if hasattr(time, "CLOCK_BOOTTIME") and hasattr(time, "clock_gettime"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
+
 class TimeoutScheduler(Protocol):
     def timeout(self, seconds: int, fn: Callable[[], bool]) -> int: ...
 
@@ -72,7 +84,7 @@ class RecheckTimer:
         *,
         interval: int = RECHECK_INTERVAL_SECONDS,
         window: float = RECHECK_WINDOW_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = boottime_clock,
         device_cap: int = RECHECK_DEVICE_CAP,
         per_device_max: int = RECHECK_PER_DEVICE_MAX,
         global_max: int = RECHECK_GLOBAL_MAX,
