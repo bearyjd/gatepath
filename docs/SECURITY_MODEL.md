@@ -741,21 +741,43 @@ only in debug builds and is stripped from release, like every other
   **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
   switch can still hide the portal from detection entirely.**
 - **What wakes the check:** the manager's `StateChanged` **and** `PropertiesChanged`
-  on any NM Device object (`Ip4Connectivity`, `State` becoming `ACTIVATED`, or
-  `ActiveConnection`), coalesced into one check per main-loop idle. A passive
-  capture of real NetworkManager showed why the manager signal alone is not enough:
-  the Wi-Fi device's `Ip4Connectivity` changed to `LIMITED` while the manager state
-  stayed at `CONNECTED_SITE` (60) and **no** manager `StateChanged` was emitted.
-  Manager state 60 covers both `LIMITED` and `PORTAL`, so a device going `NONE` →
-  `PORTAL` very likely emits no manager `StateChanged` either; that is inferred
-  from the capture, not observed. As a backstop for a missed signal, while a device
-  that activated (or changed connection) in the last 5 minutes is `ACTIVATED` and
-  its last reported `Ip4Connectivity` is not `FULL`, the check also re-runs every
-  20 s; connectivity changes do not extend that window, it stops after 5 minutes,
-  and a re-run with no offer spends no budget. If the device subscription cannot be
-  made, one WARNING is logged and only the manager signal is used. The device
-  subscription is tested against a fake bus only, not against a live
-  NetworkManager.
+  on any NM Device object (`/org/freedesktop/NetworkManager/Devices/<n>` only;
+  `Ip4Connectivity`, `State` becoming `ACTIVATED`, or `ActiveConnection`),
+  coalesced into one check per main-loop idle. A passive capture of real
+  NetworkManager showed why the manager signal alone is not enough: the Wi-Fi
+  device's `Ip4Connectivity` changed to `LIMITED` while the manager state stayed at
+  `CONNECTED_SITE` (60) and **no** manager `StateChanged` was emitted. Manager state
+  60 covers both `LIMITED` and `PORTAL`, so a device going `NONE` → `PORTAL` very
+  likely emits no manager `StateChanged` either; that is inferred from the capture,
+  not observed. One check also runs right after the monitor subscribes, so a network
+  that is already captive when the app starts (no signal will come) is evaluated
+  once; it goes through the same gate. If the device subscription cannot be made,
+  one WARNING is logged and only the manager signal is used.
+- **Bounded safety re-read:** as a backstop for a missed signal, the check re-runs
+  every 20 s while a **Wi-Fi** device (`DeviceType` 2, read once per device; an
+  unknown type never arms) is `ACTIVATED` and its last reported `Ip4Connectivity`
+  is not `FULL`, within **a 5-minute window per activation, with an hourly tick
+  cap**. The window opens only when the device goes from not activated to
+  `ACTIVATED` or moves to a different active connection; connectivity changes, a
+  repeated `ACTIVATED`, the same connection or `/` never extend it. Re-association
+  or VPN flapping does reopen it, so re-reads are capped at 30 per device and 60 in
+  total per rolling hour. VPN and other non-Wi-Fi devices still wake a check but
+  never open a re-read window. At most 64 devices are tracked and a device at
+  `State` <= 30 (disconnected, unavailable, unmanaged) is dropped. A re-read can
+  only lead to an NM offer through the gate: if the HTTP probe finds a portal during
+  a re-read (no VPN), it is **not** opened, so a sign-in window the user closed
+  without signing in is not reopened every 20 s; only a real NM signal re-opens it.
+  A re-read with no offer spends no budget.
+- **Signal spoofing and the GLib floor:** the device subscription is pinned to
+  sender `org.freedesktop.NetworkManager` and arg0
+  `org.freedesktop.NetworkManager.Device`. GLib only enforces a well-known-name
+  sender pin against other local processes from **GLib 2.80.1**
+  (CVE-2024-34397) or a distro backport. With an older GLib any local process can
+  emit a matching signal and wake a check or a re-read; that is noise only: the
+  coalescing, the re-read caps above and the gate still bound every offer, each
+  check re-reads NM itself rather than trusting the signal's values, and an offer
+  still needs a click. The pin and arg0 match are tested against a private
+  `dbus-daemon` (`Gio.TestDBus`), not against a live NetworkManager.
 - **Unvalidated hypothesis H1:** this trigger works only if NM keeps reporting
   `PORTAL` on the Wi-Fi device while a full-tunnel VPN is up. That is **still
   unvalidated**: the capture above contained no `PORTAL` reading at all, and

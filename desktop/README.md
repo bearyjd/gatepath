@@ -37,6 +37,11 @@ model. Key desktop-specific limitations:
 - GNOME Platform 46 (via Flatpak)
 - GTK 4 + libadwaita
 - WebKit2GTK 6.0 (preferred) or 4.1
+- GLib 2.80.1 or later (or a distro backport of the CVE-2024-34397 fix): older
+  GLib does not stop other local processes from spoofing the NetworkManager
+  signals the portal monitor listens to. The effect is bounded to extra
+  connectivity checks; see `docs/SECURITY_MODEL.md` ("Signal spoofing and the
+  GLib floor").
 
 ## Native Fedora installation
 

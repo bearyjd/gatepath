@@ -300,7 +300,8 @@ not a fuzzy probe.
   captive portal opens automatically. Detection prefers the **event-driven
   NetworkManager D-Bus-signal path** (`portal_monitor.NMSignalMonitor` +
   `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and to
-  per-device `Ip4Connectivity` changes, with a bounded 20 s re-read, and
+  per-device `Ip4Connectivity` changes, with a bounded 20 s re-read (5 min per
+  activation, hourly tick cap, Wi-Fi only), one check at start, and
   re-probing to confirm), falling back to the 30s **polling** `Monitor` when
   dasbus/NM is unavailable. The detection/debounce/fallback and open-wiring
   logic is unit-tested, but no automated harness exercises the real NM-signal

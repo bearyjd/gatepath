@@ -28,6 +28,8 @@ classifiers = [
 ]
 
 # Core runtime has zero third-party dependencies; GUI extras are optional.
+# System GLib should be >= 2.80.1 (CVE-2024-34397, D-Bus signal sender spoofing);
+# not a pip dependency. See docs/SECURITY_MODEL.md "Signal spoofing and the GLib floor".
 dependencies = []
 
 [project.optional-dependencies]
