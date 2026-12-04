@@ -16,7 +16,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 Metadata-only release: there are no code changes since 1.2.0. It corrects the
 1.2.0 release notes and AppStream text, which wrongly said the desktop was
-unchanged. Only version strings and release metadata differ from 1.2.0.
+unchanged. Only version strings, release metadata and documentation differ
+from 1.2.0; no application or helper source changed.
 
 ## [1.2.0] - 2026-12-04
 
