@@ -291,10 +291,18 @@ class DesktopIsolation:
         try:
             yield setup
         except BaseException:
-            result = self.disengage()
-            if isinstance(result, DisengageRefused):
-                logger.error("teardown after a failure between stages refused: %s", result.reason)
+            self._teardown_between_stages()
             raise
+
+    def _teardown_between_stages(self) -> None:
+        """Best effort: never replaces the exception already propagating."""
+        try:
+            result = self.disengage()
+        except Exception as exc:  # noqa: BLE001 - the original error must win
+            logger.error("teardown after a failure between stages raised: %s", type(exc).__name__)
+            return
+        if isinstance(result, DisengageRefused):
+            logger.error("teardown after a failure between stages refused: %s", result.reason)
 
     def engage_launch(
         self,

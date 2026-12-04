@@ -430,3 +430,19 @@ def test_engage_staged_keeps_the_original_error_if_teardown_also_fails() -> None
     with pytest.raises(ValueError, match="pin"):
         with iso.engage_staged("wlan0"):
             raise ValueError("pin")
+
+
+def test_engage_staged_keeps_the_original_error_if_teardown_raises() -> None:
+    class RaisingTeardown(FakeNetnsClient):
+        def teardown_captive(self):  # type: ignore[override]
+            self.teardown_calls += 1
+            raise RuntimeError("bus gone")
+
+    client = RaisingTeardown()
+    iso = DesktopIsolation(client, FakeIsolationSignals())
+
+    with pytest.raises(KeyboardInterrupt):
+        with iso.engage_staged("wlan0"):
+            raise KeyboardInterrupt
+
+    assert client.teardown_calls == 1
