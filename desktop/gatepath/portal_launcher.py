@@ -31,6 +31,7 @@ from gatepath.portal_session import (
     to_active,
     to_detected,
 )
+from gatepath.portal_monitor import NMTriggeredUrl
 from gatepath.vpn_detector import detect_vpn_interfaces
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,8 @@ logger = logging.getLogger(__name__)
 Dispatch = Callable[[Callable[[], object]], object]
 
 # The window's portal opener: (portal_url, active_session) -> None.
-OpenPortal = Callable[[str, PortalSession], None]
+# Returns False iff it declined to open a window (None counts as opened).
+OpenPortal = Callable[[str, PortalSession], Optional[bool]]
 
 
 def build_detected_session(
@@ -101,6 +103,10 @@ class PortalLauncher:
     - *dispatch* — schedules a zero-arg callback on the GTK main loop; defaults
       to a lazily-imported ``GLib.idle_add`` so this module stays gi-free to
       import.
+    - *on_opened* — called on the main loop after an NM-triggered detection
+      actually opened a window (``open_portal`` did not return False). Never
+      called when the launcher or the window declined, so the NM trigger's
+      episode stays unspent.
     """
 
     def __init__(
@@ -110,11 +116,13 @@ class PortalLauncher:
         *,
         detect_vpn: Callable[[], list[str]] = detect_vpn_interfaces,
         dispatch: Dispatch | None = None,
+        on_opened: Callable[[], None] | None = None,
     ) -> None:
         self._open_portal = open_portal
         self._is_session_active = is_session_active
         self._detect_vpn = detect_vpn
         self._dispatch = dispatch
+        self._on_opened = on_opened
 
     def _resolve_dispatch(self) -> Dispatch:
         if self._dispatch is not None:
@@ -158,7 +166,13 @@ class PortalLauncher:
 
             def _open_on_main_loop() -> bool:
                 # Returns False so GLib.idle_add runs it exactly once.
-                self._open_portal(portal_url, session)
+                opened = self._open_portal(portal_url, session)
+                if (
+                    isinstance(portal_url, NMTriggeredUrl)
+                    and opened is not False
+                    and self._on_opened is not None
+                ):
+                    self._on_opened()
                 return False
 
             dispatch(_open_on_main_loop)

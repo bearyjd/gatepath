@@ -352,7 +352,7 @@ try:
             session = self._controller.session
             return session is not None and session.phase == PortalPhase.ACTIVE
 
-        def open_portal(self, portal_url: str, active_session: PortalSession) -> None:
+        def open_portal(self, portal_url: str, active_session: PortalSession) -> bool:
             """Switch to the portal WebView via the controller.
 
             [active_session] must be in PortalPhase.ACTIVE — the caller
@@ -364,6 +364,8 @@ try:
             interface, route through the helper-driven netns subprocess
             instead of the in-process WebView. On engage refusal we
             degrade to the in-process path (the existing default).
+
+            Returns True iff a portal window was opened.
             """
             logger.info("Opening portal: %s", portal_url)
             # A warning from a previous session must not linger into this one,
@@ -371,7 +373,7 @@ try:
             self._mac_session += 1
             self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
-                return
+                return True
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
             # for deployments without helper access — notably the Flatpak,
             # whose sandbox cannot reach the helper's system-bus name — and
@@ -384,6 +386,7 @@ try:
                 active_session = with_vpn_warning_shown(active_session)
             self._controller.set_active(active_session)
             self._open_portal_in_process(portal_url)
+            return True
 
         def _try_open_portal_isolated(
             self, portal_url: str, active_session: PortalSession

@@ -275,3 +275,68 @@ def test_on_detected_never_raises_when_open_portal_raises() -> None:
     # The worker-thread entry point must not propagate the main-loop failure.
     launcher.on_detected("http://portal.example.net/login")
     assert window.calls == []  # _open_that_raises never records a success
+
+
+# ---------------------------------------------------------------------------
+# on_opened: the NM trigger's episode is spent only when a window really opened.
+# ---------------------------------------------------------------------------
+
+
+def _launcher_with(open_result, *, active=False, on_opened=None):
+    from gatepath.portal_monitor import NMTriggeredUrl  # noqa: PLC0415
+
+    opened_calls: List[str] = []
+
+    def open_portal(url, session):
+        opened_calls.append(url)
+        return open_result
+
+    launcher = portal_launcher.PortalLauncher(
+        open_portal,
+        lambda: active,
+        detect_vpn=lambda: ["tun0"],
+        dispatch=lambda cb: cb(),
+        on_opened=on_opened,
+    )
+    return launcher, NMTriggeredUrl, opened_calls
+
+
+def test_on_opened_called_for_nm_triggered_open() -> None:
+    spent: List[int] = []
+    launcher, nm_url, calls = _launcher_with(True, on_opened=lambda: spent.append(1))
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert len(calls) == 1
+    assert spent == [1]
+
+
+def test_on_opened_not_called_when_open_portal_declines() -> None:
+    spent: List[int] = []
+    launcher, nm_url, _ = _launcher_with(False, on_opened=lambda: spent.append(1))
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert spent == []
+
+
+def test_on_opened_not_called_when_session_already_active() -> None:
+    spent: List[int] = []
+    launcher, nm_url, calls = _launcher_with(
+        True, active=True, on_opened=lambda: spent.append(1)
+    )
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert calls == []
+    assert spent == []
+
+
+def test_on_opened_not_called_for_a_probe_triggered_open() -> None:
+    spent: List[int] = []
+    launcher, _, calls = _launcher_with(True, on_opened=lambda: spent.append(1))
+
+    launcher.on_detected("http://portal.example/login")
+
+    assert len(calls) == 1
+    assert spent == []

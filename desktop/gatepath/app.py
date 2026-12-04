@@ -94,16 +94,28 @@ def _start_portal_monitoring(
     dispatches to the main loop at detection time.
     """
     from gatepath.portal_launcher import PortalLauncher  # noqa: PLC0415
-    from gatepath.portal_monitor import start_nm_monitor  # noqa: PLC0415
+    from gatepath.portal_monitor import (  # noqa: PLC0415
+        NMRetriggerGate,
+        start_nm_monitor,
+    )
 
     start = start or start_nm_monitor
     launcher_factory = launcher_factory or PortalLauncher
 
+    # One gate shared by both sides: the monitor consults it, and the launcher
+    # spends it only once a window has really opened.
+    gate = NMRetriggerGate()
     launcher = launcher_factory(
         open_portal=win.open_portal,
         is_session_active=win.is_session_active,
+        on_opened=gate.consume,
     )
-    return start(launcher.on_detected, probe_url=probe_url)
+    return start(
+        launcher.on_detected,
+        probe_url=probe_url,
+        gate=gate,
+        is_session_active=win.is_session_active,
+    )
 
 
 def run_app(*, probe_url: Optional[str] = None) -> None:
