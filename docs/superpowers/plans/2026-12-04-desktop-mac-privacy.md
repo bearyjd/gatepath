@@ -120,9 +120,15 @@ default False).
      timed out on can still be pending and land after the compare-and-revert
      has looked. The entry is kept and a compare-and-revert runs before
      launch. The entry is cleared only if that revert found our value and
-     restored it, or found a third party's value. If it saw the original
-     value or failed, the result is inconclusive: the pin stays owed (never
-     treated as "never pinned") and the revert triggers below run it again.
+     restored it. If it saw the original value, a third party's value, or
+     failed, the result is inconclusive: the
+     pin stays owed (never treated as "never pinned") and the revert triggers
+     below run it again. A third party's value clears the entry only after a
+     confirmed pin (`PIN_OK`): until then our queued Update2 (old snapshot
+     plus our MAC) can still land over their edit. An explicit NM refusal of
+     the pin (permission denied, invalid arguments) is definite, not
+     ambiguous. Startup recovery keeps an unconfirmed entry whose profile
+     does not show the pin for 10 minutes after its creation, then drops it.
    - Unpinned, the portal still launches and the Stage 1 warning applies.
    - A launch refusal reverts the pin, then disengages.
 
@@ -203,8 +209,11 @@ default False).
    runs only then), or a reboot (or NetworkManager restart, which drops
    in-memory changes; unverified). Turning the setting off does NOT remove an
    existing pin; only a revert, the next app start, or a reboot does. If
-   another tool saves the profile while pinned, the pin is on disk and stays
-   until the user resets it; Gatepath only warns. While a pin lasts the
+   another tool saves the profile while pinned, the pin is on disk and
+   survives reboots until the user resets it: revert detects this (the
+   profile is no longer Unsaved), returns `PIN_PERSISTED`, writes nothing,
+   and the session emits `WARN_PIN_PERSISTED` and keeps the journal entry so
+   the next start warns again. While a pin lasts the
    profile presents one fixed MAC.
    Venues that share an SSID (chains, hotspot networks) can then link the
    device across sites, which is the tracking `random` exists to prevent. It

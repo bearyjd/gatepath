@@ -819,10 +819,13 @@ Stage 2 of the MAC-privacy plan (an opt-in in-memory pin of the current MAC on
 it and its setting defaults to off, so the statement above stays true. If
 Stage 2 is ever enabled, the **app** will write in-memory NetworkManager state
 (`Update2` with `IN_MEMORY | NO_REAPPLY`, never to disk), using the user's own
-polkit rights. Such a pin lasts until a successful revert, the next app start
-(journal recovery runs only then) or a reboot; turning the setting off does
-not remove one already in place, and while it lasts the profile presents one
-fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
+polkit rights. An in-memory pin lasts until a successful revert, the next app
+start (journal recovery runs only then) or a reboot. If another tool (for
+example GNOME Settings) saves the profile while it is pinned, the pin is on
+disk: it then survives reboots until the user resets the profile's MAC
+policy, and Gatepath only warns (it never edits disk). Turning the setting
+off does not remove a pin already in place. While a pin lasts the profile
+presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
 lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
 NetworkManager and on real hardware ([`BLOCKERS.md`](BLOCKERS.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on

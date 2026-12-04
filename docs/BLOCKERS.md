@@ -74,9 +74,32 @@ Gates before any code path may call it:
    run them in a worker thread with an overall time bound, never on the GTK
    main loop.
 
-How long a leftover pin lasts: until the next successful revert, the next app
-start (journal recovery runs only then), or a reboot. Turning the setting off
-does NOT remove a pin that is already in place.
+How long a leftover pin lasts: an in-memory pin lasts until the next
+successful revert, the next app start (journal recovery runs only then), or a
+reboot. A pin that another tool SAVED TO DISK during the pin window survives
+reboots until the user resets the profile; Gatepath reports it
+(`PIN_PERSISTED` / `WARN_SAVED_TO_DISK`) and never edits disk. Turning the
+setting off does NOT remove a pin that is already in place.
+
+BEFORE-WIRING checklist (all required before any code path may call Stage 2):
+
+- Never save a partial journal after a read problem: use
+  `load_journal_for_update` before a pin (failure means `JOURNAL_FAILED`)
+  and `recover_from_file` for recovery (it writes back only a clean read).
+- Hold an `flock` on the journal for every read-modify-write and the pin's
+  lifetime; run all NM work in one serial worker thread with an overall time
+  limit, never on the GTK main loop.
+- Re-check the opt-in setting immediately before each pin, and revert live
+  pins when the setting is turned off.
+- Confirm on real NetworkManager that an `Update2` sent without secrets
+  keeps the stored secrets (only open profiles are pinned today, but a
+  profile can gain secrets between the read and the write).
+- The portal's transient unit must not be able to write the app's config or
+  state directories (gate 5).
+- Never log a `PinSource`, journal entry or recovery result beyond the
+  status enums (their reprs already hide the MAC, UUID and boot id).
+- Confirm the D-Bus error names treated as definite rejections
+  (`NMRejected`) against a real polkit denial.
 
 ### Known limitation — secured captive networks are not supported
 
