@@ -111,11 +111,20 @@ default False).
 1. **Pin after setup, not before.** Read the device and profile while the
    device is ACTIVATED (before SetupCaptive). A SetupCaptive refusal then needs
    no revert, because nothing is pinned yet. After setup: write the journal
-   entry, THEN pin, THEN LaunchPortal. A journal failure skips the pin; a pin
-   failure clears the entry. Either way the portal launches without the pin and
-   the Stage 1 warning still applies. A launch refusal reverts the pin, then
-   disengages. `DesktopIsolation.engage` is split into `engage_setup` and
-   `engage_launch` for this; `engage` calls both and its behaviour is unchanged.
+   entry, THEN pin, THEN LaunchPortal.
+   - A journal failure skips the pin.
+   - A pin that definitely did not apply clears the entry.
+   - A pin whose `Update2` raised (error, timeout or lost reply) is
+     AMBIGUOUS: NM may have applied it. The entry is kept and a
+     compare-and-revert runs before launch. The entry is cleared only once the
+     revert reports the value restored or never pinned; if the revert fails,
+     the session continues as pinned.
+   - Unpinned, the portal still launches and the Stage 1 warning applies.
+   - A launch refusal reverts the pin, then disengages.
+
+   `DesktopIsolation.engage` is split into `engage_setup` and `engage_launch`,
+   and `engage_staged()` disengages on any exception between them. `engage`
+   calls both stages and its behaviour is unchanged.
 2. **`assigned-mac-address`, not `cloned-mac-address`.** The pin writes
    `802-11-wireless.assigned-mac-address` as a D-Bus string (`s`). The
    deprecated byte-array `cloned-mac-address` (`ay`) is stripped from the
@@ -126,9 +135,14 @@ default False).
    - The pin and the revert both use `Settings.Connection.Update2` with flags
      `IN_MEMORY | NO_REAPPLY` (0x42).
    - Never `TO_DISK` (0x1), and never `Update` or `Save`.
-   - Never `IN_MEMORY_ONLY` (0x8): it detaches the profile from its file and
-     deletes the file when the in-memory copy goes away.
-   - `NO_REAPPLY` keeps both writes off the live link.
+   - Never `IN_MEMORY_ONLY` (0x8): it deletes the on-disk profile file
+     immediately.
+   - `NO_REAPPLY` (0x40) is passed, but it only stops NM reapplying settings
+     such as the firewall zone or metered flag. Whether NM reassociates or
+     touches the link on an in-memory MAC change is **unverified** (BLOCKERS).
+   - Compare-and-revert is not atomic: an edit to any profile field by another
+     client between `GetSettings` and `Update2` is overwritten. NM offers no
+     version token to close this window.
    - Update2 replaces the whole profile, so every other `GetSettings` value is
      sent back as a typed GLib variant. dasbus unpacking would lose the types.
 4. **Journal and compare-and-revert.**
@@ -136,8 +150,10 @@ default False).
      written atomically.
    - Each entry holds the profile UUID, the `boot_id`, a random salt, the
      salted SHA-256 of the pinned value, the original policy keyword (`random`,
-     `stable` or unset; never an address) and the creation time. It never
-     holds the raw MAC.
+     `stable` or unset; never an address) and the creation time. The MAC is
+     not stored in clear, but the hash only obscures it: a locally
+     administered MAC has at most 46 free bits and the salt is stored beside
+     the hash, so it can be brute-forced. This is not a security boundary.
    - The file is untrusted: on a schema failure it reads as empty and the
      failure is logged.
    - At startup, recovery works from the journal only:
@@ -152,7 +168,11 @@ default False).
    - the device is ACTIVATED again on the pinned UUID;
    - a different profile activates;
    - a bounded timeout (`PIN_MAX_SECONDS` = 15 min, injectable clock);
-   - app shutdown.
+   - app shutdown (which also disengages once setup succeeded).
+
+   The timeout counts from the pin. The journal entry is cleared only after a
+   revert reports the value restored or already changed; a failed revert
+   leaves it for startup recovery.
 
    NEVER on the 20 s "unknown" handoff result: NM may still reconnect after it.
 6. **Refusals** (`PinReason`, exhaustive):
@@ -167,9 +187,14 @@ default False).
    - **duplicate-MAC risk**: the profile is not bound to one device
      (`connection.interface-name` / `802-11-wireless.mac-address`) and more
      than one Wi-Fi device exists.
-7. **Privacy cost of a leftover pin.** If a revert never runs (crash plus
-   failed recovery, or the pinned value saved to disk by another tool), the
-   profile keeps one fixed MAC until reboot, or permanently if it was saved.
+7. **How long a pin lasts, and its privacy cost.** A pin stays in place until
+   the first of: a successful revert, the next app start (journal recovery
+   runs only then), or a reboot (or NetworkManager restart, which drops
+   in-memory changes; unverified). Turning the setting off does NOT remove an
+   existing pin; only a revert, the next app start, or a reboot does. If
+   another tool saves the profile while pinned, the pin is on disk and stays
+   until the user resets it; Gatepath only warns. While a pin lasts the
+   profile presents one fixed MAC.
    Venues that share an SSID (chains, hotspot networks) can then link the
    device across sites, which is the tracking `random` exists to prevent. It
    is a privacy cost, not a security one.
@@ -177,8 +202,9 @@ default False).
 ### Status (2026-12-04): safe half built, UNREACHABLE
 
 The modules above exist with fake-NM tests only. No code path in `app.py`,
-`window.py`, `__main__.py` or `ui/` constructs or calls them or reads the
-setting (`tests/test_mac_pin_unreachable.py`). **Unverified on real
+`window.py` or any other `gatepath` module imports, constructs or calls them,
+or reads the setting (`tests/test_mac_pin_unreachable.py`, an AST scan of the
+whole package). **Unverified on real
 NetworkManager and real hardware.** The open gates before wiring are listed
 in `docs/BLOCKERS.md` ("Stage 2 MAC pin").
 
@@ -197,8 +223,9 @@ change together (schema-parity).
 
 ## Rollback
 
-One PR per stage. Stage 2 is behind a setting, so turning it off removes the
-behaviour. Stage 1's assert and the `mac_addr=0` line each revert on their own.
+One PR per stage. Stage 2 is behind a setting, so turning it off stops new
+pins. It does not remove a pin already in place: that goes on the next
+successful revert, the next app start (journal recovery), or a reboot. Stage 1's assert and the `mac_addr=0` line each revert on their own.
 
 ## Risks
 

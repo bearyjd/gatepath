@@ -51,7 +51,19 @@ Gates before any code path may call it:
      `assigned-mac-address` restored or removed) is accepted for every open
      profile shape;
    - the polkit action and default that apply to a user session calling
-     `Update2` on a system profile.
+     `Update2` on a system profile;
+   - whether the `NO_REAPPLY` flag (which only stops zone and metered reapply)
+     keeps the live link untouched when the MAC setting changes in memory.
+5. Before wiring, the portal's transient unit must not be able to write
+   `~/.config/gatepath` or `~/.local/state/gatepath` (for example
+   `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
+   `spawn.rs`). Today it runs as the user with full home access, so a
+   compromised portal process could turn the setting on or plant journal
+   entries. This is a Rust helper change and is not part of this work.
+
+How long a leftover pin lasts: until the next successful revert, the next app
+start (journal recovery runs only then), or a reboot. Turning the setting off
+does NOT remove a pin that is already in place.
 
 ### Known limitation — secured captive networks are not supported
 

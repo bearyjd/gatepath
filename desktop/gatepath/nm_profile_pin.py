@@ -5,11 +5,17 @@ profile, through ``Settings.Connection.Update2`` with flags
 ``IN_MEMORY | NO_REAPPLY`` (0x42) and nothing else:
 
 * never ``TO_DISK`` (0x1): the on-disk profile must stay byte-identical;
-* never ``IN_MEMORY_ONLY`` (0x8): that detaches the profile from its file and
-  deletes the file when the in-memory copy goes away;
+* never ``IN_MEMORY_ONLY`` (0x8): it deletes the on-disk profile file
+  immediately and leaves only the in-memory copy;
 * never ``Update`` / ``Save``;
-* ``NO_REAPPLY`` (0x40) so neither the pin nor its revert is pushed onto the
-  live link (which would change the MAC under the portal).
+* ``NO_REAPPLY`` (0x40) is passed, but it only stops NM reapplying settings
+  such as the firewall zone or metered flag to the active device. Whether NM
+  reassociates or otherwise touches the link on an in-memory Update2 that
+  changes the MAC setting is UNVERIFIED (``docs/BLOCKERS.md``).
+
+Compare-and-revert is not atomic: NM has no version token, so an edit another
+client makes to ANY field of the profile between our ``GetSettings`` and the
+full-profile ``Update2`` is overwritten. NM offers no way to close that window.
 
 The value is a D-Bus string (``s``); the deprecated byte-array
 ``cloned-mac-address`` (``ay``) is stripped from the dict before sending.

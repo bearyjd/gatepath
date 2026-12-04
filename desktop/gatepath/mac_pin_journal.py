@@ -2,9 +2,12 @@
 
 Written BEFORE a pin is applied, so a crash between pin and revert leaves a
 record that startup recovery (:py:mod:`gatepath.mac_pin_recovery`) can use to
-compare-and-revert. It NEVER holds the raw MAC: each entry stores a random
-per-entry salt and ``SHA-256(salt || mac)``, enough to recognise the pinned
-value later without being able to recover it. The original policy keyword is
+compare-and-revert. It does not store the MAC in clear: each entry stores a
+random per-entry salt and ``SHA-256(salt || mac)``, enough to recognise the
+pinned value later. This only keeps the address from casual reading; it is
+NOT a security boundary. A locally administered unicast MAC has at most 46
+free bits and the salt sits beside the hash, so the address can be recovered
+by brute force, and anyone holding a candidate MAC can confirm it at once. The original policy keyword is
 stored so recovery knows what to restore; it is restricted to the keywords a
 pin is ever allowed for (``random``, ``stable``) or unset, never an address.
 
