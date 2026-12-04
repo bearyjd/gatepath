@@ -7,13 +7,16 @@ test and be a deliberate, reviewed change.
 
 Two layers:
 
-* an AST scan of EVERY ``gatepath/**/*.py`` outside the Stage 2 set:
-  imports at any level (including inside functions), string literals passed
-  anywhere (``importlib.import_module("...")``, ``__import__``, ``getattr``),
-  and identifiers. Only docstrings (and comments, which the AST drops) may
-  mention the names;
-* a runtime check that importing every other importable module leaves every
-  Stage 2 module out of ``sys.modules``.
+* an AST scan of EVERY ``gatepath/**/*.py`` outside the Stage 2 set (by
+  relative path): imports at any level (including inside functions), str and
+  bytes literals, identifiers, and any ``import_module`` / ``__import__`` /
+  ``find_spec`` call whose target is not a plain literal. Only docstrings
+  (and comments, which the AST drops) may mention the names. Not caught: a
+  ``getattr`` on an already-imported module with a computed name;
+* a runtime check that importing every other module leaves every Stage 2
+  module out of ``sys.modules`` (only a missing ``gi``/``dasbus`` is
+  tolerated, so gi-free modules must import);
+* the packaging entry points name no Stage 2 module.
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ STAGE2_MODULES = frozenset({
     "mac_pin_policy",
     "app_settings",
 })
+STAGE2_PATHS = frozenset(f"{m}.py" for m in STAGE2_MODULES)
+_DYNAMIC_IMPORTERS = frozenset({"import_module", "__import__", "find_spec"})
 _FORBIDDEN = STAGE2_MODULES | {
     "NMProfilePinner",
     "GioNMTransport",
@@ -69,6 +74,8 @@ def _node_texts(node: ast.AST, docstrings: set[int]) -> list[str]:
         return [node.module or ""] + [a.name for a in node.names] + [a.asname or "" for a in node.names]
     if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
         return [node.value]
+    if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
+        return [node.value.decode("latin-1")]
     if isinstance(node, ast.Name):
         return [node.id]
     if isinstance(node, ast.Attribute):
@@ -80,19 +87,37 @@ def _node_texts(node: ast.AST, docstrings: set[int]) -> list[str]:
     return []
 
 
+def _is_dynamic_import(node: ast.AST) -> bool:
+    """A call to import_module / __import__ / find_spec whose module name is
+    not a plain string literal (so the scan could not see what it loads)."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    if name not in _DYNAMIC_IMPORTERS:
+        return False
+    first = node.args[0] if node.args else None
+    return not (isinstance(first, ast.Constant) and isinstance(first.value, str))
+
+
 def forbidden_references(source: str) -> set[str]:
-    """Every Stage 2 name the source references outside docstrings/comments."""
+    """Every Stage 2 name the source references outside docstrings/comments,
+    plus ``<dynamic import>`` for an import whose target is computed."""
     tree = ast.parse(source)
     docstrings = _docstring_nodes(tree)
     hits: set[str] = set()
     for node in ast.walk(tree):
         for text in _node_texts(node, docstrings):
             hits |= _hits_in_text(text)
+        if _is_dynamic_import(node):
+            hits.add("<dynamic import>")
     return hits
 
 
 def _scanned_files() -> list[Path]:
-    return sorted(p for p in _PKG.rglob("*.py") if p.stem not in STAGE2_MODULES)
+    return sorted(
+        p for p in _PKG.rglob("*.py") if p.relative_to(_PKG).as_posix() not in STAGE2_PATHS
+    )
 
 
 # ── the scanner itself ─────────────────────────────────────────────────────
@@ -112,6 +137,11 @@ def _scanned_files() -> list[Path]:
         "x = AppSettings()\n",
         "def f(**kw):\n    return g(mac_pin_enabled=True)\n",
         "name = 'gatepath.' + 'app_settings'\n",
+        "m = importlib.import_module(b'gatepath.nm_profile_pin'.decode())\n",
+        "m = importlib.import_module('gatepath.nm_profile' + '_pin')\n",
+        "m = __import__(name)\n",
+        "spec = importlib.util.find_spec(name)\n",
+        "m = import_module(f'gatepath.{x}')\n",
     ],
 )
 def test_scanner_catches(source: str) -> None:
@@ -140,7 +170,7 @@ def test_scan_covers_the_whole_package() -> None:
                      "mac_handoff.py", "portal_monitor.py", "ui/diagnosis_panel.py"):
         assert expected in names
     assert any(n.startswith("diag/") for n in names)
-    assert not names & {f"{m}.py" for m in STAGE2_MODULES}
+    assert not names & STAGE2_PATHS
 
 
 def test_no_other_module_references_stage2() -> None:
@@ -160,7 +190,8 @@ def test_importing_every_other_module_never_loads_stage2() -> None:
         "import importlib, sys\n"
         f"for m in {modules!r}:\n"
         "    try:\n        importlib.import_module(m.removesuffix('.__init__'))\n"
-        "    except ImportError:\n        pass\n"
+        "    except ImportError as exc:\n"
+        "        if not (exc.name or '').split('.')[0] in ('gi', 'dasbus'):\n            raise\n"
         f"bad = sorted(m for m in sys.modules if m.rpartition('.')[2] in {sorted(STAGE2_MODULES)!r})\n"
         "print(bad); sys.exit(1 if bad else 0)\n"
     )
@@ -172,3 +203,13 @@ def test_importing_every_other_module_never_loads_stage2() -> None:
 def test_setting_defaults_off() -> None:
     assert AppSettings().mac_pin_enabled is False
     assert AppSettings().mac_pin_allow_unset_policy is False
+
+
+def test_packaging_entry_points_name_no_stage2_module() -> None:
+    for path in (_DESKTOP / "pyproject.toml", _DESKTOP / "com.ventouxlabs.Gatepath.yml"):
+        text = path.read_text(encoding="utf-8")
+        assert _hits_in_text(text) == set(), path.name
+
+
+def test_stage2_exclusion_is_by_relative_path() -> None:
+    assert STAGE2_PATHS == {f"{m}.py" for m in STAGE2_MODULES}
