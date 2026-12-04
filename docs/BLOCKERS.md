@@ -22,6 +22,37 @@ host Python app/runtime separately.
 
 ## Open
 
+### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
+
+The safe half of Stage 2 exists in `desktop/gatepath/`: `mac_pin_policy`,
+`mac_pin_journal`, `nm_profile_pin` and `nm_gio_transport`, `mac_pin_recovery`,
+`mac_pin_session`, and `app_settings` (`mac_pin_enabled` defaults to False).
+`tests/test_mac_pin_unreachable.py` makes sure nothing in the app or UI can
+reach it. The only evidence is fake-NM unit tests and a GLib-variant
+round-trip. **It is unverified on real NetworkManager and on real hardware.**
+Design: `docs/superpowers/plans/2026-12-04-desktop-mac-privacy.md`, Stage 2.
+
+Gates before any code path may call it:
+
+1. An unprivileged hwsim crash matrix: kill the app at each step (after the
+   journal write, after the pin, after launch, during the handoff). Recovery
+   on the next start must leave no pin behind, and the on-disk profile file
+   must stay byte-identical.
+2. Physical cards: iwlwifi, one Atheros and one MediaTek or Realtek, on the
+   oldest supported NetworkManager, with zero leftover pins after each run.
+3. One real portal that binds sign-in to the MAC must survive the handoff with
+   a `random` profile.
+4. Confirm on a real NetworkManager the semantics we are relying on but have
+   NOT seen documented:
+   - whether an in-memory `Update2` (`IN_MEMORY | NO_REAPPLY`) on the active
+     profile causes a reassociation;
+   - what happens to an in-memory change when NetworkManager restarts;
+   - whether the revert procedure (re-send the full settings with
+     `assigned-mac-address` restored or removed) is accepted for every open
+     profile shape;
+   - the polkit action and default that apply to a user session calling
+     `Update2` on a system profile.
+
 ### Known limitation — secured captive networks are not supported
 
 `connectivity.rs` re-associates **open** SSIDs only (`key_mgmt=NONE`), which is

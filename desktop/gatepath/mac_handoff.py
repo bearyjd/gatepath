@@ -8,6 +8,11 @@ forgets the sign-in. This module only OBSERVES that: it reads the device
 ``HwAddress`` and the profile policy from NetworkManager before setup and again
 after teardown. It never writes NetworkManager state.
 
+Forward note: the opt-in Stage 2 pin (``nm_profile_pin``) WOULD make the app
+write in-memory NetworkManager state with the user's own polkit rights. It is
+not reachable from the app today (``tests/test_mac_pin_unreachable.py``), so
+the statement above stays true. The helper's authority bound is unchanged.
+
 The raw address is never logged or surfaced: only derived booleans reach the
 debug log, and the UI warning names no address.
 """

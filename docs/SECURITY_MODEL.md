@@ -813,7 +813,15 @@ What this does **not** do: it does not hide or randomise the address (the MAC
 NetworkManager chose is already visible to the network through association and
 DHCP before Gatepath is involved), it does not write NetworkManager state, and
 it does not fix a `random` profile; set `stable` instead (see
-[`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
+[`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Forward note:
+Stage 2 of the MAC-privacy plan (an opt-in in-memory pin of the current MAC on
+`random` profiles) exists in the source tree, but no app code path can reach
+it and its setting defaults to off, so the statement above stays true. If
+Stage 2 is ever enabled, the **app** will write in-memory NetworkManager state
+(`Update2` with `IN_MEMORY | NO_REAPPLY`, never to disk), using the user's own
+polkit rights. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
+lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
+NetworkManager and on real hardware ([`BLOCKERS.md`](BLOCKERS.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
 2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
 radios) that showed the MAC carried through for all five policies. The app's
