@@ -221,15 +221,28 @@ def test_flood_of_portal_signals_with_declines_is_bounded() -> None:
 
 
 def test_flood_with_faked_full_and_opens_is_bounded_by_the_hourly_budget() -> None:
-    # A network flapping PORTAL/FULL every 2 s, every offer opened: re-arming
-    # works, but the 60 s cooldown and the 4-per-hour budget still hold.
+    # A network cycling FULL (12 s, long enough to re-arm) and PORTAL (8 s)
+    # with every offer opened: re-arming works, but the 60 s cooldown and the
+    # 4-per-hour budget still bound the offers.
     rig = _Rig(on_offer=lambda r, item: r.gate.consume(item.offer_id))
 
-    _flood(rig, lambda step: 2 if step % 2 else 4)
+    _flood(rig, lambda step: 4 if step % 10 < 6 else 2)
 
-    assert len(rig.offers) >= 4
+    assert len(rig.offers) >= 5  # the budget, not the latch, is what binds
     assert _max_per_rolling_hour(rig.offers) <= 4
     assert min(_gaps(rig.offers)) >= 60
+
+
+def test_flood_of_short_full_bursts_cannot_rearm() -> None:
+    # FULL for two 2 s steps, then PORTAL: every FULL burst is shorter than the
+    # gate's 5 s re-arm spacing, so an opened interface stays spent until the
+    # 30-minute latch expiry, however many device signals arrive.
+    rig = _Rig(on_offer=lambda r, item: r.gate.consume(item.offer_id))
+
+    _flood(rig, lambda step: 4 if step % 3 < 2 else 2)
+
+    assert len(rig.offers) >= 2
+    assert min(_gaps(rig.offers)) >= 1800
 
 
 def test_flood_of_portal_signals_with_opens_keeps_the_latch() -> None:

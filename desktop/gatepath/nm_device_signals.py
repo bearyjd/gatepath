@@ -183,7 +183,6 @@ class RecheckTimer:
         with self._lock:
             self._stopped = True
             source, self._source = self._source, None
-            self._devices = {}
         if source is not None:
             self._remove(source)
 

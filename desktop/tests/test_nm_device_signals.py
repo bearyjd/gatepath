@@ -332,6 +332,7 @@ def test_stopped_timer_never_rearms_or_fires() -> None:
     timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
     timer.stop()
     timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
+    assert not timer.armed
     timer.stop()
 
     sched.advance(600)
