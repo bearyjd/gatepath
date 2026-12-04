@@ -26,15 +26,27 @@ NO_LONGER_DETECTED_TEXT = "The sign-in page is no longer detected."
 NM_PROMPT_EXPIRY_SECONDS = 120
 
 
+# The blocking click-time check (D-Bus, VPN probe) must finish within this.
+NM_CHECK_TIMEOUT_SECONDS = 5
+
+
 @dataclass(frozen=True)
 class _Offer:
     url: str
     session: PortalSession
     report: Optional[OutcomeReport]
+    interface: Optional[str]
 
 
 class NMPromptController:
-    """Holds at most one pending offer and resolves it exactly once."""
+    """Holds at most one pending offer and resolves it exactly once.
+
+    *check_still_valid(interface)* does blocking work (NM D-Bus, VPN probe), so
+    it runs through *run_async(work, done)*: ``work`` off the main thread,
+    ``done(result)`` back on it (``None`` = the work raised). The offer stays
+    unresolved, so the gate's in-flight mark holds, until ``done`` or the
+    check timeout, whichever comes first.
+    """
 
     def __init__(
         self,
@@ -43,56 +55,62 @@ class NMPromptController:
         schedule: Callable[[int, Callable[[], bool]], object],
         cancel: Callable[[object], None],
         is_session_active: Callable[[], bool],
-        vpn_active: Callable[[], bool],
-        still_captive: Callable[[], bool],
-        open_now: Callable[[str, PortalSession, Optional[OutcomeReport]], object],
+        check_still_valid: Callable[[Optional[str]], bool],
+        run_async: Callable[[Callable[[], bool], Callable[[Optional[bool]], None]], None],
+        open_now: Callable[
+            [str, PortalSession, Optional[OutcomeReport], Optional[str]], object
+        ],
         show_notice: Callable[[str], None],
         show_refusal: Callable[[PortalSession], None],
         expiry_seconds: int = NM_PROMPT_EXPIRY_SECONDS,
+        check_timeout_seconds: int = NM_CHECK_TIMEOUT_SECONDS,
     ) -> None:
         self._banner = banner
         self._schedule = schedule
         self._cancel = cancel
         self._is_session_active = is_session_active
-        self._vpn_active = vpn_active
-        self._still_captive = still_captive
+        self._check = check_still_valid
+        self._run_async = run_async
         self._open_now = open_now
         self._show_notice = show_notice
         self._show_refusal = show_refusal
         self._expiry = expiry_seconds
+        self._check_timeout = check_timeout_seconds
         self._pending: Optional[_Offer] = None
         self._timer: object = None
 
     def offer(
-        self, url: str, session: PortalSession, report: Optional[OutcomeReport]
+        self,
+        url: str,
+        session: PortalSession,
+        report: Optional[OutcomeReport],
+        interface: Optional[str] = None,
     ) -> None:
-        # Never stack: a second offer is skipped and leaves the pending one,
-        # and its in-flight mark, untouched.
-        if self._is_session_active() or self._pending is not None:
-            _report(report, Outcome.SKIPPED)
-            return
-        self._pending = _Offer(url, session, report)
-        self._banner.set_revealed(True)
-        self._timer = self._schedule(self._expiry, self.on_expired)
+        try:
+            # Never stack: a second offer is skipped and leaves the pending
+            # one, and its in-flight mark, untouched.
+            if self._is_session_active() or self._pending is not None:
+                _report(report, Outcome.SKIPPED)
+                return
+            self._pending = _Offer(url, session, report, interface)
+            self._banner.set_revealed(True)
+            self._timer = self._schedule(self._expiry, self.on_expired)
+        except Exception:  # noqa: BLE001 — a half-built offer must not linger.
+            logger.exception("NM prompt could not be shown")
+            self._take()
+            _report(report, Outcome.DECLINED)
 
     def on_clicked(self, _banner: object = None) -> None:
         offer = self._take()
         if offer is None:
             return
-        if self._is_session_active():
-            _report(offer.report, Outcome.SKIPPED)
-            return
         try:
-            if not self._vpn_active() or not self._still_captive():
-                # The reason for the offer is gone: not a decline, no budget.
+            if self._is_session_active():
                 _report(offer.report, Outcome.SKIPPED)
-                self._show_notice(NO_LONGER_DETECTED_TEXT)
                 return
-            self._open_now(offer.url, offer.session, offer.report)
+            self._start_check(offer)
         except Exception:  # noqa: BLE001 — never let it escape into GTK.
-            logger.exception("NM-triggered open failed after the user accepted")
-            _report(offer.report, Outcome.DECLINED)
-            self._show_refusal(offer.session)
+            self._fail(offer)
 
     def on_expired(self) -> bool:
         """The prompt was not accepted in time: a decline, nothing engaged."""
@@ -107,6 +125,45 @@ class NMPromptController:
         offer = self._take()
         if offer is not None:
             _report(offer.report, outcome)
+
+    def _start_check(self, offer: _Offer) -> None:
+        resolved: list[bool] = []
+        timer: list[object] = []
+
+        def finish(result: Optional[bool]) -> None:
+            if resolved:  # timeout and result race: the first one wins
+                return
+            resolved.append(True)
+            if timer:
+                self._cancel(timer[0])
+            try:
+                self._finish(offer, result)
+            except Exception:  # noqa: BLE001 — never let it escape into GTK.
+                self._fail(offer)
+
+        def on_timeout() -> bool:
+            timer.clear()  # the source ends by returning False
+            finish(None)
+            return False
+
+        timer.append(self._schedule(self._check_timeout, on_timeout))
+        self._run_async(lambda: self._check(offer.interface), finish)
+
+    def _finish(self, offer: _Offer, result: Optional[bool]) -> None:
+        if result is not True:
+            # The reason for the offer is gone (or could not be confirmed in
+            # time): not a decline, no budget.
+            _report(offer.report, Outcome.SKIPPED)
+            self._show_notice(NO_LONGER_DETECTED_TEXT)
+        elif self._is_session_active():
+            _report(offer.report, Outcome.SKIPPED)
+        else:
+            self._open_now(offer.url, offer.session, offer.report, offer.interface)
+
+    def _fail(self, offer: _Offer) -> None:
+        logger.exception("NM-triggered open failed after the user accepted")
+        _report(offer.report, Outcome.DECLINED)
+        self._show_refusal(offer.session)
 
     def _take(self) -> Optional[_Offer]:
         offer, self._pending = self._pending, None

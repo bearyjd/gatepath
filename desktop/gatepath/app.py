@@ -105,6 +105,7 @@ def _start_portal_monitoring(
     # One gate shared by both sides: the monitor consults it, and the launcher
     # spends it only once a window has really opened.
     gate = NMRetriggerGate()
+    win.set_session_ended_callback(gate.note_session_ended)
     launcher = launcher_factory(
         open_portal=win.open_portal,
         is_session_active=win.is_session_active,

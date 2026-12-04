@@ -412,6 +412,8 @@ class NMCaptiveInterfaceLookup:
         self._bus = None
         self._proxy = None
         self._warned: set[str] = set()
+        # Shared by the monitor thread and the GTK-side click check.
+        self._lock = threading.Lock()
 
     def _warn_once(self, key: str, message: str, *args: object) -> None:
         # A dead NM is polled every tick: the first failure is a WARNING, the
@@ -427,6 +429,10 @@ class NMCaptiveInterfaceLookup:
         return reading.interface if reading.state is CaptiveState.CAPTIVE else None
 
     def read_captive_state(self) -> CaptiveReading:
+        with self._lock:
+            return self._read_locked()
+
+    def _read_locked(self) -> CaptiveReading:
         try:
             if self._proxy is None:
                 from dasbus.connection import SystemMessageBus  # noqa: PLC0415

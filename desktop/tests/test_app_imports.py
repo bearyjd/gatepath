@@ -106,6 +106,9 @@ class _FakeWindow:
     def is_session_active(self) -> bool:
         return self._active
 
+    def set_session_ended_callback(self, callback) -> None:  # type: ignore[no-untyped-def]
+        self.session_ended = callback
+
 
 class TestStartPortalMonitoring:
     """Unit tests for the app.py wiring seam (no GTK, injected start)."""

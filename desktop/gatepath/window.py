@@ -170,6 +170,7 @@ try:
             captive_interface_lookup: Optional[CaptiveInterfaceLookup] = None,
             mac_source: Optional[DeviceMacSource] = None,
             nm_vpn_active: Optional[Callable[[], bool]] = None,
+            nm_run_async: Optional[Callable[..., None]] = None,
         ) -> None:
             super().__init__(application=application)
             self._probe_url = probe_url
@@ -198,6 +199,8 @@ try:
             self._nm_vpn_active = nm_vpn_active or (
                 lambda: bool(detect_vpn_interfaces())
             )
+            self._nm_run_async = nm_run_async or self._run_in_thread
+            self._session_ended: Callable[[], None] = lambda: None
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -216,10 +219,10 @@ try:
                 schedule=GLib.timeout_add_seconds,
                 cancel=GLib.source_remove,
                 is_session_active=self.is_session_active,
-                vpn_active=self._nm_vpn_active,
-                still_captive=self._nm_still_captive,
-                open_now=lambda url, session, report: self._open_portal_now(
-                    url, session, report, nm_triggered=True
+                check_still_valid=self._nm_check_still_valid,
+                run_async=self._nm_run_async,
+                open_now=lambda url, session, report, interface: self._open_portal_now(
+                    url, session, report, nm_triggered=True, interface=interface
                 ),
                 show_notice=self._show_notice,
                 show_refusal=self._show_nm_refusal,
@@ -389,6 +392,7 @@ try:
             *,
             nm_triggered: bool = False,
             report: Optional[OutcomeReport] = None,
+            nm_interface: Optional[str] = None,
         ) -> bool:
             """Switch to the portal WebView via the controller.
 
@@ -408,7 +412,9 @@ try:
             Returns True iff a portal window was opened by this call.
             """
             if nm_triggered:
-                self._nm_prompt_ctl.offer(portal_url, active_session, report)
+                self._nm_prompt_ctl.offer(
+                    portal_url, active_session, report, nm_interface
+                )
                 return False
             # A probe-path open supersedes any pending NM offer.
             self._nm_prompt_ctl.cancel_pending(Outcome.SKIPPED)
@@ -417,14 +423,35 @@ try:
         def _on_nm_prompt_clicked(self, banner: object) -> None:
             self._nm_prompt_ctl.on_clicked(banner)
 
-        def _on_nm_prompt_expired(self) -> bool:
-            return self._nm_prompt_ctl.on_expired()
-
-        def _nm_still_captive(self) -> bool:
-            """NM still names a captive interface (True when there is no lookup:
-            the helper-less refusal path then reports it)."""
+        def _nm_check_still_valid(self, offered: Optional[str]) -> bool:
+            """Blocking (D-Bus, VPN probe): runs on a worker thread. The VPN is
+            still up and NM still names the offered interface (with no lookup
+            the helper-less refusal path reports it instead)."""
+            if not self._nm_vpn_active():
+                return False
             lookup = self._captive_interface_lookup
-            return lookup is None or lookup.get_captive_interface() is not None
+            if lookup is None:
+                return True
+            current = lookup.get_captive_interface()
+            return current is not None and (offered is None or current == offered)
+
+        @staticmethod
+        def _run_in_thread(work, done) -> None:  # type: ignore[no-untyped-def]
+            """Run *work* off the GTK thread; deliver ``done(result)`` on it."""
+
+            def target() -> None:
+                try:
+                    result = work()
+                except Exception:  # noqa: BLE001
+                    logger.exception("NM click-time check raised")
+                    result = None
+                GLib.idle_add(lambda: (done(result), False)[1])
+
+            threading.Thread(target=target, name="gatepath-nm-check", daemon=True).start()
+
+        def set_session_ended_callback(self, callback: Callable[[], None]) -> None:
+            """Called whenever a portal session closes (cooldown bookkeeping)."""
+            self._session_ended = callback
 
         def _show_notice(self, text: str) -> None:
             """Neutral one-line notice (reuses the warning banner)."""
@@ -446,6 +473,7 @@ try:
             report: Optional[OutcomeReport],
             *,
             nm_triggered: bool = False,
+            interface: Optional[str] = None,
         ) -> bool:
             """Open the portal now (probe path, or an accepted NM offer).
 
@@ -462,7 +490,7 @@ try:
             # and an in-flight check from it must not land in this one.
             self._mac_session += 1
             self._mac_banner.set_revealed(False)
-            if self._try_open_portal_isolated(portal_url, active_session):
+            if self._try_open_portal_isolated(portal_url, active_session, interface):
                 if report is not None:
                     report(Outcome.OPENED)
                 return True
@@ -489,7 +517,10 @@ try:
             return True
 
         def _try_open_portal_isolated(
-            self, portal_url: str, active_session: PortalSession
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            forced_interface: Optional[str] = None,
         ) -> bool:
             """Attempt the isolated path. Returns True iff the helper
             engaged and the worker thread is now waiting for the
@@ -499,7 +530,10 @@ try:
             """
             if self._isolation is None or self._captive_interface_lookup is None:
                 return False
-            interface = self._captive_interface_lookup.get_captive_interface()
+            # An accepted NM offer engages exactly the interface it offered.
+            interface = (
+                forced_interface or self._captive_interface_lookup.get_captive_interface()
+            )
             if interface is None:
                 logger.info(
                     "isolation configured but no captive interface visible; "
@@ -741,6 +775,10 @@ try:
                 completed_session.duration_seconds,
             )
             self._teardown_portal_view()
+            try:
+                self._session_ended()
+            except Exception:  # noqa: BLE001 — bookkeeping must not break teardown.
+                logger.exception("session-ended callback failed")
 
 except (ImportError, ValueError, AttributeError):
     # PyGObject not installed — define a stub so the module is importable

@@ -206,7 +206,11 @@ class PortalLauncher:
                     return False
                 try:
                     self._open_portal(
-                        portal_url, session, nm_triggered=True, report=report
+                        portal_url,
+                        session,
+                        nm_triggered=True,
+                        report=report,
+                        nm_interface=trigger.interface if trigger else None,
                     )
                 except Exception:  # noqa: BLE001 — never re-raise into GLib.
                     logger.exception(
