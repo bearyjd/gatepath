@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 # gatepath-netns-helper's network_manager.rs module docs for the same note
 # on the Rust side; this Python client must stay in lockstep with it).
 NM_CONNECTIVITY_PORTAL = 2
+# NMConnectivityState FULL: the only value that proves the device is not
+# captive (UNKNOWN=0, NONE=1, LIMITED=3 also occur while NM re-activates).
+NM_CONNECTIVITY_FULL = 4
 
 # DEVICE_TYPE_WIFI — matches the helper's interface validator (which
 # accepts only WiFi-prefix names). NetworkManager's NMDeviceType enum:
@@ -298,45 +301,59 @@ class CaptiveReading:
 _UNKNOWN_READING = CaptiveReading(CaptiveState.UNKNOWN)
 
 # NM keeps reporting PORTAL for a while after sign-in or dismissal, so a
-# device must read not-captive this many times in a row to re-arm.
+# device must read FULL (not captive) this many times in a row to re-arm.
 _REARM_AFTER = 2
 # Seconds after a session was last seen active during which NM cannot trigger.
 _COOLDOWN_SECONDS = 60.0
-# After an NM-triggered open that did not produce a window (helper refusal,
-# build failure, ...) no further NM trigger for this long.
+# After an NM-triggered open that produced no window (prompt dismissed, helper
+# refusal, build failure) no further NM trigger for this long. Global rather
+# than per interface: a refusal is usually systemic (helper or policy), and a
+# second interface would hit the same wall.
 _DECLINE_COOLDOWN_SECONDS = 300.0
 # Consecutive declined NM-triggered attempts in one captive episode after which
 # the trigger stops until NM leaves PORTAL.
 _MAX_DECLINES = 3
+# Hard cap on ALL resolved NM-triggered attempts (opened or declined) within a
+# rolling hour. A network that fakes PORTAL to NM cannot exceed this.
+_BUDGET_MAX = 4
+_BUDGET_WINDOW_SECONDS = 3600.0
+# An observe() whose open never reported back stops blocking after this long
+# (longer than the window's consent-prompt expiry).
+_IN_FLIGHT_EXPIRY_SECONDS = 300.0
 
 
 class NMRetriggerGate:
-    """Decides when NM's per-device ``PORTAL`` verdict may trigger a window.
+    """Decides when NM's per-device ``PORTAL`` verdict may offer a window.
 
     NM keeps reporting PORTAL after the user signs in or dismisses the window,
     until its own re-probe, while Gatepath's probe already says 204. Firing on
     every observation would reopen a window on every signal or poll tick, and
-    each open moves the radio again. So:
+    each open moves the radio again. Rules, all enforced in :py:meth:`observe`:
 
-    - An interface triggers once; the episode is spent only when the launcher
-      reports a window actually opened (:py:meth:`consume`).
-    - A spent interface re-arms only after ``rearm_after`` consecutive
-      readings in which NM saw that device present and not captive. An
-      ``UNKNOWN`` reading (NM unreachable, device absent) never re-arms and
-      resets the streak.
-    - No trigger within ``cooldown`` seconds of the last time a session was
-      seen active (:py:meth:`note_session_active`).
-    - An NM-triggered open that produced no window (:py:meth:`decline`) starts
-      a longer ``decline_cooldown``; ``max_declines`` consecutive declines in
-      one episode stop the trigger for that interface until it re-arms, with a
-      single WARNING. A successful open or a re-arm resets the count. Worst
-      case: ``max_declines`` helper attempts per episode, and (the attempts
-      being at least ``decline_cooldown`` apart) at most one per
-      ``decline_cooldown``, i.e. 12 per hour, however often NM flaps.
+    - One offer in flight at a time (marked at observe, cleared by
+      :py:meth:`consume`, :py:meth:`decline`, :py:meth:`release` or a
+      ``_IN_FLIGHT_EXPIRY_SECONDS`` safety expiry).
+    - An interface is spent only when a window actually opened
+      (:py:meth:`consume`); it re-arms only after ``rearm_after`` consecutive
+      readings in which NM saw that device present and FULL. UNKNOWN readings
+      (NM unreachable, device absent, NONE/LIMITED while re-activating) never
+      re-arm and reset the streak.
+    - No offer within ``cooldown`` seconds of the last time a session was seen
+      active or an open was consumed.
+    - A resolved offer that produced no window (:py:meth:`decline`) starts a
+      global ``decline_cooldown``; ``max_declines`` consecutive declines in one
+      episode stop that interface until it re-arms (one WARNING). An open or a
+      re-arm resets the count. :py:meth:`release` (a race with a probe-path
+      session) is neither a decline nor a spend.
+    - At most ``budget_max`` resolved offers (consume or decline) per rolling
+      ``budget_window`` seconds, successes included; once exhausted the trigger
+      is suppressed (one WARNING) until the oldest ages out.
 
-    Consequence: closing the window without signing in does not reopen it
-    until NM reports the device not captive on two consecutive checks after
-    the cooldown; the probe path is unaffected. Thread-safe.
+    Exact bound: at most ``budget_max`` (4) NM-triggered attempts per rolling
+    hour, each needing an explicit user click before the helper is engaged;
+    at most ``max_declines`` (3) per episode. Closing the window without
+    signing in does not reopen it until NM reports FULL twice in a row after
+    the cooldown. The probe path is unaffected. Thread-safe.
     """
 
     def __init__(
@@ -346,6 +363,9 @@ class NMRetriggerGate:
         cooldown: float = _COOLDOWN_SECONDS,
         decline_cooldown: float = _DECLINE_COOLDOWN_SECONDS,
         max_declines: int = _MAX_DECLINES,
+        budget_max: int = _BUDGET_MAX,
+        budget_window: float = _BUDGET_WINDOW_SECONDS,
+        in_flight_expiry: float = _IN_FLIGHT_EXPIRY_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lock = threading.Lock()
@@ -353,26 +373,31 @@ class NMRetriggerGate:
         self._cooldown = cooldown
         self._decline_cooldown = decline_cooldown
         self._max_declines = max_declines
+        self._budget_max = budget_max
+        self._budget_window = budget_window
+        self._in_flight_expiry = in_flight_expiry
         self._clock = clock
-        self._declines: dict[str, int] = {}
-        self._decline_until: Optional[float] = None
         self._latched: frozenset[str] = frozenset()
         self._clear_streak: dict[str, int] = {}
-        self._pending: Optional[str] = None
+        self._declines: dict[str, int] = {}
+        self._decline_until: Optional[float] = None
+        self._attempts: tuple[float, ...] = ()
+        self._budget_warned = False
+        self._in_flight: Optional[tuple[str, float]] = None
         self._last_active: Optional[float] = None
 
     def observe(self, reading: CaptiveReading) -> Optional[str]:
-        """Record *reading*; return the interface that may trigger now, if any."""
+        """Record *reading*; return the interface to offer now, if any."""
         with self._lock:
             if reading.state is CaptiveState.UNKNOWN:
                 self._clear_streak = {}
                 return None
+            now = self._clock()
             streaks = {i: self._clear_streak.get(i, 0) + 1 for i in reading.clear}
             self._clear_streak = streaks
-            rearmed = {i for i in self._latched if streaks.get(i, 0) >= self._rearm_after}
-            rearmed |= {
+            rearmed = {
                 i
-                for i in self._declines
+                for i in self._latched | self._declines.keys()
                 if streaks.get(i, 0) >= self._rearm_after
             }
             self._latched = self._latched - rearmed
@@ -385,28 +410,43 @@ class NMRetriggerGate:
                 or iface is None
                 or iface in self._latched
                 or self._declines.get(iface, 0) >= self._max_declines
-                or self._cooling_down()
+                or self._in_flight_now(now)
+                or self._cooling_down(now)
             ):
                 return None
-            self._pending = iface
+            if self._budget_used(now) >= self._budget_max:
+                if not self._budget_warned:
+                    self._budget_warned = True
+                    logger.warning(
+                        "NM portal trigger suppressed: %d attempts already used "
+                        "in the last hour",
+                        self._budget_max,
+                    )
+                return None
+            self._budget_warned = False
+            self._in_flight = (iface, now)
             return iface
 
     def consume(self) -> None:
-        """The launcher opened a window for the pending interface: spend it."""
+        """A window opened for the in-flight interface: spend it."""
         with self._lock:
-            if self._pending is not None:
-                self._latched = self._latched | {self._pending}
-                self._declines = {
-                    i: n for i, n in self._declines.items() if i != self._pending
-                }
-                self._pending = None
-            self._last_active = self._clock()
+            now = self._clock()
+            iface = self._in_flight[0] if self._in_flight else None
+            self._in_flight = None
+            if iface is not None:
+                self._latched = self._latched | {iface}
+                self._declines = {i: n for i, n in self._declines.items() if i != iface}
+            self._spend(now)
+            self._last_active = now
 
     def decline(self) -> None:
-        """The pending NM-triggered open produced no window: back off."""
+        """The in-flight offer produced no window (dismissed, refused, failed)."""
         with self._lock:
-            iface, self._pending = self._pending, None
-            self._decline_until = self._clock() + self._decline_cooldown
+            now = self._clock()
+            iface = self._in_flight[0] if self._in_flight else None
+            self._in_flight = None
+            self._spend(now)
+            self._decline_until = now + self._decline_cooldown
             if iface is None:
                 return
             count = self._declines.get(iface, 0) + 1
@@ -414,14 +454,20 @@ class NMRetriggerGate:
             if count == self._max_declines:
                 logger.warning(
                     "NM portal trigger for %s stopped after %d declined opens; "
-                    "it re-arms when NetworkManager stops reporting the device "
-                    "captive",
+                    "it re-arms when NetworkManager reports the device FULL "
+                    "twice in a row",
                     iface,
                     count,
                 )
 
+    def release(self) -> None:
+        """The offer was skipped (a probe-path session won the race): no
+        strike, no spend, the episode stays unspent."""
+        with self._lock:
+            self._in_flight = None
+
     def suppress(self, interface: str) -> None:
-        """Spend *interface* without a pending trigger (the probe found it)."""
+        """Spend *interface* without an offer (the probe found it)."""
         with self._lock:
             self._latched = self._latched | {interface}
 
@@ -429,11 +475,33 @@ class NMRetriggerGate:
         with self._lock:
             self._last_active = self._clock()
 
-    def _cooling_down(self) -> bool:
-        now = self._clock()
+    def _spend(self, now: float) -> None:
+        horizon = now - self._budget_window
+        self._attempts = tuple(t for t in self._attempts if t > horizon) + (now,)
+
+    def _budget_used(self, now: float) -> int:
+        horizon = now - self._budget_window
+        return sum(1 for t in self._attempts if t > horizon)
+
+    def _in_flight_now(self, now: float) -> bool:
+        return (
+            self._in_flight is not None
+            and now - self._in_flight[1] < self._in_flight_expiry
+        )
+
+    def _cooling_down(self, now: float) -> bool:
         return (
             self._last_active is not None and now - self._last_active < self._cooldown
         ) or (self._decline_until is not None and now < self._decline_until)
+
+
+class NMTriggeredUrl(str):
+    """Marker for a URL reported because of NM's verdict, not the HTTP probe.
+
+    Produced only by :py:func:`with_nm_portal_fallback` and consumed only by
+    :py:func:`start_nm_monitor`, which routes it to the dedicated
+    ``on_nm_triggered`` callback; it never reaches the launcher as a plain URL.
+    """
 
 
 def with_nm_portal_fallback(
@@ -445,7 +513,7 @@ def with_nm_portal_fallback(
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
 ) -> Callable[[], Optional[str]]:
-    """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict also triggers.
+    """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict can also offer a window.
 
     The HTTP probe runs in the host netns and follows the host's routes: behind
     a full-tunnel VPN or kill switch it errors or reaches the internet (204),
@@ -454,58 +522,66 @@ def with_nm_portal_fallback(
     device still says ``PORTAL`` in that situation. When the probe finds
     nothing but *lookup* names a captive interface that *gate* allows (see
     :py:class:`NMRetriggerGate`), report *fallback_url* as an
-    :py:class:`NMTriggeredUrl` (the plain check URL; in helper mode the netns
-    WebView opens it inside the netns, where the portal intercepts it).
+    :py:class:`NMTriggeredUrl`.
 
-    While a session is active nothing is looked up or triggered, and the gate
-    is told so (its cooldown). The trigger fires only while a VPN interface is
-    detected (*vpn_active*, default ``vpn_detector.detect_vpn_interfaces``); a
-    skipped trigger leaves the episode unspent. An ``UNKNOWN`` reading, or a lookup exception,
-    neither triggers nor re-arms. A probe URL always wins, and suppresses the
-    interface so NM's stale PORTAL does not retrigger afterwards.
+    Order of checks, cheapest first, so nothing touches D-Bus unnecessarily:
+    a live session (also noted on the gate for its cooldown), then a VPN
+    (*vpn_active*, default ``vpn_detector.detect_vpn_interfaces``; without one
+    the probe is trustworthy and the NM trigger must not widen detection),
+    then the NM lookup. A lookup exception or a wrong-shaped result is treated
+    as UNKNOWN and logged at WARNING once per distinct failure. A probe URL
+    always wins and suppresses the interface so NM's stale PORTAL does not
+    offer a second window afterwards.
     """
     gate = gate or NMRetriggerGate()
+    warned: set[str] = set()
+
+    def _warn_once(failure: str) -> None:
+        if failure in warned:
+            logger.debug("NM captive lookup failed again: %s", failure)
+            return
+        warned.add(failure)
+        logger.warning("NM captive lookup failed: %s", failure)
 
     def _vpn_up() -> bool:
-        # Only a VPN makes the HTTP probe untrustworthy; without one the probe
-        # path is enough and the NM trigger must not widen detection.
         if vpn_active is not None:
             return vpn_active()
         from gatepath import vpn_detector  # noqa: PLC0415
 
         return bool(vpn_detector.detect_vpn_interfaces())
 
+    def _read() -> Optional[CaptiveReading]:
+        try:
+            reading = lookup.read_captive_state()
+        except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
+            _warn_once(f"{type(exc).__name__}: {exc}")
+            return None
+        if not isinstance(reading, CaptiveReading):
+            _warn_once(f"unexpected result type {type(reading).__name__}")
+            return None
+        return reading
+
     def _probe() -> Optional[str]:
         url = probe_fn()
         if is_session_active():
             gate.note_session_active()
             return url
-        try:
-            reading = lookup.read_captive_state()
-        except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
-            logger.debug("NM captive lookup failed: %s", exc)
+        if not _vpn_up():
             return url
-        if not isinstance(reading, CaptiveReading):
+        reading = _read()
+        if reading is None:
             return url
         if url is not None:
             if reading.state is CaptiveState.CAPTIVE and reading.interface:
                 gate.suppress(reading.interface)
             return url
         iface = gate.observe(reading)
-        if iface is None or not _vpn_up():
+        if iface is None:
             return None
         logger.info("NM flags %s captive while the probe found no portal", iface)
         return NMTriggeredUrl(fallback_url)
 
     return _probe
-
-
-class NMTriggeredUrl(str):
-    """A portal URL reported because of NM's verdict, not the HTTP probe.
-
-    Travels through the monitor unchanged; the launcher uses the type to know
-    the open must stay inside the helper's netns.
-    """
 
 
 def _make_probe_fn(probe_url: Optional[str] = None) -> Callable[[], Optional[str]]:
@@ -552,7 +628,18 @@ class NMCaptiveInterfaceLookup:
     """
 
     def __init__(self) -> None:
+        self._bus = None
         self._proxy = None
+        self._warned: set[str] = set()
+
+    def _warn_once(self, key: str, message: str, *args: object) -> None:
+        # A dead NM is polled every tick: the first failure is a WARNING, the
+        # repeats are debug noise.
+        if key in self._warned:
+            logger.debug(message, *args)
+            return
+        self._warned.add(key)
+        logger.warning(message, *args)
 
     def get_captive_interface(self) -> Optional[str]:
         reading = self.read_captive_state()
@@ -563,27 +650,28 @@ class NMCaptiveInterfaceLookup:
             if self._proxy is None:
                 from dasbus.connection import SystemMessageBus  # noqa: PLC0415
 
-                bus = SystemMessageBus()
-                self._proxy = bus.get_proxy(
+                self._bus = SystemMessageBus()
+                self._proxy = self._bus.get_proxy(
                     service_name="org.freedesktop.NetworkManager",
                     object_path="/org/freedesktop/NetworkManager",
                     interface_name="org.freedesktop.NetworkManager",
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("NetworkManager unreachable: %s", exc)
+            self._bus = None
+            self._warn_once("unreachable", "NetworkManager unreachable: %s", exc)
             return _UNKNOWN_READING
 
         try:
             device_paths = self._proxy.GetDevices()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("NM GetDevices failed: %s", exc)
+            self._warn_once("getdevices", "NM GetDevices failed: %s", exc)
             return _UNKNOWN_READING
 
         captive: Optional[str] = None
         clear: set[str] = set()
         unknown = False
         for path in device_paths:
-            reading = _read_device(path)
+            reading = _read_device(path, self._bus)
             if reading is None:  # not a Wi-Fi device
                 continue
             if reading.state is CaptiveState.CAPTIVE and captive is None:
@@ -600,13 +688,17 @@ class NMCaptiveInterfaceLookup:
         return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset(clear))
 
 
-def _read_device(device_path: str) -> Optional[CaptiveReading]:
+def _read_device(device_path: str, bus=None) -> Optional[CaptiveReading]:  # type: ignore[no-untyped-def]
     """Read one NM Device object. ``None`` for a non-Wi-Fi device (ignored);
-    ``UNKNOWN`` when the device cannot be read."""
+    ``UNKNOWN`` when the device cannot be read or NM reports anything other
+    than PORTAL or FULL (NONE, LIMITED and UNKNOWN are what NM says while it
+    re-activates a device after teardown, and prove nothing). *bus* is reused
+    when given; otherwise a connection is opened for this one read."""
     try:
-        from dasbus.connection import SystemMessageBus  # noqa: PLC0415
+        if bus is None:
+            from dasbus.connection import SystemMessageBus  # noqa: PLC0415
 
-        bus = SystemMessageBus()
+            bus = SystemMessageBus()
         device = bus.get_proxy(
             service_name="org.freedesktop.NetworkManager",
             object_path=device_path,
@@ -618,26 +710,18 @@ def _read_device(device_path: str) -> Optional[CaptiveReading]:
         # module-level constant comment) — reading it raises InvalidArgs on
         # real NetworkManager >=1.16, which is caught below and read as
         # UNKNOWN. Must read `Ip4Connectivity`.
-        captive = device.Ip4Connectivity == NM_CONNECTIVITY_PORTAL
+        connectivity = device.Ip4Connectivity
         iface = device.Interface
         if not isinstance(iface, str) or not iface:
             return _UNKNOWN_READING
-        if captive:
+        if connectivity == NM_CONNECTIVITY_PORTAL:
             return CaptiveReading(CaptiveState.CAPTIVE, iface, frozenset())
-        return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({iface}))
+        if connectivity == NM_CONNECTIVITY_FULL:
+            return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({iface}))
+        return _UNKNOWN_READING
     except Exception as exc:  # noqa: BLE001
         logger.debug("NM device %s lookup failed: %s", device_path, exc)
         return _UNKNOWN_READING
-
-
-def _check_device_for_captive(device_path: str) -> Optional[str]:
-    """Inspect one NM Device object. Returns the interface name iff the
-    device is a WiFi device flagged `NM_CONNECTIVITY_PORTAL`. Returns
-    ``None`` otherwise (wrong device type, not captive, lookup error)."""
-    reading = _read_device(device_path)
-    if reading is not None and reading.state is CaptiveState.CAPTIVE:
-        return reading.interface
-    return None
 
 
 def start_nm_monitor(
@@ -649,6 +733,7 @@ def start_nm_monitor(
     gate: Optional[NMRetriggerGate] = None,
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
+    on_nm_triggered: Optional[Callable[[str], None]] = None,
 ) -> "Monitor | NMSignalMonitor":
     """Start a captive-portal monitor, preferring the event-driven NM path.
 
@@ -680,7 +765,19 @@ def start_nm_monitor(
     to run confined without ANY NM system-bus access — which the
     interface-lookup + netns-helper design currently precludes.
     """
+    if captive_lookup is not None and on_nm_triggered is None:
+        raise ValueError("captive_lookup requires an on_nm_triggered callback")
     factory = signals_factory or DbusNMConnectivitySignals
+
+    def route(url: str) -> None:
+        # The only place the NM origin is decided: an NM-triggered URL goes to
+        # its own callback and can never arrive as a plain detection.
+        if isinstance(url, NMTriggeredUrl):
+            assert on_nm_triggered is not None
+            on_nm_triggered(str(url))
+        else:
+            on_portal_detected(url)
+
     from gatepath.portal_probe import CONNECTIVITY_CHECK_URL  # noqa: PLC0415
 
     probe_fn = _make_probe_fn(probe_url)
@@ -699,7 +796,7 @@ def start_nm_monitor(
         monitor = NMSignalMonitor(
             signals=signals,
             probe_fn=probe_fn,
-            on_portal_detected=on_portal_detected,
+            on_portal_detected=route,
         )
         monitor.start()
         logger.info("Portal monitor: event-driven NM-signal path active")
@@ -711,7 +808,7 @@ def start_nm_monitor(
 
     monitor = Monitor(
         probe_fn=probe_fn,
-        on_portal_detected=on_portal_detected,
+        on_portal_detected=route,
     )
     monitor.start()
     return monitor
