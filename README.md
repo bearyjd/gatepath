@@ -5,7 +5,70 @@ A security-focused captive portal handler for **Android** and **Linux desktop**.
 When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
 HTTP traffic until you authenticate through their portal page. Gatepath gives you a
 controlled, isolated window for completing that sign-in *without* exposing your VPN
-tunnel, encrypted DNS, or normal browsing traffic to the portal operator.
+tunnel, encrypted DNS, or normal browsing traffic to the portal operator (on Android
+and the native Linux helper; the Flatpak cannot guarantee this, see below).
+
+## What problem are we trying to solve?
+
+**Getting through a hotel or airport sign-in page should never mean lowering
+your guard.**
+
+If you run an always-on VPN with a kill switch, a captive portal puts you in a
+chicken-and-egg trap. The network blocks everything until you click "I agree"
+on its page, but your VPN can't connect through that block, and your kill
+switch (doing its job) refuses to let anything else through either. The page
+you must reach to get online is the one thing your setup won't let you reach.
+
+The usual way out is to degrade everything for the sake of one page:
+
+- **Pause the VPN:** every app on the device is exposed to a network you
+  don't trust, all at once.
+- **Split-tunnel the local network:** a permanent hole that outlives the
+  one hotel you opened it for.
+- **Use a second device, or Qubes or Tails:** strong isolation, but heavy, and not something you can drop onto an ordinary laptop or phone.
+
+**The approach: a compartment, the way Qubes does it.** Qubes keeps the hostile
+network in its own isolated qube and opens untrusted content in disposable
+ones, so your trusted VMs never touch the hostile network or the untrusted content directly. Gatepath ports that idea down to
+one ordinary machine: where the platform allows it, the sign-in page is handled
+in a single-purpose compartment, and on Android and the native Linux helper your
+kill switch stays armed for everything else (on desktop the host has no Wi-Fi
+meanwhile; a Flatpak without the helper is the exception, see below). The compartment is wiped when you close it (cookies, cache and
+storage), and a local audit log records what happened.
+
+**What "compartment" means here, and what it does not.** It is not a Qubes VM.
+There is no hypervisor and no separate kernel. On desktop the portal window runs
+as your own user on the host, and the helper that sets the compartment up runs
+as root. On Android it is a network binding of one app process, not an isolated
+container. A WebView exploit is not contained by any of this.
+
+How far each platform gets:
+
+- **Android:** portal traffic is bound to the Wi-Fi network, re-verified each time
+  a portal is detected. If your VPN covers Gatepath, the system won't let it
+  bind, so Gatepath refuses to load the portal and tells you why; nothing leaks, you just don't get a portal. The fix is to
+  exclude Gatepath in your VPN app's split-tunnelling. That is a narrow, per-app
+  exception (only Gatepath, not your local network), but it does put Gatepath's own
+  connectivity probe outside the VPN, and strict Private DNS can still block
+  portals reached by hostname. While a portal is open, everything the Gatepath
+  process sends goes over the Wi-Fi network.
+- **Linux desktop, native helper:** the Wi-Fi radio is moved into its own network
+  namespace and the sign-in window runs inside it. This is proven on virtual
+  radios only; a run on a physical Wi-Fi card is still pending. The radio is
+  taken from the host, so the host has no Wi-Fi until the session ends; it is
+  meant for the first sign-in, not for a network a live tunnel is already using. If the helper fails, Gatepath can fall
+  back to unconfined browsing. Diagnostic requests use the host's normal route, with no Wi-Fi during the session.
+- **Linux desktop, Flatpak without the helper:** this path does **not** keep the guard up. It cannot
+  bind portal traffic to the Wi-Fi interface, under a full-tunnel VPN the portal
+  may not load, and the documented advice is to pause the VPN, which is the
+  trade-off this project exists to avoid. Install the native helper alongside it if
+  you want the compartment (the Flatpak then uses the helper path).
+- The portal page can still run its own trackers and navigate off-domain.
+  Gatepath logs both and does not block them.
+- Secured (WPA2/WPA3) captive Wi-Fi is not supported on the desktop.
+
+The long version, including the trade-offs and the "isn't this more attack
+surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
 
 > **Read first:** [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) — what Gatepath
 > does and does not protect, by platform.
@@ -33,7 +96,7 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 |--------------------------------------------------------|----------------|-------------------|
 | Detect captive portal                                  | NetworkCallback| NetworkManager D-Bus + urllib fallback |
 | Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **No** in Flatpak; native netns helper validated on a `mac80211_hwsim` virtual-radio harness (`tests/e2e-hwsim/`), open networks only; physical-card confirmation pending — see [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes            | Best-effort, **user warned** |
+| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | **No** in a Flatpak without the helper (user warned, advised to pause it); Flatpak plus the native helper uses the helper path; native helper: N/A, the host has no Wi-Fi for the session, so there is nothing for a tunnel to ride on, and the kill switch stays armed |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Wipe cookies / cache / storage on session close        | Yes            | Yes |
