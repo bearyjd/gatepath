@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from gatepath.nm_profile_pin import ConnectionNotFound, NMCallError, NMRejected
+from gatepath.nm_pin_errors import ConnectionNotFound, NMCallError, NMRejected
 
 _NM = "org.freedesktop.NetworkManager"
 _NM_PATH = "/org/freedesktop/NetworkManager"

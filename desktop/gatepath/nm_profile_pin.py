@@ -44,6 +44,12 @@ from typing import Callable, Optional, Protocol
 
 from gatepath.mac_handoff import normalise_mac
 from gatepath.mac_pin_policy import ProfileFacts, is_locally_administered_unicast, profile_facts
+from gatepath.nm_pin_errors import (  # noqa: F401 - re-exported
+    ConnectionNotFound,
+    NMCallError,
+    NMRejected,
+    log_nm_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,25 +87,6 @@ class NMTransport(Protocol):
     def unpack(self, value: object) -> object: ...
     def pack_string(self, value: str) -> object: ...
     def update2(self, path: str, settings: Settings, flags: int) -> None: ...
-
-
-class NMCallError(Exception):
-    """A NetworkManager D-Bus call failed. Carries only the D-Bus error name,
-    never the message text."""
-
-    def __init__(self, dbus_name: str) -> None:
-        super().__init__(dbus_name)
-        self.dbus_name = dbus_name
-
-
-class NMRejected(NMCallError):
-    """NM replied with an explicit refusal (permission denied, invalid
-    arguments): the call was definitely not applied. A timeout or lost reply
-    is NOT a rejection."""
-
-
-class ConnectionNotFound(NMCallError):
-    """``GetConnectionByUuid``: no such profile (it was deleted)."""
 
 
 class ReadOutcome(enum.Enum):
@@ -192,11 +179,6 @@ class ProfileState:
     unsaved: bool = False
 
 
-def _log_nm_error(action: str, exc: Exception) -> None:
-    name = exc.dbus_name if isinstance(exc, NMCallError) else ""
-    logger.warning("MAC pin: %s failed: %s %s", action, type(exc).__name__, name)
-
-
 def _with_assigned(settings: Settings, value: Optional[object]) -> Settings:
     """New dict: ``assigned-mac-address`` set (or removed for None), the
     deprecated ``cloned-mac-address`` stripped, everything else untouched."""
@@ -245,7 +227,7 @@ class NMProfilePinner:
         try:
             return self._read_source(interface)
         except Exception as exc:  # noqa: BLE001 - every NM/D-Bus failure is typed
-            _log_nm_error("read", exc)
+            log_nm_error("read", exc)
             return ReadResult(ReadOutcome.NM_ERROR)
 
     def _active(self, device: str) -> str:
@@ -310,7 +292,7 @@ class NMProfilePinner:
         try:
             current = self._t.get_settings(source.settings_path)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("pin (read)", exc)
+            log_nm_error("pin (read)", exc)
             return PinResult(PinOutcome.NOT_APPLIED)
         refusal = self._pin_refusal(source, current)
         if refusal is not None:
@@ -320,10 +302,10 @@ class NMProfilePinner:
         try:
             self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
         except (NMRejected, ConnectionNotFound) as exc:
-            _log_nm_error("pin (Update2 rejected)", exc)
+            log_nm_error("pin (Update2 rejected)", exc)
             return PinResult(PinOutcome.NOT_APPLIED)
         except Exception as exc:  # noqa: BLE001 - NM may have applied it anyway
-            _log_nm_error("pin (Update2, outcome unknown)", exc)
+            log_nm_error("pin (Update2, outcome unknown)", exc)
             return PinResult(PinOutcome.AMBIGUOUS)
         logger.info("MAC pin: pinned in memory")
         return PinResult(PinOutcome.PINNED)
@@ -355,12 +337,12 @@ class NMProfilePinner:
             packed = None if original_policy is None else self._t.pack_string(original_policy)
             update = _with_assigned(current, packed)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("revert (read)", exc)
+            log_nm_error("revert (read)", exc)
             return RevertResult(RevertOutcome.NM_ERROR)
         try:
             self._t.update2(settings_path, update, PIN_UPDATE2_FLAGS)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("revert (Update2)", exc)
+            log_nm_error("revert (Update2)", exc)
             return RevertResult(RevertOutcome.NM_ERROR, Observed.PIN)
         logger.info("MAC pin: reverted in memory")
         return RevertResult(RevertOutcome.REVERTED, Observed.PIN)
@@ -395,13 +377,13 @@ class NMProfilePinner:
             logger.info("MAC pin: journaled profile no longer exists")
             return ProfileState(ReadOutcome.PROFILE_GONE)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("read profile", exc)
+            log_nm_error("read profile", exc)
             return ProfileState(ReadOutcome.NM_ERROR)
         try:
             value = self._assigned(self._t.get_settings(path))
             flags = self._t.get_property(path, f"{_NM}.Settings.Connection", "Flags")
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("read profile", exc)
+            log_nm_error("read profile", exc)
             return ProfileState(ReadOutcome.NM_ERROR)
         unsaved = isinstance(flags, int) and bool(flags & SETTINGS_FLAG_UNSAVED)
         return ProfileState(ReadOutcome.OK, path, value, unsaved)

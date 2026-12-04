@@ -36,6 +36,7 @@ _PKG = _DESKTOP / "gatepath"
 STAGE2_MODULES = frozenset({
     "nm_profile_pin",
     "nm_gio_transport",
+    "nm_pin_errors",
     "mac_pin_session",
     "mac_pin_recovery",
     "mac_pin_journal",
