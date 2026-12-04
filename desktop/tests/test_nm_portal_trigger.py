@@ -140,3 +140,33 @@ def test_start_nm_monitor_without_lookup_has_no_nm_trigger() -> None:
         assert detected == []
     finally:
         monitor.stop()
+
+
+def test_nm_trigger_requires_an_active_vpn_by_default(monkeypatch) -> None:
+    """Without a VPN the probe is trustworthy; the NM trigger must not widen
+    detection to non-VPN users."""
+    monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: [])
+    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+
+    assert fn() is None
+
+
+def test_nm_trigger_fires_when_a_vpn_is_detected(monkeypatch) -> None:
+    monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: ["tun0"])
+    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+
+    assert fn() == CHECK_URL
+
+
+def test_no_vpn_does_not_spend_the_episode(monkeypatch) -> None:
+    """The VPN comes up after NM already said PORTAL: still unspent."""
+    vpn = {"up": False}
+    monkeypatch.setattr(
+        "gatepath.vpn_detector.detect_vpn_interfaces",
+        lambda: ["tun0"] if vpn["up"] else [],
+    )
+    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+
+    assert fn() is None
+    vpn["up"] = True
+    assert fn() == CHECK_URL

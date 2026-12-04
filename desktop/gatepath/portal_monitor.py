@@ -410,11 +410,22 @@ def with_nm_portal_fallback(
     WebView opens it inside the netns, where the portal intercepts it).
 
     While a session is active nothing is looked up or triggered, and the gate
-    is told so (its cooldown). An ``UNKNOWN`` reading, or a lookup exception,
+    is told so (its cooldown). The trigger fires only while a VPN interface is
+    detected (*vpn_active*, default ``vpn_detector.detect_vpn_interfaces``); a
+    skipped trigger leaves the episode unspent. An ``UNKNOWN`` reading, or a lookup exception,
     neither triggers nor re-arms. A probe URL always wins, and suppresses the
     interface so NM's stale PORTAL does not retrigger afterwards.
     """
     gate = gate or NMRetriggerGate()
+
+    def _vpn_up() -> bool:
+        # Only a VPN makes the HTTP probe untrustworthy; without one the probe
+        # path is enough and the NM trigger must not widen detection.
+        if vpn_active is not None:
+            return vpn_active()
+        from gatepath import vpn_detector  # noqa: PLC0415
+
+        return bool(vpn_detector.detect_vpn_interfaces())
 
     def _probe() -> Optional[str]:
         url = probe_fn()
@@ -433,7 +444,7 @@ def with_nm_portal_fallback(
                 gate.suppress(reading.interface)
             return url
         iface = gate.observe(reading)
-        if iface is None or (vpn_active is not None and not vpn_active()):
+        if iface is None or not _vpn_up():
             return None
         logger.info("NM flags %s captive while the probe found no portal", iface)
         return NMTriggeredUrl(fallback_url)
