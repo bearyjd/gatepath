@@ -17,6 +17,18 @@ from typing import List
 
 import pytest
 
+# Dispatching the GLib main context runs PyGObject's asyncio integration
+# (gi/events.py), which on Python 3.14+ calls the deprecated asyncio policy API.
+# That is PyGObject's, not ours: ignore exactly those two messages, only here.
+pytestmark = [
+    pytest.mark.filterwarnings(
+        "ignore:'asyncio.AbstractEventLoopPolicy' is deprecated:DeprecationWarning"
+    ),
+    pytest.mark.filterwarnings(
+        "ignore:'asyncio.get_event_loop_policy' is deprecated:DeprecationWarning"
+    ),
+]
+
 GLib = pytest.importorskip("gi.repository.GLib")
 Gio = pytest.importorskip("gi.repository.Gio")
 if shutil.which("dbus-daemon") is None:
