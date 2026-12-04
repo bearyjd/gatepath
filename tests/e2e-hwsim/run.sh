@@ -128,6 +128,10 @@ apx() { ip netns exec "$AP_NETNS" "$@"; }
 # ── Cleanup (unconditional EXIT trap) ────────────────────────────────────
 cleanup() {
   local rc=$?
+  # Non-root can never have started setup (run.sh dies at the root check), and
+  # every teardown step below touches the host (systemctl restart polkit, mount,
+  # rm). Run unprivileged, that raised a polkit prompt on the real desktop.
+  [ "$(id -u)" -eq 0 ] || exit "$rc"
   if [ "$KEEP" -eq 1 ] && [ "$TEARDOWN_ONLY" -eq 0 ]; then
     warn "--keep set: leaving radios, netns, and services up. Re-run with"
     warn "  sudo bash tests/e2e-hwsim/run.sh --teardown-only"
