@@ -7,11 +7,14 @@ planted file or symlink at that name makes the write fail, never redirects
 it), is ``fchmod``-ed to 0600 before any data is written (independent of the
 umask), is flushed to disk, and is renamed over the target. The directory is
 then fsynced so the rename itself survives a crash. The parent directory is
-created 0700 if missing.
+created 0700 if missing; an existing parent must be a real directory (not a
+symlink) owned by this user and not group- or world-writable.
 
 Reading: the file is opened with ``O_NOFOLLOW | O_NONBLOCK`` and must be a
-regular file owned by this user, so a symlink, FIFO or device node planted at
-the path is refused instead of followed or blocked on.
+regular file owned by this user and not group- or world-writable, so a
+symlink, FIFO or device node planted at the path is refused instead of
+followed or blocked on. None of this defends against code already running as
+this user, which can write these files directly.
 """
 
 from __future__ import annotations
@@ -27,6 +30,17 @@ logger = logging.getLogger(__name__)
 
 _MODE = 0o600
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_FOREIGN_WRITE = stat.S_IWGRP | stat.S_IWOTH
+
+
+def _check_private_dir(directory: Path) -> None:
+    info = os.lstat(directory)
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & _FOREIGN_WRITE
+    ):
+        raise PermissionError("state directory is not a private directory of this user")
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -53,6 +67,7 @@ def _unlink_quietly(path: Path) -> None:
 def write_private_atomic(path: Path, data: bytes) -> None:
     """Replace ``path`` with ``data`` atomically, mode 0600. Raises OSError."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _check_private_dir(path.parent)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, _MODE)
     try:
@@ -88,6 +103,8 @@ def read_private_file(path: Path, max_bytes: int) -> Optional[bytes]:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise PermissionError("not a regular file owned by this user")
+        if info.st_mode & _FOREIGN_WRITE:
+            raise PermissionError("file is writable by other users")
         chunks = []
         remaining = max_bytes + 1
         while remaining > 0:

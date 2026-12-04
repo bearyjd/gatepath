@@ -143,3 +143,91 @@ def test_loaders_give_defaults_for_a_fifo(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "mac-pins.json")
     assert load_settings(tmp_path / "settings.json") == AppSettings()
     assert load_journal(tmp_path / "mac-pins.json") == Journal()
+
+
+# ── ownership and permission checks ────────────────────────────────────────
+
+
+def _as_other_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gatepath.private_file as pf
+
+    real = os.getuid()
+    monkeypatch.setattr(pf.os, "getuid", lambda: real + 4242)
+
+
+def test_read_refuses_a_file_owned_by_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gatepath.private_file import read_private_file
+
+    write_private_atomic(tmp_path / "f", b"{}")
+    _as_other_user(monkeypatch)
+    with pytest.raises(PermissionError):
+        read_private_file(tmp_path / "f", 100)
+
+
+def test_loaders_degrade_when_the_file_has_another_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gatepath.app_settings import load_settings
+    from gatepath.mac_pin_journal import load_journal
+
+    save_settings(AppSettings(mac_pin_enabled=True), tmp_path / "settings.json")
+    entry = new_entry(
+        "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "c0ffee00-1111-4222-8333-444455556666",
+        "02:00:5e:10:00:01",
+        "random",
+        now=1.0,
+    )
+    save_journal(Journal().with_entry(entry), tmp_path / "mac-pins.json")
+    _as_other_user(monkeypatch)
+    assert load_settings(tmp_path / "settings.json") == AppSettings()
+    assert load_journal(tmp_path / "mac-pins.json") == Journal()
+
+
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o666])
+def test_read_refuses_group_or_world_writable(tmp_path: Path, mode: int) -> None:
+    from gatepath.private_file import read_private_file
+
+    write_private_atomic(tmp_path / "f", b"{}")
+    os.chmod(tmp_path / "f", mode)
+    with pytest.raises(PermissionError):
+        read_private_file(tmp_path / "f", 100)
+
+
+def test_read_accepts_a_group_readable_file(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    write_private_atomic(tmp_path / "f", b"{}")
+    os.chmod(tmp_path / "f", 0o640)
+    assert read_private_file(tmp_path / "f", 100) == b"{}"
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
+def test_write_refuses_a_group_or_world_writable_directory(tmp_path: Path, mode: int) -> None:
+    d = tmp_path / "d"
+    d.mkdir()
+    os.chmod(d, mode)
+    with pytest.raises(PermissionError):
+        write_private_atomic(d / "f", b"x")
+    assert list(d.iterdir()) == []
+
+
+def test_write_refuses_a_symlinked_directory(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    with pytest.raises(PermissionError):
+        write_private_atomic(tmp_path / "link" / "f", b"x")
+    assert list(real.iterdir()) == []
+
+
+def test_write_refuses_a_directory_owned_by_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = tmp_path / "d"
+    d.mkdir(mode=0o700)
+    _as_other_user(monkeypatch)
+    with pytest.raises(PermissionError):
+        write_private_atomic(d / "f", b"x")
