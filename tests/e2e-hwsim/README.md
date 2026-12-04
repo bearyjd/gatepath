@@ -75,9 +75,9 @@ for p in preserve stable permanent random; do sudo bash tests/e2e-hwsim/run.sh -
 
 That loop is four profiles; the fifth, `default` (profile left unset), is the
 plain no-flag run `sudo bash tests/e2e-hwsim/run.sh`, so the full matrix is five
-runs. Note the harness reads NetworkManager as **root**, whereas the app reads
-it as the logged-in user: profiles with `connection.permissions` restricted to
-another user are not covered.
+runs. Note the harness reads NetworkManager as **root**, whereas the app is
+expected to read as the user session (not exercised by the harness): profiles
+with `connection.permissions` restricted to another user are not covered.
 
 `run.sh` only collects artifacts (host sysfs MAC, the in-netns MAC the runner
 writes as `netns_mac` in its verdict, and the AP's `iw station dump` before /
@@ -96,7 +96,12 @@ is run by `run.sh` before SetupCaptive and stores the policy the app's own
 `gatepath.mac_handoff` NetworkManager read returns; `assert_mac.py` requires it
 to match the profile and feeds it (not `--mac-policy`) to the warning decision.
 That run included this step: the recorded policy matched the configured one
-for all five profiles. It says nothing about physical drivers.
+for all five profiles. Scope: `record_policy.py` calls
+`NMDeviceMacSource.cloned_mac_policy` once, BEFORE SetupCaptive, with the device
+activated, as root on the system bus; it does not prove the app's post-teardown
+read or that the policy was unchanged at that later point. `assert_mac.py` feeds
+the app's `evaluate_handoff` function MACs the harness read; the GTK banner and
+`window.py` wiring are not exercised. It says nothing about physical drivers.
 
 **Why static DHCP is the default:** the helper *waits on* the DHCP client and
 fails `SetupCaptive` if it returns non-zero, so a flaky real-DHCP provision

@@ -140,17 +140,23 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
       rc=0: the netns MAC and the post-handoff MAC equalled the pre-move MAC
       for the first four, the AP saw one identity for the whole session, and NM
       re-activated the device without the harness's `nmcli connection up`
-      assist. In every profile `recorded_policy_matches_profile` held: the
-      app's own `NMDeviceMacSource` read (recorded by `record_policy.py`
-      before SetupCaptive) returned exactly the configured policy
-      (unset/`preserve`/`stable`/`permanent`/`random`), so the
-      `assigned-mac-address` read was exercised against a real NM. For
-      `random` the post-handoff reconnect picked a new MAC and the app's
-      handoff check raised its warning (`handoff_warning`); the other four
-      showed `no_handoff_warning`. **Limits of that evidence:** virtual radios
-      only, one NM version (1.58.1, not the oldest supported), and the harness
-      reads NM as root whereas the app reads as the logged-in user, so
-      `connection.permissions`-restricted profiles are not covered. **Still
+      assist. In every profile `recorded_policy_matches_profile` held. Its exact
+      scope: `record_policy.py` called `NMDeviceMacSource.cloned_mac_policy`
+      once, BEFORE SetupCaptive, with the device activated, as root on the
+      system bus, and it returned exactly the configured policy
+      (unset/`preserve`/`stable`/`permanent`/`random`). It does not prove the
+      app's post-teardown read, nor that the policy was unchanged at that later
+      point. For `random` the post-handoff reconnect picked a new MAC, and the
+      app's `evaluate_handoff` decision function returned `should_warn=True`
+      only for `random` (`handoff_warning`; the other four showed
+      `no_handoff_warning`), fed MACs the HARNESS read (sysfs / `nm_hwaddr`)
+      plus the recorded policy. The GTK banner, the `window.py` wiring, and the
+      app's own `hw_address` read / `take_snapshot` timing were not exercised.
+      **Limits of that evidence:** virtual radios only, one NM version (1.58.1,
+      not the oldest supported), and the harness reads NM as root whereas the
+      app is expected to read as the user session (not exercised by the
+      harness), so `connection.permissions`-restricted profiles are not
+      covered. **Still
       open:** no physical Wi-Fi card has been checked. hwsim is a virtual
       driver, so it cannot show real drivers that refuse or rewrite an address
       around a PHY move (iwlwifi, Atheros, MediaTek/Realtek). That physical-card
