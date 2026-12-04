@@ -8,7 +8,7 @@
 - `dev` extra: `pytest>=8.0`, `pytest-timeout`
 - CI-only test deps (not in pyproject): `pyyaml`, `python-dbusmock` (private-bus
   NM wire-contract test), `PyGObject`/`dasbus` — installed by `desktop.yml`
-- Version: `1.1.0`; native RPM installs the app plus helper/runner. Required
+- Version: `1.2.0`; native RPM installs the app plus helper/runner. Required
   RPM GUI stack: `python3-gobject` (including Cairo), `python3-dasbus>=1.7`,
   GTK4, libadwaita and WebKitGTK 6.0. Fedora CI imports the installed UI/runner
   after installing with optional dependencies disabled and checks the runner's
@@ -47,7 +47,7 @@ NetworkManager (via D-Bus).
 - `kotlinx.serialization.json`, `kotlinx.coroutines.android`
 - Build: AGP `9.4.1` (built-in Kotlin), compiler plugins `2.4.20`, Gradle
   `9.8.0`, JDK 21; `compileSdk 37`, `targetSdk 35`, `minSdk 29`.
-  App version `1.1.0`; authoritative pins live in the version catalog/wrapper.
+  App version `1.2.0`; authoritative pins live in the version catalog/wrapper.
 - Dependabot-managed groups: `cargo` (desktop helper), `github-actions`, `gradle` (android) —
   see `.github/dependabot.yml`
 
