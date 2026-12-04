@@ -110,12 +110,14 @@ def _start_portal_monitoring(
         is_session_active=win.is_session_active,
         on_opened=gate.consume,
         on_declined=gate.decline,
+        on_skipped=gate.release,
     )
     return start(
         launcher.on_detected,
         probe_url=probe_url,
         gate=gate,
         is_session_active=win.is_session_active,
+        on_nm_triggered=launcher.on_nm_detected,
     )
 
 

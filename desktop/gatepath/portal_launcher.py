@@ -31,7 +31,6 @@ from gatepath.portal_session import (
     to_active,
     to_detected,
 )
-from gatepath.portal_monitor import NMTriggeredUrl
 from gatepath.vpn_detector import detect_vpn_interfaces
 
 logger = logging.getLogger(__name__)
@@ -42,8 +41,9 @@ logger = logging.getLogger(__name__)
 Dispatch = Callable[[Callable[[], object]], object]
 
 # The window's portal opener: (portal_url, active_session) -> None.
-# Returns False iff it declined to open a window (None counts as opened).
-OpenPortal = Callable[..., Optional[bool]]
+# ``open_portal(url, session)`` for probe detections; NM-triggered detections
+# add ``nm_triggered=True, report=<outcome callback>``.
+OpenPortal = Callable[..., object]
 
 
 def build_detected_session(
@@ -103,13 +103,11 @@ class PortalLauncher:
     - *dispatch* — schedules a zero-arg callback on the GTK main loop; defaults
       to a lazily-imported ``GLib.idle_add`` so this module stays gi-free to
       import.
-    - *on_opened* — called on the main loop after an NM-triggered detection
-      actually opened a window (``open_portal`` did not return False). Never
-      called when the launcher or the window declined, so the NM trigger's
-      episode stays unspent.
-    - *on_declined* — called instead when an NM-triggered detection produced no
-      window for any reason (session already active, session build failure,
-      window/helper refusal, exception), so the trigger can back off.
+    - *on_opened* / *on_declined* / *on_skipped* — outcome callbacks for
+      NM-triggered detections (:py:meth:`on_nm_detected`), each called at most
+      once per detection: *opened* when a window actually opened, *declined*
+      when none did (prompt dismissed, helper refusal, build failure, error),
+      *skipped* when a live session got there first (not a strike).
     """
 
     def __init__(
@@ -121,6 +119,7 @@ class PortalLauncher:
         dispatch: Dispatch | None = None,
         on_opened: Callable[[], None] | None = None,
         on_declined: Callable[[], None] | None = None,
+        on_skipped: Callable[[], None] | None = None,
     ) -> None:
         self._open_portal = open_portal
         self._is_session_active = is_session_active
@@ -128,6 +127,7 @@ class PortalLauncher:
         self._dispatch = dispatch
         self._on_opened = on_opened
         self._on_declined = on_declined
+        self._on_skipped = on_skipped
 
     def _resolve_dispatch(self) -> Dispatch:
         if self._dispatch is not None:
@@ -137,23 +137,41 @@ class PortalLauncher:
         return GLib.idle_add
 
     def on_detected(self, portal_url: str) -> None:
-        """Monitor callback (runs on the monitor's daemon thread).
+        """Probe-triggered detection (runs on the monitor's daemon thread)."""
+        self._detect(portal_url, nm_triggered=False)
 
-        Never raises: the monitor loop logs and continues, but this is defensive
-        regardless. Applies the re-entrancy guard first, gathers VPN context,
-        builds the ACTIVE session, then schedules ``open_portal`` on the main
-        loop.
-        """
-        def declined() -> None:
-            if isinstance(portal_url, NMTriggeredUrl) and self._on_declined is not None:
-                self._on_declined()
+    def on_nm_detected(self, portal_url: str) -> None:
+        """NM-triggered detection: the open is offered to the user and must
+        stay inside the helper's netns (never an in-process fallback)."""
+        self._detect(portal_url, nm_triggered=True)
+
+    def _detect(self, portal_url: str, *, nm_triggered: bool) -> None:
+        """Never raises: the monitor loop logs and continues, but this is
+        defensive regardless. Applies the re-entrancy guard first, gathers VPN
+        context, builds the ACTIVE session, then schedules ``open_portal`` on
+        the main loop (re-checking the guard there, since a probe-path session
+        can start in between)."""
+        callbacks = {
+            "opened": self._on_opened,
+            "declined": self._on_declined,
+            "skipped": self._on_skipped,
+        }
+        reported: list[str] = []
+
+        def report(outcome: str) -> None:
+            if not nm_triggered or reported:
+                return
+            reported.append(outcome)
+            callback = callbacks[outcome]
+            if callback is not None:
+                callback()
 
         try:
             if self._is_session_active():
                 logger.info(
                     "portal_launcher: portal already active; ignoring re-detection"
                 )
-                declined()
+                report("skipped")
                 return
 
             try:
@@ -170,29 +188,29 @@ class PortalLauncher:
                 logger.warning(
                     "portal_launcher: could not build session for %s", portal_url
                 )
-                declined()
+                report("declined")
                 return
 
             dispatch = self._resolve_dispatch()
 
             def _open_on_main_loop() -> bool:
                 # Returns False so GLib.idle_add runs it exactly once.
-                if isinstance(portal_url, NMTriggeredUrl):
-                    try:
-                        opened = self._open_portal(
-                            portal_url, session, nm_triggered=True
-                        )
-                    except Exception:
-                        declined()
-                        raise
-                    if opened is False:
-                        declined()
-                    elif self._on_opened is not None:
-                        self._on_opened()
-                else:
+                if not nm_triggered:
                     self._open_portal(portal_url, session)
+                    return False
+                if self._is_session_active():
+                    report("skipped")
+                    return False
+                try:
+                    self._open_portal(
+                        portal_url, session, nm_triggered=True, report=report
+                    )
+                except Exception:
+                    report("declined")
+                    raise
                 return False
 
             dispatch(_open_on_main_loop)
         except Exception:  # noqa: BLE001 — must not escape the monitor thread.
-            logger.exception("portal_launcher: on_detected failed for %s", portal_url)
+            logger.exception("portal_launcher: detection failed for %s", portal_url)
+            report("declined")
