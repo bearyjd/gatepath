@@ -71,7 +71,7 @@ portal traffic can't escape the captive compartment.
 - Android — emulator harness (`tests/e2e-android`), not Docker.
 - TLS-intercepting captives. Gatepath's probe is HTTP-only by design.
 
-## Scenario `vpn-trigger`: NM `PORTAL` behind a VPN (#234)
+## Scenario `vpn-trigger`: NM `PORTAL` behind a VPN (#234, #238)
 
 ```
 ./run-e2e.sh --scenario vpn-trigger
@@ -80,52 +80,82 @@ portal traffic can't escape the captive compartment.
 Same images and stack. The client runs `client/run-vpn-trigger.py` as root.
 It runs the **real desktop app** (`python -m gatepath --log-level INFO`, as
 `tester`, with the real helper) three times, each with a fresh app process.
-Every phase uses the same substrate. A blackhole route to `172.30.0.2/32`
-makes the app's HTTP probe fail, as it does behind a full-tunnel VPN or
-kill switch. The mock NM reports the Wi-Fi device's `Ip4Connectivity`, which
-the driver sets before the app starts. After the app's monitor is up the
-driver emits `StateChanged`.
+Every phase uses the same substrate:
+- A blackhole route to `172.30.0.2/32` makes the app's HTTP probe fail, as it
+  does behind a full-tunnel VPN or kill switch.
+- The mock NM (`client/dbusmock_nm.py`) advertises the manager's
+  `StateChanged` in its introspection, like real NM. The app therefore takes
+  its event-driven path, and the assertions require it. Stock python-dbusmock
+  lists no signals there, so the app used to fall back to polling. Polling
+  finds a PORTAL reading on its own, which hid which signal woke the app.
 
-| Phase | VPN link (`tun0`, a name-only veth) | NM `Ip4Connectivity` | Expected |
+| Phase | VPN link (`tun0`, a name-only veth) | NM trigger | Expected |
 |---|---|---|---|
-| `offer` | yes | PORTAL (2) | consent banner shown; nothing engaged until the click; the "Open" click (AT-SPI) asks the helper once, which refuses (no `phy80211` on a veth); refusal banner; no in-process fallback; one decline counted |
-| `no-vpn` | no | PORTAL (2) | no offer, and NM is never asked (VPN-gated) |
-| `full-under-vpn` | yes | FULL (4) | no offer, although NM was asked |
+| `offer` | yes | device `Ip4Connectivity` NONE→PORTAL, **manager silent** | consent banner shown; nothing engaged until the click; the "Open" click (AT-SPI) asks the helper once, which refuses (no `phy80211` on a veth); refusal banner; no in-process fallback; one decline counted |
+| `no-vpn` | no | PORTAL (device + manager signal) | no offer, and NM is never asked (VPN-gated) |
+| `full-under-vpn` | yes | FULL (device + manager signal) | no offer, although NM was asked |
+
+The `offer` trigger has the shape of a real capture (#238):
+- The Wi-Fi device starts at `Ip4Connectivity` NONE (1), so the app's start-up
+  check finds nothing.
+- The device alone then emits `org.freedesktop.DBus.Properties.PropertiesChanged`
+  (interface `org.freedesktop.NetworkManager.Device`):
+  `{State: 100}`, `{ActiveConnection: …}`, `{Ip4Connectivity: 1}`, then
+  `{Ip4Connectivity: 2}`.
+- The manager stays at State 60 / Connectivity 3 and emits no `StateChanged`
+  (`dbusmock_nm.py trigger N --signals device`). The other mode,
+  `--signals manager`, adds a manager `StateChanged` and is used by the
+  negative phases so any wake-up path fires.
+- Every signal comes from the owner of `org.freedesktop.NetworkManager`, which
+  is what the app's device subscription is pinned to.
+- `dbus-monitor` captures the phase's NM signals with their senders.
+  `offer.trigger_shape` checks the following: a device-only PORTAL from the
+  name owner, no manager `StateChanged`, and no offer before the signal.
+
+`offer.shown` also requires the offer within 8 s of the device signal. That is
+below half the app's 20 s safety re-read interval (drift-guarded), so only the
+direct device-signal wake can satisfy it. The re-read alone reaches the offer
+about 20 s later.
+
+Regression proof: with this trigger, the app code from before #238 (manager
+`StateChanged` only) never re-checks. That run fails on `offer.shown`, while
+the #238 code passes.
 
 The click goes through the **accessibility bus** (`client/atspi_probe.py`).
 It activates the banner button the way a screen reader does, so the app has
 no test hook. The scenario asserts nothing.
 `driver/vpn_trigger_assertions.py` judges the pulled artifacts in
-`artifacts/vpn-trigger/<phase>/`. These are the app log (before and after
-the click), the helper's audit log, `ps`, AT-SPI dumps (SHOWING state, not
-just text) and the mock NM's call log. Each negative check is paired with a
-premise check. For example, the probe really ran and failed, and NM was or
-was not asked. "Nothing happened" therefore cannot pass as "the guard held".
+`artifacts/vpn-trigger/<phase>/`. These are the app log (before and after the
+click), the helper's audit log, `ps`, AT-SPI dumps (SHOWING state of the
+banner's label and button, not its always-present container), the mock NM's
+call log and `dbus-monitor`. Each negative check is paired with a premise
+check. For example, the probe really ran and failed, and NM was or was not
+asked. "Nothing happened" therefore cannot pass as "the guard held".
 
 **What it proves**
+- Inside a mocked NM, the app wakes on a manager-silent, device-level `PORTAL`
+  reading and shows the consent banner.
 - The NM trigger offers only behind a VPN and only on `PORTAL`.
 - The offer is a visible banner, and neither the helper nor a portal
   process is touched before consent.
-- An accepted offer engages the helper for the offered interface.
+- The click is automated through AT-SPI. The accepted offer engages the helper
+  for the offered interface, and on a veth the helper refuses.
 - A helper refusal shows the refusal banner instead of loading the portal in
   process, and it counts as exactly one decline.
 
 **What it does NOT prove**
-- It does not show that real NetworkManager reports `PORTAL` under a real VPN.
-  The mock answers what it is told. Hypothesis H1 (`docs/SECURITY_MODEL.md`)
-  stays open and needs a real VPN client on real hardware.
-- It does not test signal delivery, the second half of H1. python-dbusmock
-  does not list `StateChanged` in its introspection, so dasbus cannot
-  subscribe. The app then logs `NM-signal path unavailable … falling back to
-  polling` and runs the check from the poller's first, immediate probe. The
-  driver still emits `StateChanged`, and the report records
-  `monitor_path` for each phase.
+- It does not show that real NetworkManager reports `PORTAL` under a real VPN,
+  or emits these signals in this order. The mock answers what it is told, in
+  the shape of one capture. Hypothesis H1 (`docs/SECURITY_MODEL.md`) remains
+  unvalidated and needs a real VPN client on real hardware.
+- It does not test the sender pin against a spoofing process. The pin only
+  has to *match* here; enforcement is GLib's job (≥ 2.80.1).
 - The blackhole route stands in for a VPN's routing. `tun0` carries no
   traffic.
 - On this veth substrate the accepted path ends at the helper's refusal. The
   isolated window opening after consent needs a real PHY (`tests/e2e-hwsim/`).
-- It does not test the 120 s expiry, the budget cap or the cooldowns. The unit
-  tests cover those (`desktop/tests/test_nm_*`).
+- It does not test the 120 s expiry, the budget cap, the cooldowns or the
+  bounded safety re-read. The unit tests cover those (`desktop/tests/test_nm_*`).
 
 ## Quick start
 

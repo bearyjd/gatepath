@@ -205,8 +205,8 @@ def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
         ok("offer.shown", f"one offer logged {latency}s after the device signal; "
            "consent banner + Open button SHOWING")
     else:
-        fail("offer.shown", f"offer log lines={shown} (want 1); latency={latency}s "
-             f"(want <= {OFFER_MAX_LATENCY_SECONDS}s, i.e. the direct device-signal "
+        fail("offer.shown", f"offer log lines={shown} (want 1); latency={latency!r} s "
+             f"(want <= {OFFER_MAX_LATENCY_SECONDS} s, i.e. the direct device-signal "
              f"wake, not the safety re-read); banner SHOWING="
              f"{pre_nodes is not None and _showing(pre_nodes, NM_PROMPT_TEXT)}; "
              f"Open SHOWING={pre_nodes is not None and _showing(pre_nodes, 'Open')}")
