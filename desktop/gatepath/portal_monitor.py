@@ -13,6 +13,7 @@ import hashlib
 import logging
 import threading
 from typing import Callable, Optional, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from gatepath.nm_device_signals import (  # noqa: F401 — re-exported
     NM_BUS_NAME,
@@ -46,6 +47,16 @@ NM_CONNECTIVITY_FULL = 4
 # accepts only WiFi-prefix names). NetworkManager's NMDeviceType enum:
 # 2 = WiFi.
 NM_DEVICE_TYPE_WIFI = 2
+
+def _url_host(url: str) -> str:
+    """Scheme and host only: a portal redirect's path and query often carry
+    the client's MAC, IP or a session token, which must not reach INFO logs."""
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.hostname or ''}"
+    except ValueError:
+        return "<unparseable>"
+
 
 # Polling interval when using the fallback poller (seconds).
 _DEFAULT_POLL_INTERVAL = 30.0
@@ -99,7 +110,8 @@ class Monitor:
             try:
                 portal_url = self._probe_fn()
                 if portal_url is not None:
-                    logger.info("Portal detected via probe: %s", portal_url)
+                    logger.info("Portal detected via probe: host=%s", _url_host(portal_url))
+                    logger.debug("Portal URL: %s", portal_url)
                     self._on_portal_detected(portal_url)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Monitor probe error: %s", exc)
@@ -212,7 +224,10 @@ class NMSignalMonitor:
         try:
             portal_url = self._probe_fn()
             if portal_url is not None:
-                logger.info("Portal detected via NM-signal probe: %s", portal_url)
+                logger.info(
+                    "Portal detected via NM-signal probe: host=%s", _url_host(portal_url)
+                )
+                logger.debug("Portal URL: %s", portal_url)
                 self._on_portal_detected(portal_url)
         except Exception as exc:  # noqa: BLE001
             logger.warning("NM-signal probe error: %s", exc)
