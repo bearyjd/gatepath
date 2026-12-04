@@ -26,32 +26,83 @@ which is itself the signal that parsing accepted the flags.
 
 from __future__ import annotations
 
+import functools
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-RUN_SH = REPO_ROOT / "tests" / "e2e-hwsim" / "run.sh"
+# GATEPATH_RUN_SH_UNDER_TEST lets a mutation/regression check point these tests
+# at a scratch copy of run.sh without editing the repo.
+RUN_SH = Path(
+    os.environ.get(
+        "GATEPATH_RUN_SH_UNDER_TEST",
+        str(REPO_ROOT / "tests" / "e2e-hwsim" / "run.sh"),
+    )
+)
+
+# Commands run.sh's teardown could use to touch the host. Every one is shimmed
+# in _run so no test here can ever restart polkit, remount /usr, etc.
+SHIMMED_COMMANDS = (
+    "systemctl", "mount", "umount", "rm", "busctl", "modprobe", "rmmod",
+    "ip", "iw", "nmcli", "udevadm", "pkexec", "sudo", "pkill",
+)
 
 # Generous enough that a slow machine never flakes, short enough that a hang is
 # still caught quickly. The bug this guards is an unbounded spin, not slowness.
 TIMEOUT_SEC = 15
 
 
-def _run(*args: str) -> subprocess.CompletedProcess:
-    """Invoke run.sh as the current (non-root) user.
+@functools.cache
+def _shim_dir() -> Path:
+    """Fake host-touching commands: log argv to $SHIM_LOG, exit 0.
 
+    `systemctl` instead exits 99, so a stray call is loud as well as logged.
+    """
+    d = Path(tempfile.mkdtemp(prefix="gatepath-hwsim-shim-"))
+    for name in SHIMMED_COMMANDS:
+        rc = 99 if name == "systemctl" else 0
+        f = d / name
+        f.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "$SHIM_LOG"\nexit {rc}\n'
+        )
+        f.chmod(0o755)
+    return d
+
+
+def _run_logged(*args: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Invoke run.sh as the current (non-root) user with host commands shimmed.
+
+    Returns the process and the shim log lines (one per shimmed command run).
     Raises subprocess.TimeoutExpired if the parser hangs — which is the failure
     mode under test, so callers assert on its absence rather than catching it.
     """
-    return subprocess.run(
+    log = _shim_dir() / f"log.{os.getpid()}.{next(_counter)}"
+    env = {
+        **os.environ,
+        "PATH": f"{_shim_dir()}{os.pathsep}{os.environ.get('PATH', '')}",
+        "SHIM_LOG": str(log),
+    }
+    proc = subprocess.run(
         ["bash", str(RUN_SH), *args],
         capture_output=True,
         text=True,
         timeout=TIMEOUT_SEC,
         cwd=REPO_ROOT,
+        env=env,
     )
+    lines = log.read_text().splitlines() if log.exists() else []
+    return proc, lines
+
+
+_counter = iter(range(1_000_000))
+
+
+def _run(*args: str) -> subprocess.CompletedProcess:
+    return _run_logged(*args)[0]
 
 
 def test_run_sh_exists() -> None:
@@ -173,3 +224,27 @@ def test_mac_policy_without_a_value_terminates_and_names_the_flag() -> None:
         pytest.fail("run.sh --mac-policy spun in the argument loop")
     assert proc.returncode != 0
     assert "--mac-policy needs a value" in proc.stdout + proc.stderr
+
+
+# ── Non-root runs must never touch the host ───────────────────────────────
+# run.sh's EXIT trap tears down on every exit. Run as a normal user, an
+# unguarded teardown ran `systemctl restart polkit` (a polkit password prompt
+# on the real desktop, and a host polkit restart if authenticated).
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="guards the non-root path")
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--dhcp=static",),
+        ("--dhcp", "static"),
+        ("--mac-policy=stable",),
+        ("--mac-policy", "random"),
+        ("--not-a-flag",),
+        ("--teardown-only",),
+        (),
+    ],
+)
+def test_non_root_run_never_invokes_host_commands(args: tuple[str, ...]) -> None:
+    _, calls = _run_logged(*args)
+    assert calls == [], f"non-root run.sh {args} touched the host: {calls}"

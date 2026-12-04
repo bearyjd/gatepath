@@ -256,3 +256,8 @@ The next dispatch re-clones. Runs from the fix onward don't recreate it.
 **Run it:** GitHub → **Actions → desktop-hwsim → Run workflow** (pick `static` or
 `real` DHCP). Logs upload as the `e2e-hwsim-artifacts` artifact; on failure the
 harness preserves its work dir under `/tmp/gatepath-hwsim*`.
+
+**Tests must never invoke `run.sh` unshimmed.** Its EXIT trap tears down host
+state (`systemctl restart polkit`, `mount`, `rm`). `desktop/tests/test_hwsim_run_args.py`
+runs it only through a PATH shim of fake host commands; keep it that way, and
+do the same in any new test that executes the script.
