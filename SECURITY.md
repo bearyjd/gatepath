@@ -13,6 +13,11 @@ latest release (or current `main`) before reporting.
 Use GitHub private vulnerability reporting: open the repository's **Security**
 tab and choose **Report a vulnerability**.
 
+If you do not see that button, private reporting has not been switched on for the
+repository yet. In that case open a public issue that says only "I have a
+security report and need a private channel", with **no details**, and the
+maintainer will arrange one.
+
 **Do not open a public issue, pull request or discussion for a vulnerability.**
 Public reports expose users before a fix exists.
 

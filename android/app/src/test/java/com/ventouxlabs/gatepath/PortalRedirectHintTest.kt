@@ -24,12 +24,12 @@ class PortalRedirectHintTest {
     fun `inspect labels scripted locations`() {
         val hint = PortalRedirectHint.inspect(
             null,
-            """<script>top.location.href="http://10.4.4.11/portal?client=secret"</script>""",
+            """<script>top.location.href="http://10.0.0.1/portal?client=secret"</script>""",
             base,
         )
 
         assertEquals(PortalProbeCapture.RedirectSignal.SCRIPTED_LOCATION, hint?.signal)
-        assertEquals("http://10.4.4.11/portal?client=secret", hint?.url)
+        assertEquals("http://10.0.0.1/portal?client=secret", hint?.url)
     }
 
     // ── Refresh header ──────────────────────────────────────────────────────
