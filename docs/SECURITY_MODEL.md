@@ -736,11 +736,13 @@ it does not fix a `random` profile; set `stable` instead (see
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
 2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
-radios) that showed the MAC carried through for all five policies on virtual
-radios only. That run
-did **not** exercise the app's own NetworkManager policy read (the harness has
-since been changed to record it and must be re-run), no physical card has been
-checked, and only NM 1.58.1 was used ([`BLOCKERS.md`](BLOCKERS.md)). The
+radios) that showed the MAC carried through for all five policies, with the
+app's own NetworkManager policy read returning exactly the configured policy
+in each and the app's handoff warning raised only for `random`. That evidence
+is from virtual radios only, one NetworkManager version (1.58.1) and a harness
+that reads NetworkManager as root while the app reads as the logged-in user
+(`connection.permissions`-restricted profiles are not covered); no physical
+card has been checked ([`BLOCKERS.md`](BLOCKERS.md)). The
 harness's `nmcli connection up` reconnect assist is harness-only help, flagged
 in the artifacts.
 

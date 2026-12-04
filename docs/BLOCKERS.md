@@ -133,23 +133,28 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
       and renders from inside the netns on real hardware.
 - [ ] Teardown leaves no stray privileged processes on physical hardware.
 - [ ] **MAC carry-through on physical hardware.** The `tests/e2e-hwsim/`
-      `--mac-policy` matrix ran on 2026-12-04 on a bare-metal Bazzite host
-      (kernel 7.3.5, NetworkManager 1.58.1, `mac80211_hwsim` virtual radios,
-      static DHCP shim): `default`, `preserve`, `stable` and `permanent` all
-      passed every check (the netns MAC and the post-handoff MAC equal the
-      pre-move MAC, the AP saw one identity for the whole session, NM
+      `--mac-policy` matrix was run on 2026-12-04 at commit `1da3d14` on a
+      bare-metal Bazzite host (kernel 7.3.5, NetworkManager 1.58.1,
+      `mac80211_hwsim` virtual radios, static DHCP shim). All five profiles
+      (`default`, `preserve`, `stable`, `permanent`, `random`) passed with
+      rc=0: the netns MAC and the post-handoff MAC equalled the pre-move MAC
+      for the first four, the AP saw one identity for the whole session, and NM
       re-activated the device without the harness's `nmcli connection up`
-      assist, no warning); `random` passed too (the post-handoff reconnect
-      picked a new MAC). **That run did not exercise the app's own NM policy
-      read:** the assertion pass derived the policy from its own `--profile`
-      argument, so the "warning" check only compared `random` with `random`.
-      The harness now records the policy returned by the app's real read
-      (`record_policy.py`) and fails if it disagrees with the profile; that has
-      NOT been re-run, so the `assigned-mac-address` read remains unproven
-      against a real NM. **Still open:** no physical Wi-Fi card has been checked. hwsim is a virtual
+      assist. In every profile `recorded_policy_matches_profile` held: the
+      app's own `NMDeviceMacSource` read (recorded by `record_policy.py`
+      before SetupCaptive) returned exactly the configured policy
+      (unset/`preserve`/`stable`/`permanent`/`random`), so the
+      `assigned-mac-address` read was exercised against a real NM. For
+      `random` the post-handoff reconnect picked a new MAC and the app's
+      handoff check raised its warning (`handoff_warning`); the other four
+      showed `no_handoff_warning`. **Limits of that evidence:** virtual radios
+      only, one NM version (1.58.1, not the oldest supported), and the harness
+      reads NM as root whereas the app reads as the logged-in user, so
+      `connection.permissions`-restricted profiles are not covered. **Still
+      open:** no physical Wi-Fi card has been checked. hwsim is a virtual
       driver, so it cannot show real drivers that refuse or rewrite an address
-      around a PHY move (iwlwifi, Atheros, MediaTek/Realtek), and only NM
-      1.58.1 was exercised, not the oldest supported NM.
+      around a PHY move (iwlwifi, Atheros, MediaTek/Realtek). That physical-card
+      run is the Stage 2 gate.
 - [ ] **`mac_addr=0` in the in-netns supplicant config** is explicit
       documentation of wpa_supplicant's default ("0 = use permanent MAC
       address"; confirmed only from the shipped sample config) and probably
