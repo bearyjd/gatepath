@@ -1001,6 +1001,19 @@ mod tests {
             let bin = dir.join("ip");
             std::fs::write(&bin, script).unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Another test thread may fork while our write fd is open, which
+            // makes the first exec fail with ETXTBSY ("Text file busy").
+            // Warm up until an exec succeeds, then discard what it logged.
+            for _ in 0..200 {
+                match Command::new(&bin).arg("warmup").output() {
+                    Ok(_) => break,
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("cannot exec scripted ip: {e}"),
+                }
+            }
+            let _ = std::fs::remove_file(dir.join("calls"));
             Self { dir }
         }
 
@@ -1082,19 +1095,22 @@ mod tests {
             "{err}"
         );
         let calls = ip.calls();
-        let wpa = calls
+        // The wpa spawn is logged by an async child that can be killed before
+        // its shell logs anything, so anchor on the SYNCHRONOUS post-DHCP
+        // re-read instead.
+        let reread = calls
             .iter()
-            .position(|c| c.contains("wpa_supplicant"))
-            .expect("wpa_supplicant was spawned before the post-DHCP check");
+            .rposition(|c| c.contains(" link show "))
+            .expect("post-DHCP MAC re-read happened");
         // `netns pids` is issued ONLY by LinuxConnectivitySession::drop
-        // (kill_netns_stragglers), so seeing it after the spawn proves the
+        // (kill_netns_stragglers), so seeing it after the re-read proves the
         // failed bring_up dropped the session and swept the netns.
         assert!(
             calls
                 .iter()
-                .skip(wpa + 1)
+                .skip(reread + 1)
                 .any(|c| c.starts_with("netns pids gatepath")),
-            "no cleanup sweep after the wpa spawn: {calls:?}"
+            "no cleanup sweep after the post-DHCP re-read: {calls:?}"
         );
         assert!(
             !ip.dir.join("run/wpa-gatepath.conf").exists(),
