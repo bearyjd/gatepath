@@ -110,11 +110,29 @@ def test_saved_to_disk_with_pinned_value_only_warns(caplog) -> None:
     assert MAC not in caplog.text
 
 
-def test_other_boot_is_dropped_without_touching_nm() -> None:
-    pinner = FakePinner()
+def test_other_boot_without_the_pin_is_dropped_without_editing_nm() -> None:
+    pinner = FakePinner(value="random")
     report = recover(_journal(boot=OLD_BOOT), BOOT, pinner, clock=clock_at(LATER))
     assert _only(report) is RecoveryStatus.DROPPED_OTHER_BOOT
-    assert pinner.reads == [] and pinner.reverts == []
+    assert pinner.reverts == []
+    assert report.journal == Journal()
+
+
+def test_other_boot_still_holding_the_pin_warns_once_and_never_edits(caplog) -> None:
+    # An in-memory pin cannot survive a reboot: if the profile still holds
+    # it, another tool saved it to disk.
+    pinner = FakePinner()
+    report = recover(_journal(boot=OLD_BOOT), BOOT, pinner, clock=clock_at(LATER))
+    assert _only(report) is RecoveryStatus.WARN_SAVED_TO_DISK
+    assert pinner.reverts == [] and pinner.reads == [UUID_A]
+    assert report.journal == Journal()
+    assert caplog.records and MAC not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", [ReadOutcome.NM_ERROR, ReadOutcome.PROFILE_GONE])
+def test_other_boot_entry_is_dropped_when_the_profile_cannot_be_read(outcome: ReadOutcome) -> None:
+    report = recover(_journal(boot=OLD_BOOT), BOOT, FakePinner(read_outcome=outcome), clock=clock_at(LATER))
+    assert _only(report) is RecoveryStatus.DROPPED_OTHER_BOOT
     assert report.journal == Journal()
 
 
@@ -151,7 +169,9 @@ def test_mixed_entries() -> None:
     journal = _journal().with_entry(new_entry(UUID_B, OLD_BOOT, MAC, "random", clock=clock_at(1.0)))
     report = recover(journal, BOOT, FakePinner(), clock=clock_at(LATER))
     statuses = {r.profile_uuid: r.status for r in report.results}
-    assert statuses == {UUID_A: RecoveryStatus.REVERTED, UUID_B: RecoveryStatus.DROPPED_OTHER_BOOT}
+    # UUID_B is from another boot; FakePinner shows the pin on every profile,
+    # so the old-boot one is only warned about (never edited).
+    assert statuses == {UUID_A: RecoveryStatus.REVERTED, UUID_B: RecoveryStatus.WARN_SAVED_TO_DISK}
     assert report.journal == Journal()
 
 

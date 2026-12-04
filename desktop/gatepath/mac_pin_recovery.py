@@ -5,7 +5,9 @@ NetworkManager's ``Unsaved`` flag alone: many tools leave profiles unsaved, and
 reverting those would overwrite someone else's change. For each entry:
 
 * boot_id differs from this boot: in-memory state cannot have survived a
-  reboot, so the entry is just dropped (NetworkManager is not touched);
+  reboot, so the entry is dropped. The profile is only READ first: if it
+  still holds the pinned value, another tool saved it to disk, so WARN once
+  (nothing is edited);
 * the profile's current value does not hash to the journaled value:
   - the entry is unconfirmed (NM never acknowledged the pin) and younger than
     :py:data:`PENDING_WINDOW_SECONDS`: a queued Update2 may still land, so
@@ -13,8 +15,10 @@ reverting those would overwrite someone else's change. For each entry:
   - otherwise someone else changed it (or the pin never landed): leave it
     alone and drop the entry. This matches the session, where only a
     confirmed pin lets a non-pin value clear the entry;
-* it matches and the profile is NOT unsaved: the pinned value was saved to
-  disk since; only WARN (Gatepath never edits disk) and drop the entry;
+* it matches and the profile is NOT unsaved: if the entry records that NM
+  was seen marking the pin Unsaved, the value was saved to disk since; only
+  WARN (Gatepath never edits disk) and drop the entry. Otherwise the flag
+  cannot tell disk from memory: keep the entry (FLAG_UNRELIABLE);
 * it matches and the profile is unsaved: compare-and-revert in memory;
 * the profile was deleted: nothing to revert; drop the entry;
 * NM read or revert failed: keep the entry for the next start.
@@ -98,11 +102,25 @@ class RecoveryReport:
     saved: bool = False
 
 
+def _other_boot(entry: JournalEntry, pinner: ProfilePinner) -> RecoveryStatus:
+    """An in-memory pin does not survive a reboot. Read only: if the profile
+    still holds the pinned value, another tool saved it to disk, so warn once
+    (the entry is dropped either way; nothing is edited)."""
+    state = pinner.read_state(entry.profile_uuid)
+    if state.outcome is ReadOutcome.OK and value_matches(entry, state.current_value):
+        logger.warning(
+            "MAC pin: a pin from an earlier boot is still in a profile (saved to disk by "
+            "another tool); Gatepath does not edit disk. Reset that profile's MAC policy by hand."
+        )
+        return RecoveryStatus.WARN_SAVED_TO_DISK
+    return RecoveryStatus.DROPPED_OTHER_BOOT
+
+
 def _recover_entry(
     entry: JournalEntry, boot_id: str, pinner: ProfilePinner, now: float
 ) -> RecoveryStatus:
     if entry.boot_id != boot_id:
-        return RecoveryStatus.DROPPED_OTHER_BOOT
+        return _other_boot(entry, pinner)
     state = pinner.read_state(entry.profile_uuid)
     if state.outcome is ReadOutcome.PROFILE_GONE:
         return RecoveryStatus.DROPPED_PROFILE_GONE
