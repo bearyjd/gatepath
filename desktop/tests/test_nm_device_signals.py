@@ -417,3 +417,19 @@ def test_raising_timer_update_is_logged_and_still_triggers(caplog, monkeypatch) 
 
     assert any("timer update failed" in r.message for r in caplog.records)
     assert calls == [0.0]
+
+
+def test_a_tick_after_a_signal_in_the_same_idle_does_not_demote_it() -> None:
+    bus, sched = FakeBus(), FakeScheduler()
+    _, _, calls, rechecks = _subscribe_full(bus, sched)
+    _activate(bus)
+    bus.connection.emit({"Ip4Connectivity": 3})
+    sched.run_idle()
+    calls.clear()
+    ((_, tick, _),) = sched.timeouts.values()
+
+    bus.proxy.StateChanged.fire(60)
+    tick()
+    sched.run_idle()
+
+    assert calls == [0.0] and rechecks == []
