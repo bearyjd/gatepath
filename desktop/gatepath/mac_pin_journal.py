@@ -1,0 +1,210 @@
+"""Crash journal for in-memory MAC pins (``$XDG_STATE_HOME/gatepath/mac-pins.json``).
+
+Written BEFORE a pin is applied, so a crash between pin and revert leaves a
+record that startup recovery (:py:mod:`gatepath.mac_pin_recovery`) can use to
+compare-and-revert. It NEVER holds the raw MAC: each entry stores a random
+per-entry salt and ``SHA-256(salt || mac)``, enough to recognise the pinned
+value later without being able to recover it. The original policy keyword is
+stored so recovery knows what to restore; it is restricted to the keywords a
+pin is ever allowed for (``random``, ``stable``) or unset, never an address.
+
+The file is untrusted input: anything that fails the schema is dropped and
+logged, and a corrupt file reads as an empty journal. Writes are atomic and
+mode 0600. :py:class:`Journal` is immutable; updates return a new object.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping, Optional
+
+from gatepath.mac_handoff import normalise_mac
+from gatepath.private_file import write_private_atomic
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+RESTORABLE_POLICIES = frozenset({"random", "stable"})
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_SALT_RE = re.compile(r"[0-9a-f]{32}")
+_HASH_RE = re.compile(r"[0-9a-f]{64}")
+_MAX_BYTES = 256 * 1024
+
+
+@dataclass(frozen=True)
+class JournalEntry:
+    profile_uuid: str
+    boot_id: str
+    salt: str = field(repr=False)
+    value_hash: str = field(repr=False)
+    original_policy: Optional[str]
+    created_at: float
+
+
+@dataclass(frozen=True)
+class Journal:
+    entries: tuple[JournalEntry, ...] = ()
+
+    def with_entry(self, entry: JournalEntry) -> "Journal":
+        """New journal with ``entry`` replacing any for the same profile."""
+        kept = tuple(e for e in self.entries if e.profile_uuid != entry.profile_uuid)
+        return Journal(entries=kept + (entry,))
+
+    def without(self, profile_uuid: str) -> "Journal":
+        return Journal(entries=tuple(e for e in self.entries if e.profile_uuid != profile_uuid))
+
+
+def _hash(salt_hex: str, mac: str) -> str:
+    return hashlib.sha256(bytes.fromhex(salt_hex) + mac.encode("ascii")).hexdigest()
+
+
+def _valid_uuid(value: object) -> bool:
+    return isinstance(value, str) and _UUID_RE.fullmatch(value) is not None
+
+
+def _valid_policy(value: object) -> bool:
+    return value is None or value in RESTORABLE_POLICIES
+
+
+def new_entry(
+    profile_uuid: str,
+    boot_id: str,
+    mac: str,
+    original_policy: Optional[str],
+    *,
+    now: float,
+) -> JournalEntry:
+    """Build an entry. Raises ValueError for anything that is not well formed."""
+    normal = normalise_mac(mac)
+    if normal is None:
+        raise ValueError("pin value is not a MAC address")
+    if not _valid_uuid(profile_uuid) or not _valid_uuid(boot_id):
+        raise ValueError("profile uuid or boot id is malformed")
+    if not _valid_policy(original_policy):
+        raise ValueError("original policy is not restorable")
+    salt = secrets.token_hex(16)
+    return JournalEntry(
+        profile_uuid=profile_uuid,
+        boot_id=boot_id,
+        salt=salt,
+        value_hash=_hash(salt, normal),
+        original_policy=original_policy,
+        created_at=float(now),
+    )
+
+
+def value_matches(entry: JournalEntry, value: object) -> bool:
+    """True iff ``value`` is the MAC this entry pinned (constant-time compare)."""
+    normal = normalise_mac(value)
+    if normal is None:
+        return False
+    return hmac.compare_digest(_hash(entry.salt, normal), entry.value_hash)
+
+
+def _parse_entry(raw: object) -> Optional[JournalEntry]:
+    if not isinstance(raw, dict):
+        return None
+    created = raw.get("created_at")
+    checks = (
+        _valid_uuid(raw.get("profile_uuid")),
+        _valid_uuid(raw.get("boot_id")),
+        isinstance(raw.get("salt"), str) and _SALT_RE.fullmatch(raw["salt"]) is not None,
+        isinstance(raw.get("value_hash"), str) and _HASH_RE.fullmatch(raw["value_hash"]) is not None,
+        _valid_policy(raw.get("original_policy")),
+        isinstance(created, (int, float)) and not isinstance(created, bool),
+    )
+    if not all(checks):
+        return None
+    return JournalEntry(
+        profile_uuid=raw["profile_uuid"],
+        boot_id=raw["boot_id"],
+        salt=raw["salt"],
+        value_hash=raw["value_hash"],
+        original_policy=raw.get("original_policy"),
+        created_at=float(created),
+    )
+
+
+def _parse(raw: object) -> Journal:
+    if not isinstance(raw, dict) or raw.get("version") != SCHEMA_VERSION:
+        logger.warning("MAC pin journal: unknown schema; treating as empty")
+        return Journal()
+    items = raw.get("entries")
+    if not isinstance(items, list):
+        logger.warning("MAC pin journal: entries missing; treating as empty")
+        return Journal()
+    journal = Journal()
+    for item in items:
+        entry = _parse_entry(item)
+        if entry is None:
+            logger.warning("MAC pin journal: dropping a malformed entry")
+            continue
+        journal = journal.with_entry(entry)
+    return journal
+
+
+def load_journal(path: Path) -> Journal:
+    """Read and validate. Never raises; anything wrong reads as empty."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return Journal()
+    except OSError as exc:
+        logger.warning("MAC pin journal unreadable (%s); treating as empty", type(exc).__name__)
+        return Journal()
+    if len(data) > _MAX_BYTES:
+        logger.warning("MAC pin journal too large; treating as empty")
+        return Journal()
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        logger.warning("MAC pin journal is not valid JSON; treating as empty")
+        return Journal()
+    return _parse(raw)
+
+
+def save_journal(journal: Journal, path: Path) -> None:
+    """Atomic 0600 write. Raises OSError on failure (callers must not pin then)."""
+    payload = {
+        "version": SCHEMA_VERSION,
+        "entries": [
+            {
+                "profile_uuid": e.profile_uuid,
+                "boot_id": e.boot_id,
+                "salt": e.salt,
+                "value_hash": e.value_hash,
+                "original_policy": e.original_policy,
+                "created_at": e.created_at,
+            }
+            for e in journal.entries
+        ],
+    }
+    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"))
+
+
+def read_boot_id(path: Path = BOOT_ID_PATH) -> Optional[str]:
+    """The kernel's per-boot UUID, or None if unreadable or malformed."""
+    try:
+        value = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("boot_id unreadable (%s)", type(exc).__name__)
+        return None
+    return value if _valid_uuid(value) else None
+
+
+def journal_path(environ: Mapping[str, str]) -> Path:
+    """XDG state location; a relative ``XDG_STATE_HOME`` is ignored."""
+    base = environ.get("XDG_STATE_HOME", "")
+    if not base or not Path(base).is_absolute():
+        base = str(Path(environ.get("HOME", "~")).expanduser() / ".local" / "state")
+    return Path(base) / "gatepath" / "mac-pins.json"
