@@ -16,10 +16,14 @@ The caller has already read the device while ACTIVATED (before setup) and
      later: NM authorises Update2 asynchronously, so a request the client
      gave up on can still land after the compare-and-revert has looked.
      The entry is kept and a compare-and-revert runs before launch. Only
-     ``REVERT_OK`` (our value found and reverted) or ``REVERT_SAW_OTHER`` (a
-     third party changed it) clear the entry. ``REVERT_SAW_ORIGINAL`` and
-     ``REVERT_FAILED`` are inconclusive: the pin stays owed (possibly pinned,
-     never "never pinned") and the triggers below revert it later.
+     ``REVERT_OK`` (our value found and reverted) clears the entry. Every
+     other result is inconclusive while the pin is unconfirmed, including
+     ``REVERT_SAW_OTHER``: our queued Update2 (the old snapshot plus our MAC)
+     can still land over a third party's edit. The pin stays owed (possibly
+     pinned, never "never pinned") and the triggers below revert it later.
+     Only after a confirmed pin (``PIN_OK``) does ``REVERT_SAW_OTHER`` clear
+     the entry. A late landing can still overwrite that third party's edit;
+     the later revert then restores the original value, not their edit.
 3. A launch refusal: ``REVERT`` (if owed) and ``DISENGAGE``.
 4. An owed pin is reverted on whichever comes first: the device ACTIVATED
    again on the pinned profile, a different profile activates, the deadline
@@ -118,6 +122,9 @@ class PinSession:
     setup_done: bool = False
     disengaged: bool = False
     attempts: int = 0
+    #: PIN_OK was received: NM acknowledged our Update2, so nothing of ours
+    #: is still queued and a third party's value means the pin is gone.
+    confirmed: bool = False
 
     @property
     def finished(self) -> bool:
@@ -168,7 +175,7 @@ def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Tr
     if session.pin is not PinState.IN_FLIGHT:
         return None
     if event is Event.PIN_OK:
-        result = _with(session, pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS)
+        result = _with(session, pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS, confirmed=True)
     elif event is Event.PIN_FAILED:
         result = _with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED)
     else:
@@ -184,7 +191,7 @@ def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Tr
 def _on_revert_result(session: PinSession, event: Event, now: float) -> Optional[Transition]:
     if session.pin is not PinState.REVERTING:
         return None
-    if event in (Event.REVERT_OK, Event.REVERT_SAW_OTHER):
+    if event is Event.REVERT_OK or (event is Event.REVERT_SAW_OTHER and session.confirmed):
         return _launch_if_resolving(_with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED))
     if session.attempts >= MAX_REVERT_ATTEMPTS:
         return _launch_if_resolving(_with(session, pin=PinState.ABANDONED, deadline=None))

@@ -90,9 +90,8 @@ def test_ambiguous_pin_compare_and_reverts_before_launch() -> None:
     assert session.phase is Phase.RESOLVING
 
 
-@pytest.mark.parametrize("result", [Event.REVERT_OK, Event.REVERT_SAW_OTHER])
-def test_ambiguous_resolved_clears_journal_then_launches(result: Event) -> None:
-    session, actions = _run(_AMBIG + [result])
+def test_ambiguous_resolved_clears_journal_then_launches() -> None:
+    session, actions = _run(_AMBIG + [Event.REVERT_OK])
     assert actions[-2:] == [Action.CLEAR_JOURNAL, Action.LAUNCH]
     assert session.pin is PinState.RELEASED
 
@@ -283,3 +282,25 @@ def test_every_pin_outcome_maps() -> None:
 )
 def test_revert_event(result: RevertResult, event: Event) -> None:
     assert revert_event(result) is event
+
+
+# ── an unconfirmed pin may still land: OTHER is inconclusive too ───────────
+
+
+def test_ambiguous_then_third_party_value_keeps_journal() -> None:
+    session, actions = _run(_AMBIG + [Event.REVERT_SAW_OTHER])
+    assert Action.CLEAR_JOURNAL not in actions
+    assert actions[-1] is Action.LAUNCH
+    assert session.pin is PinState.OWED
+
+
+def test_confirmed_pin_then_third_party_value_clears_journal() -> None:
+    session, _ = _run(_LIVE + [Event.PINNED_PROFILE_ACTIVATED])
+    _, actions = step(session, Event.REVERT_SAW_OTHER, T0)
+    assert actions == (Action.CLEAR_JOURNAL,)
+
+
+def test_shutdown_while_pin_in_flight_then_other_is_inconclusive() -> None:
+    session, _ = _run([Event.SETUP_OK, Event.JOURNAL_OK, Event.APP_SHUTDOWN])
+    _, actions = step(session, Event.REVERT_SAW_OTHER, T0)
+    assert Action.CLEAR_JOURNAL not in actions
