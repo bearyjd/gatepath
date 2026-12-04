@@ -18,6 +18,7 @@ from gatepath.desktop_isolation import (
     wait_result_to_close_reason,
 )
 from gatepath.diag.engine import DiagnosisResult
+from gatepath.log_redact import url_host
 from gatepath.nm_prompt import NM_PROMPT_TEXT, NMPromptController
 from gatepath.nm_retrigger_gate import Outcome, OutcomeReport
 from gatepath.vpn_detector import detect_vpn_interfaces
@@ -467,7 +468,8 @@ try:
             not, because an in-process WebView would load through the very VPN
             route that hid the portal: it shows the VPN banner and stops.
             """
-            logger.info("Opening portal: %s", portal_url)
+            logger.info("Opening portal: %s", url_host(portal_url))
+            logger.debug("Opening portal URL: %s", portal_url)
             # A warning from a previous session must not linger into this one,
             # and an in-flight check from it must not land in this one.
             self._mac_session += 1

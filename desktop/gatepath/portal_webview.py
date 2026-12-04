@@ -15,6 +15,7 @@ from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from gatepath.blocked_domains import is_blocked
+from gatepath.log_redact import url_host
 from gatepath.portal_load_error import (
     PortalLoadError,
     PortalLoadErrorKind,
@@ -153,7 +154,7 @@ def make_webview(
             if nav_host and not is_same_origin_host(nav_host, portal_domain):
                 logger.info(
                     "Off-domain navigation to %s (portal host=%s) — allowing for captive flow",
-                    nav_url,
+                    url_host(nav_url),
                     portal_domain,
                 )
                 on_blocked_nav(nav_url)
@@ -167,7 +168,8 @@ def make_webview(
             res_url = request.get_uri()
             host = urlparse(res_url).netloc
             if is_blocked(host):
-                logger.info("Blocked resource from %s: %s", host, res_url)
+                logger.info("Blocked resource from %s", host)
+                logger.debug("Blocked resource URL: %s", res_url)
                 on_blocked_resource(res_url)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Resource load check error: %s", exc)
