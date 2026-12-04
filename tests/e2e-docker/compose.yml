@@ -109,6 +109,9 @@ services:
     # without a separate `podman cp`.
     volumes:
       - ./artifacts:/tmp/artifacts:Z
+    environment:
+      # baseline | vpn-trigger — set by `run-e2e.sh --scenario <name>`.
+      GATEPATH_E2E_SCENARIO: "${GATEPATH_E2E_SCENARIO:-baseline}"
     # `test` runs the scenario and exits with its rc; `wait` keeps the
     # container alive for interactive `podman exec` debugging.
     command: ["test"]

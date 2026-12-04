@@ -64,6 +64,28 @@ class _Rig:
         self.ctl.offer("http://check.example/", self.session(), self.reports.append, interface)
 
 
+def test_revealing_the_offer_logs_one_fixed_info_line(caplog) -> None:
+    """The e2e harness reads this line as evidence the banner was revealed; it
+    carries no URL, SSID or interface."""
+    rig = _Rig()
+    with caplog.at_level(logging.INFO, logger="gatepath.nm_prompt"):
+        rig.offer()
+
+    assert rig.banner.revealed
+    lines = [r.getMessage() for r in caplog.records if r.name == "gatepath.nm_prompt"]
+    assert lines == ["NM-triggered sign-in offer shown; waiting for consent"]
+
+
+def test_a_skipped_offer_logs_no_offer_line(caplog) -> None:
+    rig = _Rig(is_session_active=lambda: True)
+    with caplog.at_level(logging.INFO, logger="gatepath.nm_prompt"):
+        rig.offer()
+
+    assert not rig.banner.revealed
+    assert rig.reports == [Outcome.SKIPPED]
+    assert not [r for r in caplog.records if "offer shown" in r.getMessage()]
+
+
 def test_click_check_runs_off_the_calling_thread_and_the_offer_stays_unresolved() -> None:
     rig = _Rig()
     rig.offer()

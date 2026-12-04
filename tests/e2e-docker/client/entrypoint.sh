@@ -245,6 +245,27 @@ trap cleanup INT TERM EXIT
 # ─── 7. Dispatch ─────────────────────────────────────────────────────────
 case "$MODE" in
     test)
+        SCENARIO="${GATEPATH_E2E_SCENARIO:-baseline}"
+        if [ "$SCENARIO" = "vpn-trigger" ]; then
+            # Runs as root: it adds a VPN-named link, a blackhole route and
+            # drives the mock NM, then runs the real app (and the AT-SPI
+            # clicker) as tester. It writes its own artifacts.
+            log "running vpn-trigger scenario (driver as root, app as tester)"
+            chgrp -R tester /var/lib/gatepath
+            chmod g+rx /var/lib/gatepath
+            set +e
+            DISPLAY="$DISPLAY" python3 /opt/e2e/run-vpn-trigger.py
+            rc=$?
+            set -e
+            log "vpn-trigger scenario finished with rc=$rc"
+            cp -f /var/lib/gatepath/helper-audit.jsonl /tmp/artifacts/ 2>/dev/null || true
+            cp -f /tmp/dbusmock-nm.log /tmp/artifacts/ 2>/dev/null || true
+            chmod -R a+rX /tmp/artifacts || true
+            exit "$rc"
+        elif [ "$SCENARIO" != "baseline" ]; then
+            log "unknown GATEPATH_E2E_SCENARIO: $SCENARIO (expected baseline|vpn-trigger)"
+            exit 2
+        fi
         log "running scenario as tester (UID $TESTER_UID)"
         # The scenario needs DISPLAY (for the eventual WebView) and a
         # path to write its own state. Pass the system-bus address
