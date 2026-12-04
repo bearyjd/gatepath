@@ -14,8 +14,8 @@ from typing import Optional
 import pytest
 
 from gatepath.desktop_isolation import EngageRefused, EngageSuccess
-from gatepath.portal_launcher import PortalLauncher, build_detected_session
-from gatepath.portal_monitor import CaptiveInterfaceLookup, NMTriggeredUrl
+from gatepath.portal_launcher import build_detected_session
+from gatepath.portal_monitor import CaptiveInterfaceLookup
 
 URL = "http://check.example/"
 
@@ -46,9 +46,11 @@ class _Isolation:
     def __init__(self, result) -> None:
         self._result = result
         self.disengaged = 0
+        self.engaged = 0
         self._never = threading.Event()
 
     def engage(self, *_a, **_kw):
+        self.engaged += 1
         return self._result
 
     def disengage(self):
@@ -76,37 +78,142 @@ def _session():
     return session
 
 
-def _assert_refused_without_in_process(win, opened: bool) -> None:
-    assert opened is False
+class _Report:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, outcome: str) -> None:
+        self.calls.append(outcome)
+
+
+def _prompted(win, report: _Report) -> None:
+    win.open_portal(URL, _session(), nm_triggered=True, report=report)
+
+
+def _assert_refused_without_in_process(win, report: _Report) -> None:
+    assert report.calls == ["declined"]
     assert win.in_process_calls == []
     assert win.is_session_active() is False
     assert win._vpn_banner.get_revealed() is True
 
 
-def test_nm_triggered_without_helper_does_not_open_in_process() -> None:
+def test_nm_trigger_only_prompts_and_never_engages_by_itself() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/run/netns/x", pid=7))
+    win = _window(iso, "wlan0")
+    report = _Report()
+    before = win._mac_session
+
+    _prompted(win, report)
+
+    assert iso.engaged == 0
+    assert report.calls == []
+    assert win._mac_session == before
+    assert win._nm_prompt.get_revealed() is True
+    assert win.is_session_active() is False
+
+
+def test_prompt_text_is_fixed_and_carries_no_network_strings() -> None:
+    win = _window(_Isolation(EngageSuccess(netns_path="/x", pid=1)), "wlan0")
+    session = build_detected_session("http://evil.example/<b>login</b>", vpn_labels=["tun<0>"])
+
+    win.open_portal(
+        "http://evil.example/<b>login</b>", session, nm_triggered=True, report=_Report()
+    )
+
+    title = win._nm_prompt.get_title()
+    assert "evil" not in title and "tun" not in title and "<b>" not in title
+    assert "Open it in the isolated window?" in title
+
+
+def test_clicking_open_engages_and_reports_opened() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/run/netns/x", pid=7))
+    win = _window(iso, "wlan0")
+    report = _Report()
+    win._mac_banner.set_revealed(True)
+    before = win._mac_session
+    _prompted(win, report)
+
+    win._on_nm_prompt_clicked(win._nm_prompt)
+
+    assert iso.engaged == 1
+    assert report.calls == ["opened"]
+    assert win._mac_session == before + 1
+    assert win._mac_banner.get_revealed() is False
+    assert win._nm_prompt.get_revealed() is False
+    assert win.is_session_active() is True
+
+
+def test_dismissed_prompt_is_a_decline_and_does_not_engage() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/run/netns/x", pid=7))
+    win = _window(iso, "wlan0")
+    report = _Report()
+    _prompted(win, report)
+
+    win._on_nm_prompt_expired()
+
+    assert report.calls == ["declined"]
+    assert iso.engaged == 0
+    assert win._nm_prompt.get_revealed() is False
+
+
+def test_open_portal_with_live_session_is_skipped_and_leaves_banners_alone() -> None:
+    win = _window(_Isolation(EngageSuccess(netns_path="/x", pid=1)), "wlan0")
+    win._controller.set_active(_session())
+    win._mac_banner.set_revealed(True)
+    before = win._mac_session
+    report = _Report()
+
+    _prompted(win, report)
+
+    assert report.calls == ["skipped"]
+    assert win._mac_banner.get_revealed() is True
+    assert win._mac_session == before
+    assert win._nm_prompt.get_revealed() is False
+
+
+def test_click_after_a_probe_session_started_is_skipped() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0")
+    report = _Report()
+    _prompted(win, report)
+    win._controller.set_active(_session())  # the probe path won the race
+
+    win._on_nm_prompt_clicked(win._nm_prompt)
+
+    assert report.calls == ["skipped"]
+    assert iso.engaged == 0
+
+
+def test_click_without_helper_does_not_open_in_process() -> None:
     win = _window(None, None)
+    report = _Report()
+    _prompted(win, report)
 
-    opened = win.open_portal(NMTriggeredUrl(URL), _session(), nm_triggered=True)
+    win._on_nm_prompt_clicked(win._nm_prompt)
 
-    _assert_refused_without_in_process(win, opened)
+    _assert_refused_without_in_process(win, report)
 
 
-def test_nm_triggered_with_helper_refusal_does_not_open_in_process() -> None:
+def test_click_with_helper_refusal_does_not_open_in_process() -> None:
     iso = _Isolation(EngageRefused(stage="launch", reason="denied", detail=""))
     win = _window(iso, "wlan0")
+    report = _Report()
+    _prompted(win, report)
 
-    opened = win.open_portal(NMTriggeredUrl(URL), _session(), nm_triggered=True)
+    win._on_nm_prompt_clicked(win._nm_prompt)
 
-    _assert_refused_without_in_process(win, opened)
+    _assert_refused_without_in_process(win, report)
     assert iso.disengaged == 1
 
 
-def test_nm_triggered_with_no_captive_interface_does_not_open_in_process() -> None:
+def test_click_with_no_captive_interface_does_not_open_in_process() -> None:
     win = _window(_Isolation(EngageRefused(stage="setup", reason="x", detail="")), None)
+    report = _Report()
+    _prompted(win, report)
 
-    opened = win.open_portal(NMTriggeredUrl(URL), _session(), nm_triggered=True)
+    win._on_nm_prompt_clicked(win._nm_prompt)
 
-    _assert_refused_without_in_process(win, opened)
+    _assert_refused_without_in_process(win, report)
 
 
 def test_probe_triggered_refusal_still_falls_back_in_process() -> None:
@@ -118,28 +225,21 @@ def test_probe_triggered_refusal_still_falls_back_in_process() -> None:
     assert win.in_process_calls == [URL]
 
 
-def test_nm_triggered_open_bumps_mac_session_and_clears_mac_banner_like_probe() -> None:
-    """The NM path goes launcher -> open_portal like the probe path, so it
-    resets the MAC handoff state identically."""
+def test_nm_path_resets_mac_session_and_banner_like_the_probe_path() -> None:
+    """Both paths end in the same open: the counter bumps and the MAC banner
+    clears (for NM, at the click)."""
     results = {}
-    for label, url in (("probe", URL), ("nm", NMTriggeredUrl(URL))):
+    for label in ("probe", "nm"):
         iso = _Isolation(EngageSuccess(netns_path="/run/netns/x", pid=7))
         win = _window(iso, "wlan0")
         win._mac_banner.set_revealed(True)
         before = win._mac_session
-        spent: list[int] = []
-        launcher = PortalLauncher(
-            win.open_portal,
-            win.is_session_active,
-            detect_vpn=lambda: ["tun0"],
-            dispatch=lambda cb: cb(),
-            on_opened=lambda: spent.append(1),
-        )
-
-        launcher.on_detected(url)
-
+        if label == "probe":
+            win.open_portal(URL, _session())
+        else:
+            _prompted(win, _Report())
+            win._on_nm_prompt_clicked(win._nm_prompt)
         results[label] = (win._mac_session - before, win._mac_banner.get_revealed())
         assert win.is_session_active() is True
-        assert spent == ([1] if label == "nm" else [])
 
     assert results["nm"] == results["probe"] == (1, False)

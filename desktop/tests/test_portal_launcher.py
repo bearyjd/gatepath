@@ -278,130 +278,138 @@ def test_on_detected_never_raises_when_open_portal_raises() -> None:
 
 
 # ---------------------------------------------------------------------------
-# on_opened: the NM trigger's episode is spent only when a window really opened.
+# NM-triggered detections: outcome reporting (explicit entry point, no URL tag).
 # ---------------------------------------------------------------------------
 
 
-def _launcher_with(open_result, *, active=False, on_opened=None, on_declined=None):
-    from gatepath.portal_monitor import NMTriggeredUrl  # noqa: PLC0415
+class _Outcomes:
+    def __init__(self) -> None:
+        self.calls: List[str] = []
 
-    opened_calls: List[str] = []
+    def opened(self) -> None:
+        self.calls.append("opened")
 
-    def open_portal(url, session, **_kw):
-        opened_calls.append(url)
-        return open_result
+    def declined(self) -> None:
+        self.calls.append("declined")
 
+    def skipped(self) -> None:
+        self.calls.append("skipped")
+
+
+def _nm_launcher(open_portal, *, active=lambda: False, outcomes=None, detect_vpn=None):
+    outcomes = outcomes or _Outcomes()
     launcher = portal_launcher.PortalLauncher(
         open_portal,
-        lambda: active,
-        detect_vpn=lambda: ["tun0"],
+        active,
+        detect_vpn=detect_vpn or (lambda: ["tun0"]),
         dispatch=lambda cb: cb(),
-        on_opened=on_opened,
-        on_declined=on_declined,
+        on_opened=outcomes.opened,
+        on_declined=outcomes.declined,
+        on_skipped=outcomes.skipped,
     )
-    return launcher, NMTriggeredUrl, opened_calls
+    return launcher, outcomes
 
 
-def test_on_opened_called_for_nm_triggered_open() -> None:
-    spent: List[int] = []
-    launcher, nm_url, calls = _launcher_with(True, on_opened=lambda: spent.append(1))
+def test_nm_detection_passes_explicit_flag_and_report_to_open_portal() -> None:
+    seen: dict = {}
 
-    launcher.on_detected(nm_url("http://check.example/"))
+    def open_portal(url, session, *, nm_triggered=False, report=None):
+        seen.update(url=url, nm=nm_triggered, report=report)
 
-    assert len(calls) == 1
-    assert spent == [1]
+    launcher, outcomes = _nm_launcher(open_portal)
 
+    launcher.on_nm_detected("http://check.example/")
+    seen["report"]("opened")
 
-def test_on_opened_not_called_when_open_portal_declines() -> None:
-    spent: List[int] = []
-    launcher, nm_url, _ = _launcher_with(False, on_opened=lambda: spent.append(1))
-
-    launcher.on_detected(nm_url("http://check.example/"))
-
-    assert spent == []
+    assert seen["nm"] is True
+    assert outcomes.calls == ["opened"]
 
 
-def test_on_opened_not_called_when_session_already_active() -> None:
-    spent: List[int] = []
-    launcher, nm_url, calls = _launcher_with(
-        True, active=True, on_opened=lambda: spent.append(1)
-    )
+def test_plain_detection_is_never_nm_triggered() -> None:
+    seen: dict = {}
 
-    launcher.on_detected(nm_url("http://check.example/"))
+    def open_portal(url, session, **kw):
+        seen.update(kw)
 
-    assert calls == []
-    assert spent == []
-
-
-def test_on_opened_not_called_for_a_probe_triggered_open() -> None:
-    spent: List[int] = []
-    launcher, _, calls = _launcher_with(True, on_opened=lambda: spent.append(1))
+    launcher, outcomes = _nm_launcher(open_portal)
 
     launcher.on_detected("http://portal.example/login")
 
-    assert len(calls) == 1
-    assert spent == []
+    assert seen == {}
+    assert outcomes.calls == []
 
 
-def test_on_declined_called_when_open_portal_declines() -> None:
-    declined: List[int] = []
-    launcher, nm_url, _ = _launcher_with(False, on_declined=lambda: declined.append(1))
+def test_report_maps_each_outcome_once() -> None:
+    reports: list = []
 
-    launcher.on_detected(nm_url("http://check.example/"))
+    def open_portal(url, session, *, nm_triggered=False, report=None):
+        reports.append(report)
 
-    assert declined == [1]
+    launcher, outcomes = _nm_launcher(open_portal)
+    launcher.on_nm_detected("http://check.example/")
+    report = reports[0]
+    report("declined")
+    report("opened")  # a second report is ignored
 
-
-def test_on_declined_called_when_session_already_active() -> None:
-    declined: List[int] = []
-    launcher, nm_url, _ = _launcher_with(
-        True, active=True, on_declined=lambda: declined.append(1)
-    )
-
-    launcher.on_detected(nm_url("http://check.example/"))
-
-    assert declined == [1]
+    assert outcomes.calls == ["declined"]
 
 
-def test_on_declined_called_when_open_portal_raises() -> None:
-    from gatepath.portal_monitor import NMTriggeredUrl  # noqa: PLC0415
+def test_nm_detection_with_active_session_is_skipped_not_a_strike() -> None:
+    launcher, outcomes = _nm_launcher(lambda *a, **k: None, active=lambda: True)
 
-    declined: List[int] = []
+    launcher.on_nm_detected("http://check.example/")
 
-    def boom(url, session, **_kw):
-        raise RuntimeError("helper blew up")
+    assert outcomes.calls == ["skipped"]
 
+
+def test_nm_session_becoming_active_before_the_main_loop_is_skipped() -> None:
+    state = {"active": False}
+    scheduled: List[Callable[[], object]] = []
+    opened: list = []
+    outcomes = _Outcomes()
     launcher = portal_launcher.PortalLauncher(
-        boom,
-        lambda: False,
+        lambda *a, **k: opened.append(1),
+        lambda: state["active"],
         detect_vpn=lambda: [],
-        dispatch=lambda cb: cb(),
-        on_declined=lambda: declined.append(1),
+        dispatch=lambda cb: scheduled.append(cb) or False,
+        on_skipped=outcomes.skipped,
+        on_declined=outcomes.declined,
     )
 
-    launcher.on_detected(NMTriggeredUrl("http://check.example/"))
+    launcher.on_nm_detected("http://check.example/")
+    state["active"] = True  # a probe-path session won the race
+    scheduled[0]()
 
-    assert declined == [1]
+    assert opened == []
+    assert outcomes.calls == ["skipped"]
 
 
-def test_on_declined_called_when_session_cannot_be_built(monkeypatch) -> None:
-    declined: List[int] = []
-    launcher, nm_url, calls = _launcher_with(
-        True, on_declined=lambda: declined.append(1)
-    )
+def test_nm_build_failure_is_declined(monkeypatch) -> None:
+    launcher, outcomes = _nm_launcher(lambda *a, **k: None)
     monkeypatch.setattr(portal_launcher, "build_detected_session", lambda *a, **k: None)
 
-    launcher.on_detected(nm_url("http://check.example/"))
+    launcher.on_nm_detected("http://check.example/")
 
-    assert calls == []
-    assert declined == [1]
+    assert outcomes.calls == ["declined"]
 
 
-def test_on_declined_not_called_for_opened_or_probe_triggered() -> None:
-    declined: List[int] = []
-    launcher, nm_url, _ = _launcher_with(True, on_declined=lambda: declined.append(1))
-    launcher.on_detected(nm_url("http://check.example/"))
-    launcher2, _, _ = _launcher_with(False, on_declined=lambda: declined.append(1))
-    launcher2.on_detected("http://portal.example/login")
+def test_nm_open_portal_exception_is_declined_exactly_once() -> None:
+    def boom(*a, **k):
+        raise RuntimeError("helper blew up")
 
-    assert declined == []
+    launcher, outcomes = _nm_launcher(boom)
+
+    launcher.on_nm_detected("http://check.example/")
+
+    assert outcomes.calls == ["declined"]
+
+
+def test_nm_failure_before_dispatch_is_declined() -> None:
+    def boom() -> list:
+        raise RuntimeError("x")
+
+    launcher, outcomes = _nm_launcher(lambda *a, **k: None, active=boom)
+
+    launcher.on_nm_detected("http://check.example/")
+
+    assert outcomes.calls == ["declined"]

@@ -10,7 +10,7 @@ nothing else catches a typo'd rename on the Python side — the existing
 touches the real property name.
 
 This test doesn't need a real (or mocked) D-Bus daemon: it injects a fake
-`dasbus.connection` module via `sys.modules` so `_check_device_for_captive`'s
+`dasbus.connection` module via `sys.modules` so `_read_device`'s
 lazy `from dasbus.connection import SystemMessageBus` import resolves to a
 plain Python double. The double raises `AttributeError` for any property it
 wasn't explicitly given, mirroring how a real dasbus proxy behaves when a
@@ -95,9 +95,12 @@ def _check_device_for_captive(device_path: str) -> Optional[str]:
     # Re-import fresh each call so the lazy `from dasbus.connection import
     # SystemMessageBus` inside the function body re-resolves against
     # whatever fake module the test just installed.
-    from gatepath.portal_monitor import _check_device_for_captive as impl
+    from gatepath.portal_monitor import CaptiveState, _read_device
 
-    return impl(device_path)
+    reading = _read_device(device_path)
+    if reading is not None and reading.state is CaptiveState.CAPTIVE:
+        return reading.interface
+    return None
 
 
 def test_reads_ip4_connectivity_and_detects_captive_portal() -> None:
@@ -285,3 +288,84 @@ def test_read_state_captive_device_reports_interface() -> None:
     assert reading.state is CaptiveState.CAPTIVE
     assert reading.interface == "wlan0"
     assert reading.clear == frozenset({"wlan1"})
+
+
+@pytest.mark.parametrize("value", [0, 1, 3, 5, 99])
+def test_only_full_counts_as_clear_everything_else_is_unknown(value: int) -> None:
+    """UNKNOWN(0), NONE(1), LIMITED(3) and anything else NM reports while it
+    re-activates a device prove nothing; only FULL(4) may count toward re-arm."""
+    from gatepath.portal_monitor import CaptiveState
+
+    reading = _lookup_over({"/d/0": _wifi(value)}).read_captive_state()
+
+    assert reading.state is CaptiveState.UNKNOWN
+    assert reading.clear == frozenset()
+
+
+def test_reconnect_sequence_does_not_rearm_the_gate() -> None:
+    from gatepath.portal_monitor import CaptiveReading, CaptiveState, NMRetriggerGate
+
+    class _Clock:
+        now = 1000.0
+
+        def __call__(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    captive = CaptiveReading(CaptiveState.CAPTIVE, "wlan0", frozenset())
+    assert gate.observe(captive) == "wlan0"
+    gate.consume()
+    clock.now += 600
+    device = _wifi(4)
+    lookup = _lookup_over({"/d/0": device})
+    for value in (4, 1, 0, 1, 4, NM_CONNECTIVITY_PORTAL):  # teardown reconnect burst
+        device._properties["Ip4Connectivity"] = value
+        reading = lookup.read_captive_state()
+        assert gate.observe(reading) is None
+
+
+def test_one_bus_connection_is_reused_across_devices_and_reads() -> None:
+    built = []
+    lookup = _lookup_over({"/d/0": _wifi(4), "/d/1": _wifi(4, "wlan1")})
+    module = sys.modules["dasbus.connection"]
+    real = module.SystemMessageBus
+    original = real.get_proxy
+
+    class _Counting(real):  # type: ignore[misc, valid-type]
+        def __init__(self) -> None:
+            built.append(1)
+
+    _Counting.get_proxy = original  # type: ignore[method-assign]
+    module.SystemMessageBus = _Counting
+
+    lookup.read_captive_state()
+    lookup.read_captive_state()
+
+    assert len(built) == 1
+
+
+def test_repeated_nm_unreachable_warns_once_then_debug(caplog) -> None:
+    import logging
+
+    from gatepath.portal_monitor import NMCaptiveInterfaceLookup
+
+    module = types.ModuleType("dasbus.connection")
+
+    class _Dead:
+        def __init__(self) -> None:
+            raise RuntimeError("no bus")
+
+    module.SystemMessageBus = _Dead  # type: ignore[attr-defined]
+    pkg = types.ModuleType("dasbus")
+    pkg.connection = module  # type: ignore[attr-defined]
+    sys.modules["dasbus"] = pkg
+    sys.modules["dasbus.connection"] = module
+    lookup = NMCaptiveInterfaceLookup()
+
+    with caplog.at_level(logging.DEBUG, logger="gatepath.portal_monitor"):
+        for _ in range(3):
+            lookup.read_captive_state()
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1

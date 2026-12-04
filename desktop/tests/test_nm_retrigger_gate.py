@@ -59,7 +59,9 @@ def test_gate_fires_until_consumed_then_not() -> None:
     gate = NMRetriggerGate(clock=_Clock())
 
     assert gate.observe(CAPTIVE) == "wlan0"
-    assert gate.observe(CAPTIVE) == "wlan0"  # unspent: the launcher declined
+    assert gate.observe(CAPTIVE) is None  # in flight: no second trigger
+    gate.release()  # the launcher skipped it
+    assert gate.observe(CAPTIVE) == "wlan0"  # unspent
     gate.consume()
     assert gate.observe(CAPTIVE) is None
 
@@ -148,7 +150,8 @@ def test_launcher_refusal_leaves_the_episode_unspent() -> None:
     )
 
     assert fn() == CHECK_URL
-    # No consume(): the launcher declined, so the next tick tries again.
+    assert fn() is None  # in flight: the open has not resolved yet
+    gate.release()  # the launcher declined to open: the episode is unspent
     assert fn() == CHECK_URL
 
 
@@ -251,6 +254,7 @@ def test_rearm_after_three_strikes_resets_the_counter() -> None:
         gate.decline()
         clock.now += 301
     assert gate.observe(CAPTIVE) is None
+    clock.now += 3600  # keep the hourly budget out of this test
 
     gate.observe(CLEAR)
     gate.observe(CLEAR)  # NM left PORTAL twice: re-armed
@@ -272,8 +276,127 @@ def test_successful_open_resets_the_decline_counter() -> None:
     clock.now += 600
     gate.observe(CLEAR)
     gate.observe(CLEAR)
+    clock.now += 3600  # keep the hourly budget out of this test
     for _ in range(2):  # two more declines would be strikes 3 and 4 if not reset
         assert gate.observe(CAPTIVE) == "wlan0"
         gate.decline()
         clock.now += 301
     assert gate.observe(CAPTIVE) == "wlan0"
+
+
+# ── round 3: in-flight, budget, consume cooldown, release ──────────────
+
+
+def test_in_flight_interface_has_a_safety_expiry() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+
+    assert gate.observe(CAPTIVE) == "wlan0"
+    clock.now += 100
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 250  # the open never reported back: do not wedge forever
+    assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_release_is_not_a_strike() -> None:
+    gate = NMRetriggerGate(clock=_Clock())
+
+    for _ in range(5):
+        assert gate.observe(CAPTIVE) == "wlan0"
+        gate.release()
+
+
+def _cycle(gate: NMRetriggerGate, clock: _Clock, *, decline: bool = False) -> None:
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.decline() if decline else gate.consume()
+    clock.now += 301
+    gate.observe(CLEAR)
+    gate.observe(CLEAR)  # NM left PORTAL: re-armed
+
+
+def test_hourly_budget_caps_successful_opens_and_warns_once(caplog) -> None:
+    import logging
+
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    for _ in range(4):
+        _cycle(gate, clock)
+
+    with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
+        for _ in range(5):
+            assert gate.observe(CAPTIVE) is None
+            clock.now += 10
+
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+    clock.now += 3600  # the oldest attempts leave the rolling hour
+    assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_declines_spend_the_same_hourly_budget() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    _cycle(gate, clock, decline=True)
+    _cycle(gate, clock)
+    _cycle(gate, clock, decline=True)
+    _cycle(gate, clock)
+
+    assert gate.observe(CAPTIVE) is None
+
+
+def test_consume_starts_the_post_teardown_cooldown() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.consume()
+    clock.now += 30
+    gate.observe(CLEAR)
+    gate.observe(CLEAR)  # re-armed, but still inside the 60 s cooldown
+
+    clock.now += 29
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 2
+    assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_reconnect_burst_of_unknown_and_none_does_not_rearm() -> None:
+    """After teardown NM reports UNKNOWN/NONE/LIMITED while re-activating the
+    device; only FULL counts, twice in a row."""
+    from gatepath.portal_monitor import CaptiveState as S  # noqa: PLC0415
+
+    clock = _Clock()
+    gate = _consumed_gate(clock)
+    for reading in (CLEAR, UNKNOWN, UNKNOWN, CLEAR, UNKNOWN, CAPTIVE):
+        assert gate.observe(reading) is None
+    assert S.UNKNOWN is UNKNOWN.state
+
+
+def test_lookup_wrong_shape_and_exception_warn_once_each(caplog) -> None:
+    import logging
+
+    class _Wrong(CaptiveInterfaceLookup):
+        def read_captive_state(self):  # type: ignore[override]
+            return None
+
+    class _Boom(CaptiveInterfaceLookup):
+        def read_captive_state(self) -> CaptiveReading:
+            raise RuntimeError("same failure")
+
+    with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
+        for lookup in (_Wrong(), _Boom()):
+            fn = with_nm_portal_fallback(
+                lambda: None, lookup, CHECK_URL, vpn_active=lambda: True
+            )
+            for _ in range(3):
+                assert fn() is None
+
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
+
+
+def test_vpn_is_checked_before_any_nm_lookup() -> None:
+    lookup = _SeqLookup(CAPTIVE)
+    fn = with_nm_portal_fallback(
+        lambda: None, lookup, CHECK_URL, vpn_active=lambda: False
+    )
+
+    assert fn() is None
+    assert lookup.calls == 0

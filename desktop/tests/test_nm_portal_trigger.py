@@ -100,18 +100,19 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
     detected: list[str] = []
     done = threading.Event()
 
-    def on_detected(url: str) -> None:
+    def on_nm(url: str) -> None:
         detected.append(url)
         done.set()
 
     # Port 1 on loopback: connection refused, so the probe errors (the
     # kill-switch / dead-tunnel shape).
     monitor = start_nm_monitor(
-        on_detected,
+        lambda url: pytest.fail("a probe-path callback for an NM trigger"),
         probe_url="http://127.0.0.1:1/",
         signals_factory=lambda: signals,
         captive_lookup=_Lookup("wlan0"),
         vpn_active=_VPN,
+        on_nm_triggered=on_nm,
     )
     try:
         assert isinstance(monitor, NMSignalMonitor)
@@ -142,6 +143,15 @@ def test_start_nm_monitor_without_lookup_has_no_nm_trigger() -> None:
         monitor.stop()
 
 
+def test_no_vpn_means_no_nm_lookup_at_all(monkeypatch) -> None:
+    monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: [])
+    lookup = _Lookup("wlan0")
+    fn = with_nm_portal_fallback(lambda: None, lookup, CHECK_URL)
+
+    assert fn() is None
+    assert lookup.calls == 0
+
+
 def test_nm_trigger_requires_an_active_vpn_by_default(monkeypatch) -> None:
     """Without a VPN the probe is trustworthy; the NM trigger must not widen
     detection to non-VPN users."""
@@ -170,3 +180,36 @@ def test_no_vpn_does_not_spend_the_episode(monkeypatch) -> None:
     assert fn() is None
     vpn["up"] = True
     assert fn() == CHECK_URL
+
+
+def test_start_nm_monitor_routes_probe_urls_to_the_plain_callback(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "gatepath.portal_monitor._make_probe_fn",
+        lambda url=None: (lambda: "http://portal.example/login"),
+    )
+    signals = _Signals()
+    plain: list[str] = []
+    nm: list[str] = []
+    done = threading.Event()
+    monitor = start_nm_monitor(
+        lambda u: (plain.append(u), done.set()),
+        probe_url="http://127.0.0.1:1/",
+        signals_factory=lambda: signals,
+        captive_lookup=_Lookup(None),
+        vpn_active=_VPN,
+        on_nm_triggered=nm.append,
+    )
+    try:
+        signals.callback()
+        assert done.wait(10)
+        assert plain == ["http://portal.example/login"]
+        assert nm == []
+    finally:
+        monitor.stop()
+
+
+def test_lookup_without_an_nm_callback_is_refused() -> None:
+    with pytest.raises(ValueError):
+        start_nm_monitor(
+            print, signals_factory=lambda: _Signals(), captive_lookup=_Lookup("wlan0")
+        )

@@ -179,10 +179,14 @@ def test_monitoring_wires_one_gate_to_launcher_and_monitor() -> None:
         seen.update(kw)
         return object()
 
-    def launcher_factory(*, open_portal, is_session_active, on_opened, on_declined):
+    def launcher_factory(
+        *, open_portal, is_session_active, on_opened, on_declined, on_skipped
+    ):
         seen["on_opened"] = on_opened
         seen["on_declined"] = on_declined
-        return type("L", (), {"on_detected": staticmethod(print)})()
+        seen["on_skipped"] = on_skipped
+        nm = staticmethod(print)
+        return type("L", (), {"on_detected": staticmethod(print), "on_nm_detected": nm})()
 
     win = _FakeWindow()
     _start_portal_monitoring(win, None, start=fake_start, launcher_factory=launcher_factory)
@@ -190,6 +194,8 @@ def test_monitoring_wires_one_gate_to_launcher_and_monitor() -> None:
     assert isinstance(seen["gate"], NMRetriggerGate)
     assert seen["on_opened"] == seen["gate"].consume
     assert seen["on_declined"] == seen["gate"].decline
+    assert seen["on_skipped"] == seen["gate"].release
+    assert callable(seen["on_nm_triggered"])
     assert seen["is_session_active"] == win.is_session_active
 
 
