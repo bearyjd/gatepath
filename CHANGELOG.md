@@ -14,9 +14,11 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [1.2.0] - 2026-12-04
 
-> The first published 1.2.0 notes listed only the Android items and said the
-> desktop was unchanged; the desktop app and host helper did change, including
-> the security fixes below.
+> The AppStream metainfo shipped in the v1.2.0 tag said "Desktop is unchanged
+> in this release", and the first published notes listed only the Android items.
+> The desktop app and host helper did change, including the security fixes
+> below. This section corrects the record on `main`; the artifacts built from
+> the v1.2.0 tag still carry the old metainfo text.
 
 ### Added
 
@@ -26,8 +28,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   icon, metainfo and the portal runner, together with the helper. It requires
   GTK 4, libadwaita, WebKitGTK 6.0, `python3-dasbus`, `dhcp-client`,
   NetworkManager, polkit and `gobject-introspection` (for GTK's cairo
-  typelib). No separate pip install or Flatpak is needed on Fedora.
-
+  typelib). The RPM now requires `dhcp-client` specifically (it previously
+  accepted `dhcpcd` or `busybox` as alternatives), so a host with only `dhcpcd`
+  must install `dhcp-client`. No separate pip install or Flatpak is needed on
+  Fedora.
 - **Android:** the system sign-in screen now detects a completed sign-in by
   itself. While the login page is showing (and the screen is in the foreground)
   it re-probes the network every ~2 s (every 5 s after the first minute; at most
@@ -143,7 +147,7 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   `cargo --locked` so the committed `Cargo.lock` is honoured; GitHub Actions
   and the Flatpak and Fedora RPM build container images are pinned to commit
   SHAs or digests; the kotlinc and test-jar downloads in CI are
-  checksum-verified.
+  hash-verified (sha256 where the source publishes one, otherwise sha1).
 
 ## [1.1.0] - 2026-10-01
 
