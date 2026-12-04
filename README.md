@@ -5,7 +5,8 @@ A security-focused captive portal handler for **Android** and **Linux desktop**.
 When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
 HTTP traffic until you authenticate through their portal page. Gatepath gives you a
 controlled, isolated window for completing that sign-in *without* exposing your VPN
-tunnel, encrypted DNS, or normal browsing traffic to the portal operator.
+tunnel, encrypted DNS, or normal browsing traffic to the portal operator (on Android
+and the native Linux helper; the Flatpak cannot guarantee this, see below).
 
 ## What problem are we trying to solve?
 
@@ -28,10 +29,11 @@ The usual way out is to degrade everything for the sake of one page:
 
 **The approach: a compartment, the way Qubes does it.** Qubes keeps the hostile
 network in its own isolated qube and opens untrusted content in disposable
-ones, so your trusted VMs never touch either. Gatepath ports that idea down to
+ones, so your trusted VMs never touch the hostile network or the untrusted content directly. Gatepath ports that idea down to
 one ordinary machine: where the platform allows it, the sign-in page is handled
-in a single-purpose compartment, and your VPN and kill switch stay armed for
-everything else. The compartment is wiped when you close it (cookies, cache and
+in a single-purpose compartment, and on Android and the native Linux helper your
+VPN and kill switch stay armed for everything else (the Flatpak is the exception,
+see below). The compartment is wiped when you close it (cookies, cache and
 storage), and a local audit log records what happened.
 
 **What "compartment" means here, and what it does not.** It is not a Qubes VM.
@@ -45,15 +47,16 @@ How far each platform gets:
 - **Android:** portal traffic is bound to the Wi-Fi network, re-verified each time
   a portal is detected. If your VPN covers Gatepath, the system won't let it
   bind, so Gatepath refuses to load the portal and tells you why. The fix is to
-  exclude Gatepath in your VPN app's split-tunnelling. That puts Gatepath's own
+  exclude Gatepath in your VPN app's split-tunnelling. That is a narrow, per-app
+  exception (only Gatepath, not your local network), but it does put Gatepath's own
   connectivity probe outside the VPN, and strict Private DNS can still block
   portals reached by hostname. While a portal is open, everything the Gatepath
   process sends goes over the Wi-Fi network.
 - **Linux desktop, native helper:** the Wi-Fi radio is moved into its own network
   namespace and the sign-in window runs inside it. This is proven on virtual
   radios only; a run on a physical Wi-Fi card is still pending. The radio is
-  taken from the host, so it is meant for the first sign-in and not for a
-  network a live tunnel is already using. If the helper fails, Gatepath can fall
+  taken from the host, so the host has no Wi-Fi until the session ends; it is
+  meant for the first sign-in, not for a network a live tunnel is already using. If the helper fails, Gatepath can fall
   back to unconfined browsing. Diagnostic requests use the normal route.
 - **Linux desktop, Flatpak:** this path does **not** keep the guard up. It cannot
   bind portal traffic to the Wi-Fi interface, under a full-tunnel VPN the portal
@@ -93,7 +96,7 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 |--------------------------------------------------------|----------------|-------------------|
 | Detect captive portal                                  | NetworkCallback| NetworkManager D-Bus + urllib fallback |
 | Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **No** in Flatpak; native netns helper validated on a `mac80211_hwsim` virtual-radio harness (`tests/e2e-hwsim/`), open networks only; physical-card confirmation pending — see [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes            | Best-effort, **user warned** |
+| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | **No** in Flatpak (user warned, advised to pause it); native helper: the radio leaves the host for the session, so no tunnel rides on it |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Wipe cookies / cache / storage on session close        | Yes            | Yes |
