@@ -24,7 +24,7 @@ The usual way out is to degrade everything for the sake of one page:
   don't trust, all at once.
 - **Split-tunnel the local network:** a permanent hole that outlives the
   one hotel you opened it for.
-- **Use a second device or a separate OS:** safe, but heavy.
+- **Use a second device, or Qubes or Tails:** strong isolation, but heavy, and not something you can drop onto an ordinary laptop or phone.
 
 **The approach: a compartment, the way Qubes does it.** Qubes keeps the hostile
 network in its own isolated qube and opens untrusted content in disposable
