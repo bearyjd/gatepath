@@ -54,6 +54,13 @@ logger = logging.getLogger(__name__)
 # never a bind target — so a stable placeholder is correct here.
 _DEFAULT_ROUTE_LABEL = "(default route)"
 
+# Consent prompt for an NM-triggered open (fixed text: nothing network-supplied).
+NM_PROMPT_TEXT = (
+    "Sign-in page detected behind your VPN. Open it in the isolated window?"
+)
+# An unanswered prompt counts as a decline after this long.
+NM_PROMPT_EXPIRY_SECONDS = 120
+
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
     """Best-effort interface *label* for a manual diagnostics run.
@@ -190,6 +197,10 @@ try:
             # session (it can wait ~20 s) is dropped instead of warning inside
             # the next one.
             self._mac_session = 0
+            # Pending NM-triggered offer awaiting the user's click: the
+            # (url, session, report) triple and its expiry timer.
+            self._nm_offer = None
+            self._nm_offer_timer: Optional[int] = None
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -210,6 +221,9 @@ try:
             Returns False to let the default close proceed unchanged.
             """
             self._alive = False
+            offer = self._clear_nm_offer()
+            if offer is not None and offer[2] is not None:
+                offer[2]("declined")
             return False
 
         def _build_ui(self) -> None:
@@ -229,6 +243,13 @@ try:
             self._mac_banner = Adw.Banner()
             self._mac_banner.set_revealed(False)
             toolbar_view.add_top_bar(self._mac_banner)
+
+            # Consent prompt for an NM-triggered open. Fixed text only: nothing
+            # network-controlled (URL, SSID, interface names) is shown here.
+            self._nm_prompt = Adw.Banner(title=NM_PROMPT_TEXT, button_label="Open")
+            self._nm_prompt.set_revealed(False)
+            self._nm_prompt.connect("button-clicked", self._on_nm_prompt_clicked)
+            toolbar_view.add_top_bar(self._nm_prompt)
 
             # Vertical content: the monitoring status page on top, and the
             # diagnosis panel appended below it on the first manual run.
@@ -358,6 +379,7 @@ try:
             active_session: PortalSession,
             *,
             nm_triggered: bool = False,
+            report: Optional[Callable[[str], None]] = None,
         ) -> bool:
             """Switch to the portal WebView via the controller.
 
@@ -365,19 +387,81 @@ try:
             (controller wiring in app.py) builds it via `to_active()` before
             handing it here. The controller arms its own 10-minute timer.
 
+            *nm_triggered* marks a detection that exists only because a host
+            VPN hid the portal from the HTTP probe. It never engages the
+            helper by itself: it shows a fixed-text consent banner and returns
+            False; only a click on "Open" engages (see
+            ``_on_nm_prompt_clicked``). *report* receives exactly one of
+            ``"opened"``, ``"declined"`` (prompt dismissed, helper refused) or
+            ``"skipped"`` (a live session exists; banners are left alone).
+
+            Returns True iff a portal window was opened by this call.
+            """
+            if nm_triggered:
+                self._offer_nm_open(portal_url, active_session, report)
+                return False
+            return self._open_portal_now(portal_url, active_session, None)
+
+        def _offer_nm_open(
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            report: Optional[Callable[[str], None]],
+        ) -> None:
+            if self.is_session_active() or self._nm_offer is not None:
+                if report is not None:
+                    report("skipped")
+                return
+            self._nm_offer = (portal_url, active_session, report)
+            self._nm_prompt.set_revealed(True)
+            self._nm_offer_timer = GLib.timeout_add_seconds(
+                NM_PROMPT_EXPIRY_SECONDS, self._on_nm_prompt_expired
+            )
+
+        def _clear_nm_offer(self):  # type: ignore[no-untyped-def]
+            offer, self._nm_offer = self._nm_offer, None
+            self._nm_prompt.set_revealed(False)
+            if self._nm_offer_timer is not None:
+                GLib.source_remove(self._nm_offer_timer)
+                self._nm_offer_timer = None
+            return offer
+
+        def _on_nm_prompt_clicked(self, _banner: object) -> None:
+            offer = self._clear_nm_offer()
+            if offer is None:
+                return
+            portal_url, active_session, report = offer
+            if self.is_session_active():
+                if report is not None:
+                    report("skipped")
+                return
+            self._open_portal_now(portal_url, active_session, report, nm_triggered=True)
+
+        def _on_nm_prompt_expired(self) -> bool:
+            """The prompt was not accepted in time: a decline, nothing engaged."""
+            self._nm_offer_timer = None  # the source ends by returning False
+            offer = self._clear_nm_offer()
+            if offer is not None and offer[2] is not None:
+                offer[2]("declined")
+            return False
+
+        def _open_portal_now(
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            report: Optional[Callable[[str], None]],
+            *,
+            nm_triggered: bool = False,
+        ) -> bool:
+            """Open the portal now (probe path, or an accepted NM offer).
+
             Phase 5c.3: when both ``isolation`` and ``captive_interface_lookup``
             were supplied at construction time AND the lookup returns an
             interface, route through the helper-driven netns subprocess
-            instead of the in-process WebView. On engage refusal we
-            degrade to the in-process path (the existing default).
-
-            *nm_triggered* marks an open that exists only because a host VPN
-            hid the portal from the HTTP probe. An in-process WebView would
-            load through that same VPN route, so when the helper is
-            unavailable or refuses, this shows the VPN banner and stops
-            instead of falling back.
-
-            Returns True iff a portal window was opened.
+            instead of the in-process WebView. On engage refusal a probe-path
+            open degrades to the in-process path; an NM-triggered open does
+            not, because an in-process WebView would load through the very VPN
+            route that hid the portal: it shows the VPN banner and stops.
             """
             logger.info("Opening portal: %s", portal_url)
             # A warning from a previous session must not linger into this one,
@@ -385,6 +469,8 @@ try:
             self._mac_session += 1
             self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
+                if report is not None:
+                    report("opened")
                 return True
             if nm_triggered:
                 logger.warning(
@@ -396,6 +482,8 @@ try:
                     "open it in an isolated window. Pause the VPN, then "
                     "reconnect to the network to sign in.",
                 )
+                if report is not None:
+                    report("declined")
                 return False
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
             # for deployments without helper access — notably the Flatpak,
