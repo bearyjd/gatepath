@@ -113,6 +113,43 @@ Exactly these permissions are declared, per the security model:
 - `POST_NOTIFICATIONS`
 - `ACCESS_WIFI_STATE`
 
+## Making Gatepath your sign-in app
+
+When a Wi-Fi network needs sign-in, Android shows a chooser listing the system's
+**Captive Portal Login** and Gatepath. The "Just once / Always" buttons on that
+sheet apply to the system handler at the top; Gatepath is listed under "Use a
+different app" and is opened once per tap, with no "Always" option. Android has
+no setting for choosing a default captive-portal app, and an app cannot set
+itself as one.
+
+To skip the chooser and always get Gatepath, turn off the stock handler, which
+leaves Gatepath as the only app that can handle sign-in:
+
+1. **Settings → Apps → See all apps**, then show system apps (menu ⋮ or filter).
+2. Open **Captive Portal Login** and tap **Disable**.
+3. To undo it, open the same screen and tap **Enable**.
+
+Equivalent adb commands (package `com.android.captiveportallogin`; these were not run during testing, only the Settings route was):
+
+```sh
+adb shell pm disable-user --user 0 com.android.captiveportallogin
+adb shell pm enable com.android.captiveportallogin      # undo
+```
+
+Things to know before you do this:
+
+- Every captive network then goes to Gatepath, including the ones it will not
+  open: a VPN that covers Gatepath (it reports **Tunnelled**) or strict Private
+  DNS (**DnsStrict**). It shows its fail-closed card there. Exclude Gatepath in
+  your VPN client's split-tunnelling first (see `docs/SECURITY_MODEL.md`).
+- If Gatepath is uninstalled or removed, nothing handles the "Sign in to
+  network" notification until you re-enable Captive Portal Login.
+- Tested on a Pixel 10 Pro Fold (Android 17), where Captive Portal Login is a
+  plain system app (`/system/app/CaptivePortalLogin`) and the Disable button was
+  available. On other devices or Android versions the app may be a protected
+  or updatable module and the button may be greyed out; use the adb command, or
+  keep choosing Gatepath in the chooser each time.
+
 ## Security model
 
 See [`docs/SECURITY_MODEL.md`](../docs/SECURITY_MODEL.md) for the full threat
