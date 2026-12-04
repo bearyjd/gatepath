@@ -78,8 +78,13 @@ class ReadOutcome(enum.Enum):
 
 class PinOutcome(enum.Enum):
     PINNED = "pinned"
-    NM_ERROR = "nm_error"
+    #: Definitely not applied: NM failed before Update2 was sent.
+    NOT_APPLIED = "not_applied"
+    #: Definitely not applied: the profile no longer qualifies.
     PROFILE_CHANGED = "profile_changed"
+    #: Update2 was sent and raised (error reply, timeout, lost reply): NM may
+    #: or may not have applied it. Keep the journal entry and compare-and-revert.
+    AMBIGUOUS = "ambiguous"
 
 
 class RevertOutcome(enum.Enum):
@@ -199,14 +204,18 @@ class NMProfilePinner:
         changed since :py:meth:`read_source` (someone else edited it)."""
         try:
             current = self._t.get_settings(source.settings_path)
-            if self._assigned(current) != source.original_policy:
-                logger.warning("MAC pin: profile changed since it was read; not pinning")
-                return PinResult(PinOutcome.PROFILE_CHANGED)
-            pinned = _with_assigned(current, self._t.pack_string(source.address))
-            self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("pin", exc)
-            return PinResult(PinOutcome.NM_ERROR)
+            _log_nm_error("pin (read)", exc)
+            return PinResult(PinOutcome.NOT_APPLIED)
+        if self._assigned(current) != source.original_policy:
+            logger.warning("MAC pin: profile changed since it was read; not pinning")
+            return PinResult(PinOutcome.PROFILE_CHANGED)
+        pinned = _with_assigned(current, self._t.pack_string(source.address))
+        try:
+            self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
+        except Exception as exc:  # noqa: BLE001 - NM may have applied it anyway
+            _log_nm_error("pin (Update2, outcome unknown)", exc)
+            return PinResult(PinOutcome.AMBIGUOUS)
         logger.info("MAC pin: pinned in memory")
         return PinResult(PinOutcome.PINNED)
 

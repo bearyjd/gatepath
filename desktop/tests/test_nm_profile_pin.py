@@ -199,15 +199,45 @@ def test_pin_refuses_if_profile_changed_since_read() -> None:
     assert t.updates == []
 
 
-@pytest.mark.parametrize("op", ["get_settings", "update2"])
-def test_pin_nm_error_is_typed(op: str, caplog: pytest.LogCaptureFixture) -> None:
+def test_pin_read_error_before_update2_is_definitely_not_applied(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     t = FakeTransport()
     pinner = NMProfilePinner(t)
     src = pinner.read_source("wlan0").source
-    t.fail = frozenset({op})
-    assert pinner.pin(src).outcome is PinOutcome.NM_ERROR
+    t.fail = frozenset({"get_settings"})
+    assert pinner.pin(src).outcome is PinOutcome.NOT_APPLIED
+    assert t.updates == []
     assert caplog.records
     assert MAC_NM not in caplog.text and MAC not in caplog.text
+
+
+def test_pin_update2_error_is_ambiguous(caplog: pytest.LogCaptureFixture) -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    t.fail = frozenset({"update2"})
+    assert pinner.pin(src).outcome is PinOutcome.AMBIGUOUS
+    assert MAC_NM not in caplog.text and MAC not in caplog.text
+
+
+def test_pin_update2_applied_then_reply_lost_is_ambiguous_and_revertible() -> None:
+    """NM applied the Update2 but the reply never came (e.g. the 5 s timeout)."""
+
+    class LostReply(FakeTransport):
+        def update2(self, path: str, settings: dict, flags: int) -> None:
+            super().update2(path, settings, flags)
+            if len(self.updates) == 1:
+                raise TimeoutError("Timeout was reached")
+
+    t = LostReply()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    assert pinner.pin(src).outcome is PinOutcome.AMBIGUOUS
+    # The pin IS live in NM, so compare-and-revert must find and revert it.
+    assert t.settings["802-11-wireless"]["assigned-mac-address"] == Opaque(MAC)
+    assert pinner.revert("/settings/1", lambda v: v == MAC, "random").outcome is RevertOutcome.REVERTED
+    assert t.settings["802-11-wireless"]["assigned-mac-address"] == Opaque("random")
 
 
 # ── revert ─────────────────────────────────────────────────────────────────
