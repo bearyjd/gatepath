@@ -7,6 +7,45 @@ HTTP traffic until you authenticate through their portal page. Gatepath gives yo
 controlled, isolated window for completing that sign-in *without* exposing your VPN
 tunnel, encrypted DNS, or normal browsing traffic to the portal operator.
 
+## What problem are we trying to solve?
+
+**You can't sign in to hotel Wi-Fi without switching your security off.**
+
+If you run an always-on VPN with a kill switch, a captive portal puts you in a
+chicken-and-egg trap. The network blocks everything until you click "I agree"
+on its page, but your VPN can't connect through that block, and your kill
+switch (doing its job) refuses to let anything else through either. So the
+page you must reach to get online is the one thing your setup won't let you
+reach.
+
+The usual way out is to degrade everything for the sake of one page:
+
+- **Pause the VPN:** every app on the device is now exposed to a network you
+  don't trust, all at once.
+- **Split-tunnel the local network:** a permanent hole that outlives the
+  one hotel you opened it for.
+- **Use a second device:** safe, but not what you want to do in a taxi queue.
+
+Gatepath does the sign-in in a small, single-purpose window instead. It talks
+to the portal over the Wi-Fi network only, wipes the cookies, cache and
+storage when it closes, and leaves a local audit log of what it did. Your VPN
+stays on for everything else. It does not make the portal trustworthy; it
+keeps the portal from becoming a reason to loosen the rest of your setup.
+
+What that costs, and where it does not hold yet:
+
+- **Android:** if your VPN covers Gatepath, the system will not let it bind to
+  the Wi-Fi network, so Gatepath refuses to load the portal and tells you why
+  rather than sign you in over the tunnel. Exclude Gatepath in your VPN app's
+  split-tunnelling and it works.
+- **Linux desktop:** the Flatpak cannot bind portal traffic to the Wi-Fi
+  interface. The native helper can, and is proven on virtual radios only; a run
+  on a physical Wi-Fi card is still pending.
+- **Secured (WPA2/WPA3) captive Wi-Fi** is not supported on the desktop.
+
+The long version, including the trade-offs and the "isn't this more attack
+surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
+
 > **Read first:** [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) — what Gatepath
 > does and does not protect, by platform.
 >
