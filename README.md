@@ -32,8 +32,8 @@ network in its own isolated qube and opens untrusted content in disposable
 ones, so your trusted VMs never touch the hostile network or the untrusted content directly. Gatepath ports that idea down to
 one ordinary machine: where the platform allows it, the sign-in page is handled
 in a single-purpose compartment, and on Android and the native Linux helper your
-VPN and kill switch stay armed for everything else (the Flatpak is the exception,
-see below). The compartment is wiped when you close it (cookies, cache and
+kill switch stays armed for everything else (on desktop the host has no Wi-Fi
+meanwhile; a Flatpak without the helper is the exception, see below). The compartment is wiped when you close it (cookies, cache and
 storage), and a local audit log records what happened.
 
 **What "compartment" means here, and what it does not.** It is not a Qubes VM.
@@ -46,7 +46,7 @@ How far each platform gets:
 
 - **Android:** portal traffic is bound to the Wi-Fi network, re-verified each time
   a portal is detected. If your VPN covers Gatepath, the system won't let it
-  bind, so Gatepath refuses to load the portal and tells you why. The fix is to
+  bind, so Gatepath refuses to load the portal and tells you why; nothing leaks, you just don't get a portal. The fix is to
   exclude Gatepath in your VPN app's split-tunnelling. That is a narrow, per-app
   exception (only Gatepath, not your local network), but it does put Gatepath's own
   connectivity probe outside the VPN, and strict Private DNS can still block
@@ -57,12 +57,12 @@ How far each platform gets:
   radios only; a run on a physical Wi-Fi card is still pending. The radio is
   taken from the host, so the host has no Wi-Fi until the session ends; it is
   meant for the first sign-in, not for a network a live tunnel is already using. If the helper fails, Gatepath can fall
-  back to unconfined browsing. Diagnostic requests use the normal route.
-- **Linux desktop, Flatpak:** this path does **not** keep the guard up. It cannot
+  back to unconfined browsing. Diagnostic requests use the host's normal route, with no Wi-Fi during the session.
+- **Linux desktop, Flatpak without the helper:** this path does **not** keep the guard up. It cannot
   bind portal traffic to the Wi-Fi interface, under a full-tunnel VPN the portal
   may not load, and the documented advice is to pause the VPN, which is the
-  trade-off this project exists to avoid. Install the native helper instead if
-  you want the compartment.
+  trade-off this project exists to avoid. Install the native helper alongside it if
+  you want the compartment (the Flatpak then uses the helper path).
 - The portal page can still run its own trackers and navigate off-domain.
   Gatepath logs both and does not block them.
 - Secured (WPA2/WPA3) captive Wi-Fi is not supported on the desktop.
@@ -96,7 +96,7 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 |--------------------------------------------------------|----------------|-------------------|
 | Detect captive portal                                  | NetworkCallback| NetworkManager D-Bus + urllib fallback |
 | Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **No** in Flatpak; native netns helper validated on a `mac80211_hwsim` virtual-radio harness (`tests/e2e-hwsim/`), open networks only; physical-card confirmation pending — see [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | **No** in Flatpak (user warned, advised to pause it); native helper: the radio leaves the host for the session, so no tunnel rides on it |
+| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | **No** in a Flatpak without the helper (user warned, advised to pause it); Flatpak plus the native helper uses the helper path; native helper: N/A, the host has no Wi-Fi for the session, so there is nothing for a tunnel to ride on, and the kill switch stays armed |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Wipe cookies / cache / storage on session close        | Yes            | Yes |
