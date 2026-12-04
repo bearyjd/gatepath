@@ -95,35 +95,105 @@ Adds no new privileged argv.
 ## Stage 2: real random MAC, Option B (medium risk, opt-in, default OFF)
 
 The user-session app, with the user's own NM polkit rights, pins the current
-MAC onto the active profile IN MEMORY before SetupCaptive. The helper never
-writes NM settings, so the `RATIONALE.md:88-89,201-203` bound is unchanged.
+MAC onto the active profile IN MEMORY so the reconnect after the netns handoff
+reuses it. The helper never writes NM settings, so the
+`RATIONALE.md:88-89,201-203` authority bound is unchanged.
 
-Flow:
+### Approved design (architect review + NM D-Bus docs, 2026-12-04)
 
-1. App confirms the AP is open (same flags the helper reads,
-   `network_manager.rs:120-128`).
-2. App reads the current MAC and applies an in-memory `cloned-mac-address`
-   pin of that value. This keeps NM's random choice and does not reassociate.
-3. App calls SetupCaptive. On any refusal (including `UnsupportedSecurity`,
-   `service.rs:303`) it reverts the pin immediately, so the flow fails closed.
-4. After teardown NM reconnects with the pinned MAC; the portal session holds.
-5. The pin is reverted when that network disconnects. A pin left by a crash
-   only means that venue sees the same MAC next visit (privacy cost, not a
-   security one); the app detects NM's `Unsaved` flag at startup and reverts.
-6. Flatpak without the helper: no netns, no handoff, so NEVER pin. Gate on
-   helper availability.
+Modules (`desktop/gatepath/`): `mac_pin_policy.py` (pure decision),
+`mac_pin_journal.py` (crash journal), `nm_profile_pin.py` (writer) with
+`nm_gio_transport.py` (its system-bus transport), `mac_pin_recovery.py`
+(startup compare-and-revert), `mac_pin_session.py` (sequencing state machine),
+`app_settings.py` (`mac_pin_enabled`, `mac_pin_allow_unset_policy`, both
+default False).
+
+1. **Pin after setup, not before.** Read the device and profile while the
+   device is ACTIVATED (before SetupCaptive). A SetupCaptive refusal then needs
+   no revert, because nothing is pinned yet. After setup: write the journal
+   entry, THEN pin, THEN LaunchPortal. A journal failure skips the pin; a pin
+   failure clears the entry. Either way the portal launches without the pin and
+   the Stage 1 warning still applies. A launch refusal reverts the pin, then
+   disengages. `DesktopIsolation.engage` is split into `engage_setup` and
+   `engage_launch` for this; `engage` calls both and its behaviour is unchanged.
+2. **`assigned-mac-address`, not `cloned-mac-address`.** The pin writes
+   `802-11-wireless.assigned-mac-address` as a D-Bus string (`s`). The
+   deprecated byte-array `cloned-mac-address` (`ay`) is stripped from the
+   settings dict before sending. The value comes only from `Device.HwAddress`
+   read while the device state is 100 (ACTIVATED), re-checked after the read.
+   It never comes from a file the WebView or portal could write.
+3. **`IN_MEMORY`, never `IN_MEMORY_ONLY`.**
+   - The pin and the revert both use `Settings.Connection.Update2` with flags
+     `IN_MEMORY | NO_REAPPLY` (0x42).
+   - Never `TO_DISK` (0x1), and never `Update` or `Save`.
+   - Never `IN_MEMORY_ONLY` (0x8): it detaches the profile from its file and
+     deletes the file when the in-memory copy goes away.
+   - `NO_REAPPLY` keeps both writes off the live link.
+   - Update2 replaces the whole profile, so every other `GetSettings` value is
+     sent back as a typed GLib variant. dasbus unpacking would lose the types.
+4. **Journal and compare-and-revert.**
+   - The journal is `$XDG_STATE_HOME/gatepath/mac-pins.json`, mode 0600,
+     written atomically.
+   - Each entry holds the profile UUID, the `boot_id`, a random salt, the
+     salted SHA-256 of the pinned value, the original policy keyword (`random`,
+     `stable` or unset; never an address) and the creation time. It never
+     holds the raw MAC.
+   - The file is untrusted: on a schema failure it reads as empty and the
+     failure is logged.
+   - At startup, recovery works from the journal only:
+     - Another `boot_id`: drop the entry.
+     - Current value does not match the hash: someone else changed it. Leave
+       it and drop the entry.
+     - Value matches and the profile is no longer Unsaved: the pin was saved to
+       disk. WARN only; never edit disk.
+     - Value matches and the profile is Unsaved: revert in memory.
+   - It never reverts a profile just because NM marks it Unsaved.
+5. **Revert triggers.** Revert on whichever comes first:
+   - the device is ACTIVATED again on the pinned UUID;
+   - a different profile activates;
+   - a bounded timeout (`PIN_MAX_SECONDS` = 15 min, injectable clock);
+   - app shutdown.
+
+   NEVER on the 20 s "unknown" handoff result: NM may still reconnect after it.
+6. **Refusals** (`PinReason`, exhaustive):
+   - setting off (the default);
+   - helper unavailable (Flatpak without the helper has no handoff);
+   - device not ACTIVATED;
+   - **secured profile** (`802-11-wireless-security` or `802-1x`);
+   - policy not `random`, and not `stable` with a `connection.stable-id`
+     containing `${RANDOM}`;
+   - unset policy without `mac_pin_allow_unset_policy`;
+   - address unreadable, or not locally-administered unicast;
+   - **duplicate-MAC risk**: the profile is not bound to one device
+     (`connection.interface-name` / `802-11-wireless.mac-address`) and more
+     than one Wi-Fi device exists.
+7. **Privacy cost of a leftover pin.** If a revert never runs (crash plus
+   failed recovery, or the pinned value saved to disk by another tool), the
+   profile keeps one fixed MAC until reboot, or permanently if it was saved.
+   Venues that share an SSID (chains, hotspot networks) can then link the
+   device across sites, which is the tracking `random` exists to prevent. It
+   is a privacy cost, not a security one.
+
+### Status (2026-12-04): safe half built, UNREACHABLE
+
+The modules above exist with fake-NM tests only. No code path in `app.py`,
+`window.py`, `__main__.py` or `ui/` constructs or calls them or reads the
+setting (`tests/test_mac_pin_unreachable.py`). **Unverified on real
+NetworkManager and real hardware.** The open gates before wiring are listed
+in `docs/BLOCKERS.md` ("Stage 2 MAC pin").
 
 Rejected: (A) helper writes NM settings, which breaks the authority bound and
 leaves a mutated on-disk profile after a crash; (C) volatile profile, which
 loses the autoconnect race to the saved profile; (D) random MAC generated in
 the netns, which the host never matches and which makes the network see two
-MACs.
+MACs. Also rejected: pinning before SetupCaptive (a setup refusal would then
+need a revert); `cloned-mac-address` (deprecated `ay`, explicit MACs only);
+reverting on NM's `Unsaved` flag (it would overwrite other tools' changes).
 
-Tests: Python fake-NM tests (pin and revert, revert on refusal, startup revert
-of a leftover pin, no pin in Flatpak without helper); hwsim `random` profile
-with the pin gives equal MACs and the on-disk profile file is byte-identical
-afterwards; P4 real hardware. A shared audit event only if wanted, and then
-`docs/audit_log_schema.json` and Android change together (schema-parity).
+Tests still owed: hwsim `random` profile with the pin gives equal MACs and the
+on-disk profile file is byte-identical afterwards; P4 real hardware. A shared
+audit event only if wanted, and then `docs/audit_log_schema.json` and Android
+change together (schema-parity).
 
 ## Rollback
 
