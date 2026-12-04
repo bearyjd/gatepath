@@ -42,6 +42,10 @@ from gatepath.mac_pin_policy import ProfileFacts, is_locally_administered_unicas
 
 logger = logging.getLogger(__name__)
 
+_READ_SOURCE_TOKEN = object()
+
+# TO_DISK and IN_MEMORY_ONLY are never sent: they are named only so the
+# flag-guard tests can assert their absence.
 UPDATE2_FLAG_TO_DISK = 0x1
 UPDATE2_FLAG_IN_MEMORY = 0x2
 UPDATE2_FLAG_IN_MEMORY_ONLY = 0x8
@@ -119,7 +123,12 @@ class RevertOutcome(enum.Enum):
 @dataclass(frozen=True)
 class PinSource:
     """Everything read before setup. ``original_policy`` is the in-memory
-    backup used for the revert; ``address`` never reaches a repr."""
+    backup used for the revert; ``address`` never reaches a repr.
+
+    Only :py:meth:`NMProfilePinner.read_source` can build one (a module-private
+    origin token), so the pin value always comes from ``Device.HwAddress``.
+    ``dataclasses.replace`` copies the token; :py:meth:`NMProfilePinner.pin`
+    still re-checks the address is locally administered unicast."""
 
     settings_path: str
     profile_uuid: str
@@ -127,6 +136,11 @@ class PinSource:
     original_policy: Optional[str] = field(repr=False)
     facts: ProfileFacts = field(repr=False)
     wifi_device_count: int = 0
+    _origin: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._origin is not _READ_SOURCE_TOKEN:
+            raise TypeError("PinSource is built only by NMProfilePinner.read_source")
 
 
 @dataclass(frozen=True)
@@ -255,7 +269,9 @@ class NMProfilePinner:
         if not isinstance(uuid, str) or not uuid:
             return ReadResult(ReadOutcome.PROFILE_UNREADABLE)
         facts = profile_facts(plain)
-        source = PinSource(path, uuid, address, facts.policy, facts, self._wifi_count())
+        source = PinSource(
+            path, uuid, address, facts.policy, facts, self._wifi_count(), _READ_SOURCE_TOKEN
+        )
         return ReadResult(ReadOutcome.OK, source)
 
     def _pin_refusal(self, source: PinSource, current: Settings) -> Optional[PinOutcome]:

@@ -505,3 +505,12 @@ def test_revert_leaves_a_third_party_legacy_cloned_mac_alone() -> None:
     assert result.outcome is RevertOutcome.VALUE_CHANGED
     assert result.observed is Observed.OTHER
     assert len(t.updates) == before
+
+
+def test_pin_source_cannot_be_built_outside_read_source() -> None:
+    from gatepath.mac_pin_policy import ProfileFacts
+    from gatepath.nm_profile_pin import PinSource
+
+    facts = ProfileFacts(policy="random", stable_id=None, secured=False, bound_to_device=False)
+    with pytest.raises(TypeError):
+        PinSource("/settings/1", UUID, MAC, "random", facts, 1)

@@ -12,6 +12,11 @@ UNVERIFIED on real NetworkManager: the round-trip is tested against GLib's
 own variant encoding only; whether NM accepts every profile re-sent this way,
 and which polkit action/default applies to the user session, have not been
 checked (``docs/BLOCKERS.md``). ``gi`` is imported lazily.
+
+Every call is a blocking ``call_sync`` with a 5 s timeout, and one
+``read_source`` makes about ten of them, so a stuck NetworkManager can block
+the caller for close to a minute. Never call this from the GTK main loop:
+the future wiring must run it in a worker thread with an overall time bound.
 """
 
 from __future__ import annotations
