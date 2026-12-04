@@ -16,7 +16,11 @@ import pytest
 from gatepath.desktop_isolation import EngageRefused, EngageSuccess
 from gatepath.nm_retrigger_gate import Outcome
 from gatepath.portal_launcher import build_detected_session
-from gatepath.portal_monitor import CaptiveInterfaceLookup
+from gatepath.portal_monitor import (
+    CaptiveInterfaceLookup,
+    CaptiveReading,
+    CaptiveState,
+)
 
 URL = "http://check.example/"
 
@@ -42,16 +46,23 @@ class _Lookup(CaptiveInterfaceLookup):
     def get_captive_interface(self) -> Optional[str]:
         return self._interface
 
+    def read_captive_state(self) -> CaptiveReading:
+        if self._interface is None:
+            return CaptiveReading(CaptiveState.UNKNOWN)
+        return CaptiveReading(CaptiveState.CAPTIVE, self._interface)
+
 
 class _Isolation:
     def __init__(self, result) -> None:
         self._result = result
         self.disengaged = 0
         self.engaged = 0
+        self.engaged_interfaces: list = []
         self._never = threading.Event()
 
-    def engage(self, *_a, **_kw):
+    def engage(self, url, interface, **_kw):
         self.engaged += 1
+        self.engaged_interfaces.append(interface)
         return self._result
 
     def disengage(self):
@@ -68,6 +79,7 @@ def _window(isolation, interface: Optional[str], *, vpn: bool = True):
         isolation=isolation,
         captive_interface_lookup=_Lookup(interface) if isolation is not None else None,
         nm_vpn_active=lambda: vpn,
+        nm_run_async=lambda work, done: done(work()),  # synchronous for tests
     )
     win.in_process_calls = []
     win._open_portal_in_process = win.in_process_calls.append  # type: ignore[method-assign]
@@ -89,7 +101,9 @@ class _Report:
 
 
 def _prompted(win, report: _Report) -> None:
-    win.open_portal(URL, _session(), nm_triggered=True, report=report)
+    win.open_portal(
+        URL, _session(), nm_triggered=True, report=report, nm_interface="wlan0"
+    )
 
 
 def _assert_refused_without_in_process(win, report: _Report) -> None:
@@ -151,7 +165,7 @@ def test_dismissed_prompt_is_a_decline_and_does_not_engage() -> None:
     report = _Report()
     _prompted(win, report)
 
-    win._on_nm_prompt_expired()
+    win._nm_prompt_ctl.on_expired()
 
     assert report.calls == [Outcome.DECLINED]
     assert iso.engaged == 0
@@ -321,3 +335,38 @@ def test_nm_path_resets_mac_session_and_banner_like_the_probe_path() -> None:
         assert win.is_session_active() is True
 
     assert results["nm"] == results["probe"] == (1, False)
+
+
+def test_click_time_requires_nm_to_still_name_the_offered_interface() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan1")  # NM now says wlan1; the offer was for wlan0
+    report = _Report()
+    _prompted(win, report)
+
+    win._on_nm_prompt_clicked(win._nm_prompt)
+
+    assert report.calls == [Outcome.SKIPPED]
+    assert iso.engaged == 0
+
+
+def test_the_offered_interface_is_the_one_engaged() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0")
+    _prompted(win, _Report())
+
+    win._on_nm_prompt_clicked(win._nm_prompt)
+
+    assert iso.engaged_interfaces == ["wlan0"]
+
+
+def test_session_end_hook_fires_when_a_session_closes() -> None:
+    from gatepath.portal_session import CloseReason
+
+    win = _window(_Isolation(EngageSuccess(netns_path="/x", pid=1)), "wlan0")
+    ended: list[int] = []
+    win.set_session_ended_callback(lambda: ended.append(1))
+    win._controller.set_active(_session())
+
+    win._controller.close(CloseReason.USER_DISMISSED)
+
+    assert ended == [1]

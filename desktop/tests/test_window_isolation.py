@@ -16,7 +16,11 @@ from gatepath.desktop_isolation import (
     WaitTimeout,
     wait_result_to_close_reason,
 )
-from gatepath.portal_monitor import CaptiveInterfaceLookup
+from gatepath.portal_monitor import (
+    CaptiveInterfaceLookup,
+    CaptiveReading,
+    CaptiveState,
+)
 from gatepath.portal_session import CloseReason
 
 
@@ -26,6 +30,11 @@ class _StubLookup(CaptiveInterfaceLookup):
 
     def get_captive_interface(self) -> Optional[str]:
         return self._interface
+
+    def read_captive_state(self) -> CaptiveReading:
+        if self._interface is None:
+            return CaptiveReading(CaptiveState.UNKNOWN)
+        return CaptiveReading(CaptiveState.CAPTIVE, self._interface)
 
 
 # ── isolation_should_engage gating ─────────────────────────────────────

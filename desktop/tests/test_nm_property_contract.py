@@ -417,3 +417,39 @@ def test_unknown_reading_keeps_the_links_of_a_reconnecting_device() -> None:
 
     assert reading.state is CaptiveState.UNKNOWN
     assert {(i, st) for i, _t, st in reading.links} == {("wlan0", 40)}
+
+
+def test_concurrent_first_reads_build_one_bus() -> None:
+    """The lookup is shared by the monitor thread and the GTK thread."""
+    import threading
+    import time
+
+    from gatepath.portal_monitor import NMCaptiveInterfaceLookup
+
+    built: list[int] = []
+
+    class _SlowBus:
+        def __init__(self) -> None:
+            built.append(1)
+            time.sleep(0.05)
+
+        def get_proxy(self, service_name, object_path, interface_name):  # type: ignore[no-untyped-def]
+            proxy = MagicMock()
+            proxy.GetDevices.return_value = []
+            return proxy
+
+    module = types.ModuleType("dasbus.connection")
+    module.SystemMessageBus = _SlowBus  # type: ignore[attr-defined]
+    pkg = types.ModuleType("dasbus")
+    pkg.connection = module  # type: ignore[attr-defined]
+    sys.modules["dasbus"] = pkg
+    sys.modules["dasbus.connection"] = module
+    lookup = NMCaptiveInterfaceLookup()
+
+    threads = [threading.Thread(target=lookup.read_captive_state) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(built) == 1

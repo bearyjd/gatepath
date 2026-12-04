@@ -299,7 +299,7 @@ class _Outcomes:
 def _trigger(offer_id: int = 7):
     from gatepath.portal_monitor import NMTriggered  # noqa: PLC0415
 
-    return NMTriggered("http://check.example/", offer_id)
+    return NMTriggered("http://check.example/", offer_id, "wlan0")
 
 
 def _nm_launcher(open_portal, *, active=lambda: False, outcomes=None, detect_vpn=None):
@@ -321,12 +321,13 @@ def test_nm_detection_passes_explicit_flag_and_report_to_open_portal() -> None:
 
     seen: dict = {}
 
-    def open_portal(url, session, *, nm_triggered=False, report=None):
-        seen.update(url=url, nm=nm_triggered, report=report)
+    def open_portal(url, session, *, nm_triggered=False, report=None, nm_interface=None):
+        seen.update(url=url, nm=nm_triggered, report=report, iface=nm_interface)
 
     launcher, outcomes = _nm_launcher(open_portal)
 
     launcher.on_nm_detected(_trigger())
+    assert seen["iface"] == "wlan0"
     seen["report"](Outcome.OPENED)
 
     assert seen["nm"] is True
@@ -353,7 +354,7 @@ def test_report_maps_each_outcome_once_bound_to_its_offer_id() -> None:
 
     reports: list = []
 
-    def open_portal(url, session, *, nm_triggered=False, report=None):
+    def open_portal(url, session, *, nm_triggered=False, report=None, nm_interface=None):
         reports.append(report)
 
     launcher, outcomes = _nm_launcher(open_portal)

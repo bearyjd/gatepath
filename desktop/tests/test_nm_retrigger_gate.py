@@ -51,9 +51,15 @@ class _SeqLookup(CaptiveInterfaceLookup):
         return self._seq.pop(0) if len(self._seq) > 1 else self._seq[0]
 
 
+def _gate(**kwargs) -> NMRetriggerGate:  # type: ignore[no-untyped-def]
+    """Gate with the re-arm spacing off: legacy tests tick the clock rarely."""
+    kwargs.setdefault("rearm_gap", 0.0)
+    return NMRetriggerGate(**kwargs)
+
+
 def _consumed_gate(clock: Optional[_Clock] = None) -> NMRetriggerGate:
     clock = clock or _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     assert gate.observe(CAPTIVE) == "wlan0"
     gate.consume()
     clock.now += 600  # well past the cooldown: isolate the latch rules
@@ -61,7 +67,7 @@ def _consumed_gate(clock: Optional[_Clock] = None) -> NMRetriggerGate:
 
 
 def test_gate_fires_until_consumed_then_not() -> None:
-    gate = NMRetriggerGate(clock=_Clock())
+    gate = _gate(clock=_Clock())
 
     assert gate.observe(CAPTIVE) == "wlan0"
     assert gate.observe(CAPTIVE) is None  # in flight: no second trigger
@@ -99,7 +105,7 @@ def test_unknown_never_rearms_and_breaks_the_streak() -> None:
 
 
 def test_unknown_never_triggers_a_fresh_gate() -> None:
-    assert NMRetriggerGate(clock=_Clock()).observe(UNKNOWN) is None
+    assert _gate(clock=_Clock()).observe(UNKNOWN) is None
 
 
 def test_latch_is_per_interface() -> None:
@@ -119,7 +125,7 @@ def test_latch_is_per_interface() -> None:
 
 def test_cooldown_after_session_blocks_trigger_until_it_elapses() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock, cooldown=60.0)
+    gate = _gate(clock=clock, cooldown=60.0)
 
     gate.note_session_active()
     clock.now += 59
@@ -129,7 +135,7 @@ def test_cooldown_after_session_blocks_trigger_until_it_elapses() -> None:
 
 
 def test_suppress_latches_without_a_pending_trigger() -> None:
-    gate = NMRetriggerGate(clock=_Clock())
+    gate = _gate(clock=_Clock())
 
     gate.suppress("wlan0")
 
@@ -137,7 +143,7 @@ def test_suppress_latches_without_a_pending_trigger() -> None:
 
 
 def test_second_signal_while_still_portal_does_not_retrigger() -> None:
-    gate = NMRetriggerGate(clock=_Clock())
+    gate = _gate(clock=_Clock())
     fn = with_nm_portal_fallback(
         lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
     )
@@ -149,7 +155,7 @@ def test_second_signal_while_still_portal_does_not_retrigger() -> None:
 
 
 def test_launcher_refusal_leaves_the_episode_unspent() -> None:
-    gate = NMRetriggerGate(clock=_Clock())
+    gate = _gate(clock=_Clock())
     fn = with_nm_portal_fallback(
         lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
     )
@@ -164,7 +170,7 @@ def test_production_style_lookup_unknown_mid_session_does_not_reopen() -> None:
     """After the helper moves wlan0 the host lookup finds no Wi-Fi device
     (UNKNOWN). With NM still saying PORTAL after teardown nothing reopens."""
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     active = {"v": False}
     lookup = _SeqLookup(CAPTIVE, UNKNOWN, UNKNOWN, CAPTIVE)
     fn = with_nm_portal_fallback(
@@ -194,7 +200,7 @@ def test_probe_found_portal_also_latches_the_nm_fallback() -> None:
         lambda: next(urls),
         _SeqLookup(CAPTIVE),
         CHECK_URL,
-        NMRetriggerGate(clock=_Clock()),
+        _gate(clock=_Clock()),
         vpn_active=lambda: True,
     )
 
@@ -218,7 +224,7 @@ def test_lookup_exception_is_treated_as_unknown() -> None:
 
 
 def _declined_once(clock: _Clock) -> NMRetriggerGate:
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     assert gate.observe(CAPTIVE) == "wlan0"
     gate.decline()
     return gate
@@ -238,7 +244,7 @@ def test_three_consecutive_declines_stop_triggering_and_log_once(caplog) -> None
     import logging
 
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
         for _ in range(3):
             assert gate.observe(CAPTIVE) == "wlan0"
@@ -254,7 +260,7 @@ def test_three_consecutive_declines_stop_triggering_and_log_once(caplog) -> None
 def test_rearm_does_not_reset_the_strike_count_within_the_hour() -> None:
     """The network must not be able to reset the 3-strike stop by faking FULL."""
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     for _ in range(3):
         gate.observe(CAPTIVE)
         gate.decline()
@@ -270,7 +276,7 @@ def test_rearm_does_not_reset_the_strike_count_within_the_hour() -> None:
 
 def test_successful_open_resets_the_decline_counter() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     for _ in range(2):
         gate.observe(CAPTIVE)
         gate.decline()
@@ -293,7 +299,7 @@ def test_successful_open_resets_the_decline_counter() -> None:
 
 def test_in_flight_interface_has_a_safety_expiry() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
 
     assert gate.observe(CAPTIVE) == "wlan0"
     clock.now += 100
@@ -303,7 +309,7 @@ def test_in_flight_interface_has_a_safety_expiry() -> None:
 
 
 def test_release_is_not_a_strike() -> None:
-    gate = NMRetriggerGate(clock=_Clock())
+    gate = _gate(clock=_Clock())
 
     for _ in range(5):
         assert gate.observe(CAPTIVE) == "wlan0"
@@ -322,7 +328,7 @@ def test_hourly_budget_caps_successful_opens_and_warns_once(caplog) -> None:
     import logging
 
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     for _ in range(4):
         _cycle(gate, clock)
 
@@ -338,7 +344,7 @@ def test_hourly_budget_caps_successful_opens_and_warns_once(caplog) -> None:
 
 def test_declines_spend_the_same_hourly_budget() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     _cycle(gate, clock, decline=True)
     _cycle(gate, clock)
     _cycle(gate, clock, decline=True)
@@ -349,7 +355,7 @@ def test_declines_spend_the_same_hourly_budget() -> None:
 
 def test_consume_starts_the_post_teardown_cooldown() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     assert gate.observe(CAPTIVE) == "wlan0"
     gate.consume()
     clock.now += 30
@@ -418,7 +424,7 @@ def _captive(links=frozenset()):  # type: ignore[no-untyped-def]
 
 
 def _spent_on(clock: _Clock, token: str) -> NMRetriggerGate:
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     assert gate.observe(_captive(_links(token))) == "wlan0"
     gate.consume()
     clock.now += 100
@@ -458,7 +464,7 @@ def test_latch_expires_after_the_safety_window_but_budget_still_caps() -> None:
     clock.now += 20  # 30 min after the latch
     assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
 
-    gate2 = NMRetriggerGate(clock=clock, budget_max=1)
+    gate2 = _gate(clock=clock, budget_max=1)
     assert gate2.observe(_captive(_links("conn-A"))) == "wlan0"
     gate2.consume()
     clock.now += 1900
@@ -476,7 +482,7 @@ def test_vpn_going_away_releases_the_latch() -> None:
 
 def test_fallback_releases_the_latch_when_the_vpn_goes_away() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     vpn = {"up": True}
     fn = with_nm_portal_fallback(
         lambda: None,
@@ -498,7 +504,7 @@ def test_fallback_releases_the_latch_when_the_vpn_goes_away() -> None:
 
 def test_late_release_and_decline_are_bound_to_their_own_offer() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock)
+    gate = _gate(clock=clock)
     first = gate.observe_offer(CAPTIVE)
     clock.now += 301  # the first offer's in-flight mark expired
     second = gate.observe_offer(CAPTIVE)
@@ -516,7 +522,7 @@ def test_late_release_and_decline_are_bound_to_their_own_offer() -> None:
 
 def test_late_consume_still_spends_the_budget_and_the_interface() -> None:
     clock = _Clock()
-    gate = NMRetriggerGate(clock=clock, budget_max=1)
+    gate = _gate(clock=clock, budget_max=1)
     first = gate.observe_offer(CAPTIVE)
     clock.now += 301
     gate.release(first[1])
@@ -524,3 +530,52 @@ def test_late_consume_still_spends_the_budget_and_the_interface() -> None:
     clock.now += 3000
 
     assert gate.observe(CAPTIVE) is None
+
+
+# ── round 5 ─────────────────────────────────────────────────────────────
+
+
+def test_session_end_starts_the_post_teardown_cooldown() -> None:
+    """Event-driven mode never polls during a session, so the window must
+    record the moment a session ENDS: open t=0, DISCONNECTED t=600,
+    ACTIVATED + PORTAL t=605 must not offer immediately."""
+    clock = _Clock()
+    gate = _gate(clock=clock)
+    assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
+    gate.consume()
+    clock.now += 600
+    gate.note_session_ended()  # teardown finished
+    gate.observe(_captive(_links("conn-A", state=30)))
+    clock.now += 5
+    assert gate.observe(_captive(_links("conn-A", state=100))) is None
+    clock.now += 56  # 61 s after the session ended
+    assert gate.observe(_captive(_links("conn-A", state=100))) == "wlan0"
+
+
+def test_strikes_are_per_connection_not_per_interface() -> None:
+    clock = _Clock()
+    gate = _gate(clock=clock, budget_max=4)
+    for _ in range(3):
+        assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
+        gate.decline()
+        clock.now += 301
+    assert gate.observe(_captive(_links("conn-A"))) is None  # A is struck out
+    assert gate.observe(_captive(_links("conn-B"))) == "wlan0"  # B's first offer
+    gate.decline()
+    clock.now += 301
+    assert gate.observe(_captive(_links("conn-B"))) is None  # the budget (4) caps
+
+
+def test_rearm_needs_the_two_full_readings_spaced_apart() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock, cooldown=0.0)
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.consume()
+    clock.now += 10
+    gate.observe(CLEAR)
+    clock.now += 1
+    gate.observe(CLEAR)  # a StateChanged burst: too close to count
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 6
+    gate.observe(CLEAR)  # now two counted readings, 5 s+ apart
+    assert gate.observe(CAPTIVE) == "wlan0"
