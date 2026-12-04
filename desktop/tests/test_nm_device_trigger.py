@@ -68,10 +68,14 @@ class _Rig:
             self._on_offer(self, item)
 
     def join(self) -> None:
-        worker = self.monitor._worker  # noqa: SLF001
-        if worker is not None:
+        while True:  # also wait for a rerun the worker started
+            worker = self.monitor._worker  # noqa: SLF001
+            if worker is None:
+                return
             worker.join(timeout=5)
             assert not worker.is_alive()
+            if self.monitor._worker is worker:  # noqa: SLF001
+                return
 
     def settle(self) -> None:
         self.sched.run_idle()
@@ -137,9 +141,9 @@ def test_capture_limited_then_full_never_offers() -> None:
     assert rig.sched.timeouts == {}
 
 
-def test_safety_reread_catches_a_change_that_landed_during_a_probe() -> None:
-    # The PORTAL change arrives after the in-flight probe already read NM, so
-    # the monitor's in-flight flag drops it; the next re-read must offer.
+def test_change_that_landed_during_a_probe_is_caught_by_the_rerun() -> None:
+    # The PORTAL signal arrives after the in-flight probe already read NM: the
+    # monitor queues one full probe for when it finishes, which offers at once.
     release = threading.Event()
     entered = threading.Event()
     first = [True]
@@ -160,9 +164,19 @@ def test_safety_reread_catches_a_change_that_landed_during_a_probe() -> None:
     rig.sched.run_idle()
     assert entered.wait(timeout=5)
     rig.device(2)
-    rig.sched.run_idle()  # dropped: a probe is in flight
+    rig.sched.run_idle()  # a probe is in flight: queued, not dropped
     release.set()
     rig.join()
+
+    assert rig.offers == [0.0]
+
+
+def test_safety_reread_catches_a_change_that_had_no_signal() -> None:
+    rig = _Rig()
+    rig.activate()
+    rig.device(3)
+    rig.settle()
+    rig.lookup.connectivity = 2  # NM changed, but no signal was delivered
     assert rig.offers == []
 
     rig.advance(20)
@@ -280,3 +294,57 @@ def test_flood_of_portal_signals_with_opens_keeps_the_latch() -> None:
     assert _max_per_rolling_hour(rig.offers) <= 4
     # Never FULL: only the 30-minute latch expiry releases the interface.
     assert min(_gaps(rig.offers)) >= 1800
+
+
+# ── a real signal must not be swallowed by a re-read in flight ───────────
+
+
+def test_real_signal_during_an_in_flight_reread_is_not_swallowed() -> None:
+    # Spot-check critic's repro: a safety re-read (NM offers only) is in
+    # flight when the real PORTAL signal arrives. The in-flight guard used to
+    # drop the signal and the re-read discarded the plain probe URL, so no
+    # window ever opened (no VPN involved).
+    gate, started, state = threading.Event(), threading.Event(), {"conn": 1}
+
+    def probe():  # type: ignore[no-untyped-def]
+        if not gate.is_set():
+            started.set()
+            gate.wait(5)
+        return "http://portal.example/login" if state["conn"] == 2 else None
+
+    gate.set()
+    sched, bus = FakeScheduler(), FakeBus()
+    signals = DbusNMConnectivitySignals(
+        bus, scheduler=sched, clock=sched.clock, device_type_reader=lambda p, done: done(2)
+    )
+    detected: List[object] = []
+    monitor = NMSignalMonitor(signals, probe, detected.append)
+    monitor.start()
+
+    def drain() -> None:
+        while True:
+            worker = monitor._worker  # noqa: SLF001
+            if worker is None:
+                return
+            worker.join(5)
+            if monitor._worker is worker:  # noqa: SLF001
+                return
+
+    sched.run_idle()
+    drain()
+    bus.wire.emit({"State": 100, "ActiveConnection": ACTIVE_CONNECTION})
+    sched.run_idle()
+    drain()
+    bus.wire.emit({"Ip4Connectivity": 1})
+    sched.run_idle()
+    drain()
+    gate.clear()
+    sched.advance(20)  # tick: a re-read probe is now blocked in flight
+    assert started.wait(2)
+    state["conn"] = 2
+    bus.wire.emit({"Ip4Connectivity": 2})  # the real signal
+    sched.run_idle()
+    gate.set()
+    drain()
+
+    assert detected == ["http://portal.example/login"]

@@ -79,11 +79,15 @@ class BlockingProbe:
 
 
 def _join_worker(monitor: NMSignalMonitor) -> None:
-    """Deterministically wait for the most recent worker thread to finish."""
-    worker = monitor._worker  # noqa: SLF001 — test owns the fake's internals
-    if worker is not None:
+    """Deterministically wait for the worker, and any rerun it started, to finish."""
+    while True:
+        worker = monitor._worker  # noqa: SLF001 — test owns the fake's internals
+        if worker is None:
+            return
         worker.join(timeout=5)
         assert not worker.is_alive()
+        if monitor._worker is worker:  # noqa: SLF001 — no rerun was started
+            return
 
 
 def test_signal_fires_and_probe_returns_url_detects_once() -> None:
@@ -141,20 +145,21 @@ def test_debounce_coalesces_rapid_signals_into_one_probe() -> None:
     assert monitor._worker is first_worker  # noqa: SLF001
     assert probe.calls == 1
 
-    # Release the in-flight probe; exactly one detection results.
+    # Release the in-flight probe. The signal that arrived meanwhile is not
+    # lost: exactly one full probe follows (the first may have read NM before
+    # the change). Further signals during that window would still be one.
     probe.gate.set()
-    _join_worker(monitor)
-    assert detected == ["http://portal.example/login"]
-
-    # A later signal (after completion) probes again.
-    probe.gate.set()  # keep the gate open so the next probe returns promptly
-    signals.fire()
     _join_worker(monitor)
     assert probe.calls == 2
     assert detected == [
         "http://portal.example/login",
         "http://portal.example/login",
     ]
+
+    # A later signal (after completion) probes again, once.
+    signals.fire()
+    _join_worker(monitor)
+    assert probe.calls == 3
 
 
 def test_probe_exception_clears_in_flight_and_does_not_detect() -> None:
@@ -300,6 +305,136 @@ def test_recheck_shares_the_in_flight_debounce() -> None:
     assert probe.entered.wait(timeout=5)
     signals.recheck()
     probe.gate.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 1
+
+
+# ── signals arriving while a probe is in flight ─────────────────────────
+
+
+class _GatedProbe:
+    """First call blocks until released; every call returns ``url``."""
+
+    def __init__(self, url: Optional[str]) -> None:
+        self.url = url
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def __call__(self) -> Optional[str]:
+        self.calls += 1
+        if self.calls == 1:
+            self.entered.set()
+            self.release.wait(5)
+        return self.url
+
+
+def _monitor(probe: _GatedProbe):  # type: ignore[no-untyped-def]
+    signals = FakeNMConnectivitySignals()
+    detected: List[object] = []
+    monitor = NMSignalMonitor(signals, probe, detected.append)
+    monitor.start()
+    return signals, monitor, detected
+
+
+def test_signal_during_a_reread_runs_one_full_probe_afterwards() -> None:
+    probe = _GatedProbe("http://portal.example/login")
+    signals, monitor, detected = _monitor(probe)
+
+    signals.recheck()  # re-read in flight: drops plain URLs
+    assert probe.entered.wait(5)
+    signals.fire()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 2
+    assert detected == ["http://portal.example/login"]
+
+
+def test_two_signals_during_a_reread_rerun_once() -> None:
+    probe = _GatedProbe("http://portal.example/login")
+    signals, monitor, detected = _monitor(probe)
+
+    signals.recheck()
+    assert probe.entered.wait(5)
+    signals.fire()
+    signals.fire()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 2
+    assert detected == ["http://portal.example/login"]
+
+
+def test_signal_during_a_signal_probe_reruns_once() -> None:
+    # The probe in flight may have read NM before the change: the signal must
+    # not be lost either (this predates the re-read; it was lossy too).
+    probe = _GatedProbe(None)
+    signals, monitor, _ = _monitor(probe)
+
+    signals.fire()
+    assert probe.entered.wait(5)
+    signals.fire()
+    signals.fire()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 2
+
+
+def test_recheck_during_a_probe_does_not_rerun() -> None:
+    probe = _GatedProbe(None)
+    signals, monitor, _ = _monitor(probe)
+
+    signals.fire()
+    assert probe.entered.wait(5)
+    signals.recheck()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 1
+
+
+def test_stop_during_an_in_flight_reread_leaves_no_rerun() -> None:
+    probe = _GatedProbe("http://portal.example/login")
+    signals, monitor, detected = _monitor(probe)
+
+    signals.recheck()
+    assert probe.entered.wait(5)
+    signals.fire()
+    monitor.stop()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 1
+    assert detected == []
+
+
+def test_signal_delivered_late_after_stop_leaves_no_rerun() -> None:
+    probe = _GatedProbe(None)
+    signals, monitor, _ = _monitor(probe)
+
+    signals.recheck()
+    assert probe.entered.wait(5)
+    monitor.stop()
+    monitor._on_connectivity_change()  # noqa: SLF001 — dispatched before unsubscribe landed
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 1
+
+
+def test_restart_during_an_in_flight_probe_drops_the_old_rerun() -> None:
+    probe = _GatedProbe(None)
+    signals, monitor, _ = _monitor(probe)
+
+    signals.recheck()
+    assert probe.entered.wait(5)
+    signals.fire()  # queued for the old subscription
+    monitor.stop()
+    monitor.start()
+    probe.release.set()
     _join_worker(monitor)
 
     assert probe.calls == 1

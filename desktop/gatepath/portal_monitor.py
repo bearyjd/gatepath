@@ -173,12 +173,18 @@ class NMSignalMonitor:
         self._subscription: Optional[Subscription] = None
         self._lock = threading.Lock()
         self._probe_in_flight = False
+        # A signal that arrived while a probe was in flight: that probe may
+        # have read NM before the change, so one full probe follows it.
+        self._rerun_signal = False
+        self._stopped = False
         self._worker: Optional[threading.Thread] = None
 
     def start(self) -> None:
         """Subscribe to connectivity-change signals. Idempotent."""
         if self._subscription is not None:
             return
+        with self._lock:
+            self._stopped = False
         self._subscription = self._signals.subscribe(
             self._on_connectivity_change, recheck=self._on_recheck
         )
@@ -186,6 +192,9 @@ class NMSignalMonitor:
 
     def stop(self) -> None:
         """Unsubscribe from connectivity-change signals. Idempotent."""
+        with self._lock:
+            self._stopped = True
+            self._rerun_signal = False
         if self._subscription is not None:
             self._subscription.unsubscribe()
             self._subscription = None
@@ -201,11 +210,15 @@ class NMSignalMonitor:
         """Signal handler (runs on the GLib main loop in production).
 
         Must never raise (it fires from a signal handler) and must never
-        probe inline. Spawns a worker only if no probe is already in flight.
+        probe inline. Spawns a worker only if no probe is already in flight;
+        a signal (not a re-read) arriving meanwhile queues one full probe for
+        when it finishes, so the change it reports is never lost.
         """
         try:
             with self._lock:
                 if self._probe_in_flight:
+                    if not nm_only:
+                        self._rerun_signal = True
                     return
                 self._probe_in_flight = True
             worker = threading.Thread(
@@ -242,6 +255,10 @@ class NMSignalMonitor:
         finally:
             with self._lock:
                 self._probe_in_flight = False
+                rerun = self._rerun_signal and not self._stopped
+                self._rerun_signal = False
+            if rerun:
+                self._on_connectivity_change()
 
 
 # ── Production NMConnectivitySignals impl ─────────────────────────────────
