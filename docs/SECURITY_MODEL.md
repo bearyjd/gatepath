@@ -777,7 +777,7 @@ only in debug builds and is stripped from release, like every other
   coalescing, the re-read caps above and the gate still bound every offer, each
   check re-reads NM itself rather than trusting the signal's values, and an offer
   still needs a click. The pin and arg0 match are tested against a private
-  `dbus-daemon` (`Gio.TestDBus`), not against a live NetworkManager.
+  `dbus-daemon` spawned by the test, not against a live NetworkManager.
 - **Unvalidated hypothesis H1:** this trigger works only if NM keeps reporting
   `PORTAL` on the Wi-Fi device while a full-tunnel VPN is up. That is **still
   unvalidated**: the capture above contained no `PORTAL` reading at all, and
