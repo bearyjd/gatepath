@@ -376,3 +376,57 @@ def test_engage_launch_stage_refusal_reports_launch_stage() -> None:
 
     assert result == EngageRefused(reason=RefusalReason.INVALID_PORTAL_URL, detail="d", stage="launch")
     assert signals._active_callback is not None
+
+
+# ── engage_staged: guaranteed teardown between the stages ────────────────
+
+
+def test_engage_staged_tears_down_on_exception_between_stages() -> None:
+    iso, client, signals = _make_iso()
+
+    with pytest.raises(OSError):
+        with iso.engage_staged("wlan0") as setup:
+            assert isinstance(setup, SetupSuccess)
+            raise OSError("journal write failed")
+
+    assert client.teardown_calls == 1
+    assert signals._active_callback is None
+
+
+def test_engage_staged_tears_down_on_base_exception() -> None:
+    iso, client, _ = _make_iso()
+
+    with pytest.raises(KeyboardInterrupt):
+        with iso.engage_staged("wlan0"):
+            raise KeyboardInterrupt
+
+    assert client.teardown_calls == 1
+
+
+def test_engage_staged_leaves_netns_up_on_normal_exit() -> None:
+    iso, client, _ = _make_iso()
+
+    with iso.engage_staged("wlan0") as setup:
+        result = iso.engage_launch("http://captive.example/", setup)
+
+    assert result == EngageSuccess(netns_path="/var/run/netns/gatepath", pid=4242)
+    assert client.teardown_calls == 0
+
+
+def test_engage_staged_setup_refusal_needs_no_teardown() -> None:
+    iso, client, _ = _make_iso()
+    client.setup_result = SetupRefused(reason=RefusalReason.NOT_CAPTIVE, detail="x")
+
+    with iso.engage_staged("wlan0") as setup:
+        assert isinstance(setup, EngageRefused)
+
+    assert client.teardown_calls == 0
+
+
+def test_engage_staged_keeps_the_original_error_if_teardown_also_fails() -> None:
+    iso, client, _ = _make_iso()
+    client.teardown_result = TeardownRefused(reason=RefusalReason.NOT_ACTIVE, detail="gone")
+
+    with pytest.raises(ValueError, match="pin"):
+        with iso.engage_staged("wlan0"):
+            raise ValueError("pin")

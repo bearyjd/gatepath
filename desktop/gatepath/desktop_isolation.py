@@ -22,10 +22,11 @@ pattern). The dasbus signal subscription is imported lazily inside the
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Optional, Protocol, Union, runtime_checkable
+from typing import Iterator, Optional, Protocol, Union, runtime_checkable
 
 from gatepath.netns_client import (
     LaunchPortalRefused,
@@ -270,6 +271,30 @@ class DesktopIsolation:
             )
         assert isinstance(setup_result, SetupSuccess)
         return setup_result
+
+    @contextlib.contextmanager
+    def engage_staged(
+        self, interface_name: str
+    ) -> Iterator[Union[SetupSuccess, EngageRefused]]:
+        """:py:meth:`engage_setup` for a caller that acts between the stages.
+
+        Yields the setup result. If setup succeeded and ANY exception
+        (including ``BaseException``) leaves the block, the netns is torn down
+        with :py:meth:`disengage` and the exception propagates. A normal exit
+        leaves the netns up for :py:meth:`engage_launch` (and its refusal
+        contract: the caller disengages).
+        """
+        setup = self.engage_setup(interface_name)
+        if isinstance(setup, EngageRefused):
+            yield setup
+            return
+        try:
+            yield setup
+        except BaseException:
+            result = self.disengage()
+            if isinstance(result, DisengageRefused):
+                logger.error("teardown after a failure between stages refused: %s", result.reason)
+            raise
 
     def engage_launch(
         self,
