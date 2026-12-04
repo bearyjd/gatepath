@@ -14,7 +14,19 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [1.2.0] - 2026-12-04
 
+> The first published 1.2.0 notes listed only the Android items and said the
+> desktop was unchanged; the desktop app and host helper did change, including
+> the security fixes below.
+
 ### Added
+
+- **Desktop:** the native Fedora RPM (package name `gatepath-netns-helper`,
+  kept so existing helper installs upgrade) now installs the whole desktop
+  app: the `gatepath` launcher, the Python app, the application-menu entry,
+  icon, metainfo and the portal runner, together with the helper. It requires
+  GTK 4, libadwaita, WebKitGTK 6.0, `python3-dasbus`, `dhcp-client`,
+  NetworkManager, polkit and `gobject-introspection` (for GTK's cairo
+  typelib). No separate pip install or Flatpak is needed on Fedora.
 
 - **Android:** the system sign-in screen now detects a completed sign-in by
   itself. While the login page is showing (and the screen is in the foreground)
@@ -90,6 +102,48 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   part of the same word. A dotted run longer than an address, or a
   token with more than three dotted parts, is now masked whole instead of
   leaving its last part behind.
+- **Desktop:** the off-domain navigation, tracker-request and TLS-certificate
+  bypass counts that the sign-in WebView observes are now handed back to the
+  app through one per-user file (`gatepath/portal-observations.json` under
+  `XDG_RUNTIME_DIR`) instead of one named by a process ID. The helper reports
+  the ID of its `systemd-run` controller, not the WebView runner's own, so the
+  two sides never agreed on a file name. A file left by an earlier crashed
+  session is discarded before launch and the file is read once.
+
+### Security
+
+- **Desktop (host helper):** `TeardownCaptive` now enforces session ownership,
+  the same rule `LaunchPortal` already applied. Before, any D-Bus client that
+  passed the PolicyKit check could tear down another client's active captive
+  network namespace. A non-owner is refused with the existing D-Bus error and
+  the session is kept; the audit log records `sender_mismatch`. (#200)
+- **Desktop (host helper):** a PolicyKit denial on `TeardownCaptive` is now
+  reported to the caller as `Unauthorised`, and recorded in the audit log as
+  `unauthorised`, instead of being collapsed into `KernelError` /
+  `kernel_error`, matching `SetupCaptive`. Backend authorisation errors still
+  report `KernelError`.
+- **Desktop:** the portal redirect `Location` returned to the connectivity
+  probe is validated before it is loaded in the sign-in WebView: only an
+  absolute or resolvable `http`/`https` URL with a host is accepted, and
+  anything else is reported as an error ("Unsafe or invalid portal redirect
+  Location"). The header is attacker-controlled on a hostile network.
+- **Android:** a 3xx `Location` header seen by the connectivity probe is
+  validated the same way as the 200-response redirect hints (`http`/`https`
+  with a host only; relative targets resolved against the probe URL) before
+  the portal WebView loads it; otherwise the probe reports an error. (#202)
+- **Android:** the scan for `<meta http-equiv="refresh">` redirect hints in a
+  gateway's response body now runs in linear time. The previous regular
+  expression could rescan the whole body from every `<meta ` when no closing
+  `>` followed, which was quadratic on a hostile body. (#203)
+- **Desktop (host helper):** the `url` crate is updated to 2.5.9 for
+  RUSTSEC-2026-0592 (`Cargo.lock`). (#225)
+- **Build and supply chain:** Gradle dependency checksums (sha256) are now
+  verified and the Gradle wrapper checksum is pinned and validated in the
+  release build (#204, #205, #222); the desktop sysext build uses
+  `cargo --locked` so the committed `Cargo.lock` is honoured; GitHub Actions
+  and the Flatpak and Fedora RPM build container images are pinned to commit
+  SHAs or digests; the kotlinc and test-jar downloads in CI are
+  checksum-verified.
 
 ## [1.1.0] - 2026-10-01
 
