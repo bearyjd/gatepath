@@ -257,11 +257,17 @@ def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
     facts["startup_probe_ran"] = app.wait_for(PROBE_RAN, 10.0)
     time.sleep(2.0)
     facts["offer_before_trigger"] = OFFER_SHOWN in app.text()
+    t_trigger = time.monotonic()
     trigger_nm(connectivity, signals)
     facts["triggered"] = True
 
     if click:
         facts["offer_seen"] = app.wait_for(OFFER_SHOWN, PHASE_WAIT_SECONDS)
+        # Seconds from the device signal to the offer line (None if never):
+        # judged host-side against the app's safety re-read interval.
+        facts["offer_latency_s"] = (
+            round(time.monotonic() - t_trigger, 2) if facts["offer_seen"] else None
+        )
         time.sleep(SETTLE_SECONDS)  # anything that would engage without consent, now
         snapshot(phase_dir, "preclick", env, app)
         click_out = Path("/tmp/atspi-click.json")

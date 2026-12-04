@@ -42,6 +42,13 @@ VPN_DETECTED = "VPN interface detected: tun0"
 PROBE_FAILED = re.compile(r"Probe (URL|OS|protocol) error|Probe HTTP error")
 DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/0"
 NM_DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
+# The offer must follow the device signal within this many seconds. It is
+# well under the app's bounded safety re-read (RECHECK_INTERVAL_SECONDS = 20 in
+# desktop/gatepath/nm_recheck_timer.py; guarded by the driver tests), so only
+# the direct device-signal wake can meet it. Without the bound, an app that
+# dropped the direct wake still offered ~20 s later via the re-read, and
+# offer.shown stayed green (seen in a mutation run).
+OFFER_MAX_LATENCY_SECONDS = 8.0
 # `ip -o link show` prints a veth as "N: tun0@vpnpeer0: …".
 VPN_IFACE_LINK = "tun0@"
 PORTAL_PROCESSES = re.compile(
@@ -188,13 +195,19 @@ def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
              f"probe; facts={ {k: facts.get(k) for k in ('ip4_connectivity', 'monitor_path')} }, "
              f"vpn_detected={VPN_DETECTED in pre_log}, probe_failed={bool(PROBE_FAILED.search(pre_log))}")
 
-    # (a) the consent offer was shown: the app says so AND the banner is on screen.
+    # (a) the consent offer was shown, promptly after the device signal: the
+    # app says so AND the banner is on screen.
     shown = pre_log.count(OFFER_SHOWN)
-    if shown == 1 and pre_nodes is not None and _showing(pre_nodes, NM_PROMPT_TEXT) \
-            and _showing(pre_nodes, "Open"):
-        ok("offer.shown", "one offer logged; consent banner + Open button SHOWING")
+    latency = facts.get("offer_latency_s")
+    prompt = isinstance(latency, (int, float)) and latency <= OFFER_MAX_LATENCY_SECONDS
+    if shown == 1 and prompt and pre_nodes is not None \
+            and _showing(pre_nodes, NM_PROMPT_TEXT) and _showing(pre_nodes, "Open"):
+        ok("offer.shown", f"one offer logged {latency}s after the device signal; "
+           "consent banner + Open button SHOWING")
     else:
-        fail("offer.shown", f"offer log lines={shown} (want 1); banner SHOWING="
+        fail("offer.shown", f"offer log lines={shown} (want 1); latency={latency}s "
+             f"(want <= {OFFER_MAX_LATENCY_SECONDS}s, i.e. the direct device-signal "
+             f"wake, not the safety re-read); banner SHOWING="
              f"{pre_nodes is not None and _showing(pre_nodes, NM_PROMPT_TEXT)}; "
              f"Open SHOWING={pre_nodes is not None and _showing(pre_nodes, 'Open')}")
 

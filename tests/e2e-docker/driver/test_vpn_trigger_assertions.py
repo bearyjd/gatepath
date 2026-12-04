@@ -110,7 +110,8 @@ def _good_tree(root: Path) -> dict:
                 "links": LINKS_VPN, "ip4_connectivity": 2, "monitor_up": True,
                 "monitor_path": "event-driven", "helper_audit_lines_before": 0,
                 "initial_ip4_connectivity": 1, "signals": "device",
-                "offer_before_trigger": False, "nm_owner": ":1.4"}},
+                "offer_before_trigger": False, "nm_owner": ":1.4",
+                "offer_latency_s": 0.4}},
             {"name": "no-vpn", "ok": True, "data": {
                 "links": LINKS_NO_VPN, "ip4_connectivity": 2, "monitor_up": True,
                 "monitor_path": "event-driven", "helper_audit_lines_before": 1}},
@@ -270,6 +271,22 @@ def test_nm_never_asked_under_vpn_makes_full_vacuous(tmp_path):
     assert _failed_labels(tmp_path) == {"full-under-vpn.premise"}
 
 
+def test_an_offer_only_after_the_safety_reread_fails_offer_shown(tmp_path):
+    """The re-read (every 20 s) also reaches the offer; only a prompt offer
+    proves the app woke on the device signal itself."""
+    report = _good_tree(tmp_path)
+    report["steps"][1]["data"]["offer_latency_s"] = 20.3
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"offer.shown"}
+
+
+def test_no_recorded_latency_fails_offer_shown(tmp_path):
+    report = _good_tree(tmp_path)
+    del report["steps"][1]["data"]["offer_latency_s"]
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"offer.shown"}
+
+
 def test_polling_fallback_fails_the_harness(tmp_path):
     report = _good_tree(tmp_path)
     report["steps"][1]["data"]["monitor_path"] = "polling"
@@ -335,3 +352,11 @@ def test_log_lines_match_the_app():
     assert 'logger.info("VPN interface detected: %s"' in _src("vpn_detector.py")
     assert 'logger.warning("Probe URL error for %s: %s"' in _src("portal_probe.py")
     assert '"Dismiss"' in window
+
+
+def test_latency_bound_stays_below_the_safety_reread_interval():
+    """If the re-read got faster than the bound, it could satisfy offer.shown
+    without the direct device-signal wake."""
+    m = re.search(r"^RECHECK_INTERVAL_SECONDS = (\d+)", _src("nm_recheck_timer.py"), re.MULTILINE)
+    assert m, "RECHECK_INTERVAL_SECONDS not found"
+    assert vta.OFFER_MAX_LATENCY_SECONDS < int(m.group(1)) / 2
