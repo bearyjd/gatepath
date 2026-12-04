@@ -21,15 +21,29 @@ handler off, so Gatepath is the only app that can handle sign-in.
 
 - Install Gatepath and, if you use a VPN, **exclude Gatepath in the VPN app's
   split-tunnelling** (see [`SECURITY_MODEL.md`](../SECURITY_MODEL.md)).
-- **What happens on the networks Gatepath refuses.** Several of its cards end
-  with "or use the system notification", **which no longer works once the stock
-  handler is disabled**: the VPN card (a VPN covers Gatepath, with **Open VPN
-  app**), the VPN kill-switch card (blocked), the "tried to sign in under a VPN"
-  card, and the strict-Private-DNS card (**Open network settings**, which opens
-  the Wi-Fi settings screen, not Private DNS itself). None of them can re-enable
-  the stock handler. Fix what the card names (exclude Gatepath in the VPN app, or
-  set Private DNS to Automatic), or re-enable Captive Portal Login (step 4) and
-  sign in with the system handler for that network.
+- **What happens on the networks Gatepath refuses.** Five of its messages end
+  by suggesting "the system notification", **which no longer works once the stock
+  handler is disabled**. By their on-screen text:
+  1. "Your VPN is carrying Gatepath's traffic. Exclude Gatepath in ... to sign in
+     here, or use the system notification." (button: **Open VPN app**)
+  2. "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in ... or use
+     the system notification."
+  3. "Private DNS is strict, so ... cannot be resolved on this Wi-Fi. Set Private
+     DNS to Automatic for this sign-in, or use the system notification."
+     (button: **Open network settings**, which opens Android's network settings,
+     Network & internet on most phones, not the Private DNS page itself)
+  4. "Gatepath could not work out what this network is doing, and a VPN is
+     active. Exclude Gatepath in ... and try again, or use the system
+     notification." (button: **Open VPN app**)
+  5. The load-error page "Gatepath could not confine ... to the Wi-Fi network,
+     most likely because a VPN is blocking the connection. Exclude Gatepath in
+     your VPN app, or use the system "Sign in to network" notification". It has
+     no button.
+
+  None of these can re-enable the stock handler. Fix what the message names
+  (exclude Gatepath in the VPN app, or set Private DNS to Automatic), or
+  re-enable Captive Portal Login (step 4) and sign in with the system handler
+  for that network.
 - **You end up with no handler at all if** Gatepath is uninstalled, crashes on
   start, fails an update, or its signing key changes, until you re-enable the
   stock handler. Both routes affect the current user only (`--user 0` for adb);
