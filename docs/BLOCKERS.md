@@ -22,6 +22,125 @@ host Python app/runtime separately.
 
 ## Open
 
+### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
+
+The safe half of Stage 2 exists in `desktop/gatepath/`: `mac_pin_policy`,
+`mac_pin_journal`, `nm_profile_pin` and `nm_gio_transport`, `mac_pin_recovery`,
+`mac_pin_session`, and `app_settings` (`mac_pin_enabled` defaults to False).
+`tests/test_mac_pin_unreachable.py` makes sure nothing in the app or UI can
+reach it. The only evidence is fake-NM unit tests and a GLib-variant
+round-trip. **It is unverified on real NetworkManager and on real hardware.**
+Design: `docs/superpowers/plans/2026-12-04-desktop-mac-privacy.md`, Stage 2.
+
+Gates before any code path may call it:
+
+1. An unprivileged hwsim crash matrix: kill the app at each step (after the
+   journal write, after the pin, after launch, during the handoff). Recovery
+   on the next start must leave no pin behind, and the on-disk profile file
+   must stay byte-identical.
+2. Physical cards: iwlwifi, one Atheros and one MediaTek or Realtek, on the
+   oldest supported NetworkManager, with zero leftover pins after each run.
+3. One real portal that binds sign-in to the MAC must survive the handoff with
+   a `random` profile.
+4. Confirm on a real NetworkManager the semantics we are relying on but have
+   NOT seen documented:
+   - whether an in-memory `Update2` (`IN_MEMORY | NO_REAPPLY`) on the active
+     profile causes a reassociation;
+   - what happens to an in-memory change when NetworkManager restarts;
+   - whether the revert procedure (re-send the full settings with
+     `assigned-mac-address` restored or removed) is accepted for every open
+     profile shape;
+   - the polkit action and default that apply to a user session calling
+     `Update2` on a system profile;
+   - whether the `NO_REAPPLY` flag (which only stops zone and metered reapply)
+     keeps the live link untouched when the MAC setting changes in memory;
+   - the in-flight `Update2` race: whether, and for how long, an `Update2`
+     whose client call timed out (5 s) can still be applied later. The design
+     treats such a pin as **possibly pinned**, never "never pinned", and keeps
+     reverting it (bounded retries, then startup recovery); real NM timing
+     decides whether the retries are enough;
+   - that an in-memory `Update2` sets the profile's `Unsaved` flag (`Flags`
+     bit `0x1`). Disk-save detection rests on this assumption. If NM does not
+     set it, every revert would look like "saved to disk". The code no longer
+     claims that: `pin()` records whether the flag was seen after our own
+     pin, and without that a revert returns `UNSAVED_FLAG_UNRELIABLE`
+     (no write, entry kept) instead of `PIN_PERSISTED`. `pin()` compares
+     Unsaved before and after its own write, and re-reads once after a short
+     pause. **This is the verification gate.** If real NM never sets Unsaved
+     on an `IN_MEMORY` update, EVERY pin ends the same way: each revert
+     reports `UNSAVED_FLAG_UNRELIABLE`, the session stops after two in a row
+     and emits `WARN_PIN_MAY_PERSIST` ("pin possibly still active until
+     reboot"), recovery keeps the entry (`FLAG_UNRELIABLE`) until the next
+     boot, and the profile cannot be pinned again until then. Stage 2 must
+     stay unwired until this is confirmed.
+5. Before wiring, the portal's transient unit must not be able to write
+   `~/.config/gatepath` or `~/.local/state/gatepath` (for example
+   `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
+   `spawn.rs`). Today it runs as the user with full home access, so a
+   compromised portal process could turn the setting on or plant journal
+   entries. This is a Rust helper change and is not part of this work.
+6. Before wiring, the journal needs an advisory lock (`fcntl.flock`) held for
+   every read-modify-write and for the pin's lifetime, and recovery must skip
+   entries whose lock is held. Without it two Gatepath instances of the same
+   user (two logins on separate session buses) share the journal, and one
+   instance's startup recovery would revert the other's live pin.
+7. The NM calls block (5 s timeout each, about ten per read); the wiring must
+   run them in a worker thread with an overall time bound, never on the GTK
+   main loop.
+
+How long a leftover pin lasts: an in-memory pin lasts until the next
+successful revert, the next app start (journal recovery runs only then), or a
+reboot. A pin that another tool SAVED TO DISK during the pin window survives
+reboots until the user resets the profile; Gatepath reports it
+(`PIN_PERSISTED` / `WARN_SAVED_TO_DISK`) and never edits disk. Turning the
+setting off does NOT remove a pin that is already in place.
+
+BEFORE-WIRING checklist (all required before any code path may call Stage 2):
+
+- Never save a partial journal after a read problem: use `record_pin`
+  before a pin (anything but `OK` means no pin) and `recover_from_file` for
+  recovery (it writes back only a clean read).
+- Refuse to pin a profile that already has a journal entry: feed
+  `profile_journaled` into `decide_pin` (it has no default) and map
+  `record_pin` through `journal_event`. `Journal.with_entry` also refuses,
+  so an older pin that may still land is never left unrecorded.
+- Show "journal unreadable" and "journal full" (`WARN_JOURNAL`, and
+  `record_pin`'s path) to the user, with the reset: `reset_journal` moves
+  the file aside to `<name>.bad-<stamp>` and never deletes it. The pin path
+  keeps refusing until the reset.
+- Show `WARN_DIRECTORY_NOT_PRIVATE` (the directory and its mode, from
+  `record_pin` or `recover_from_file`'s `blocked`) WITHOUT the reset advice:
+  the fix is the directory mode. Group write is accepted only for the
+  user's own private group (Debian/Ubuntu umask 002); a shared group or
+  world write is refused.
+- Show `WARN_PROFILE_HAS_ENTRY` and `WARN_PIN_MAY_PERSIST` to the user;
+  neither is silent.
+- Re-run recovery after the 10-minute `KEPT_PENDING` window and for
+  entries the session ABANDONED, not only at app start. Today recovery runs
+  only at app start; until this is wired, a pending or abandoned entry waits
+  for the next start (or is dropped at the next boot).
+- Pass the same `PinClock` (`SYSTEM_CLOCK`, `CLOCK_BOOTTIME`) to the
+  session (`step_at`) and to recovery.
+- Keep `Gio.DBusCallFlags.NONE` on every NM call; never
+  `ALLOW_INTERACTIVE_AUTHORIZATION` (no polkit prompts from a background
+  pin).
+- Never put an exception object itself in a log line: log its type and the
+  D-Bus error name only (`log_nm_error`); messages can echo profile contents.
+- Hold an `flock` on the journal for every read-modify-write and the pin's
+  lifetime; run all NM work in one serial worker thread with an overall time
+  limit, never on the GTK main loop.
+- Re-check the opt-in setting immediately before each pin, and revert live
+  pins when the setting is turned off.
+- Confirm on real NetworkManager that an `Update2` sent without secrets
+  keeps the stored secrets (only open profiles are pinned today, but a
+  profile can gain secrets between the read and the write).
+- The portal's transient unit must not be able to write the app's config or
+  state directories (gate 5).
+- Never log a `PinSource`, journal entry or recovery result beyond the
+  status enums (their reprs already hide the MAC, UUID and boot id).
+- Confirm the D-Bus error names treated as definite rejections
+  (`NMRejected`) against a real polkit denial.
+
 ### Known limitation — secured captive networks are not supported
 
 `connectivity.rs` re-associates **open** SSIDs only (`key_mgmt=NONE`), which is

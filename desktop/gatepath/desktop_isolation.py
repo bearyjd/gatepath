@@ -22,10 +22,11 @@ pattern). The dasbus signal subscription is imported lazily inside the
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Optional, Protocol, Union, runtime_checkable
+from typing import Iterator, Optional, Protocol, Union, runtime_checkable
 
 from gatepath.netns_client import (
     LaunchPortalRefused,
@@ -229,6 +230,26 @@ class DesktopIsolation:
         process environment at the call boundary and forwarded to the helper
         (DESK-004). This orchestrator stays pure — it does not read
         ``os.environ`` itself.
+
+        Equivalent to :py:meth:`engage_setup` followed by
+        :py:meth:`engage_launch`; the split exists so a caller can act between
+        the two stages (the not-yet-wired Stage 2 MAC pin).
+        """
+        setup_result = self.engage_setup(interface_name)
+        if isinstance(setup_result, EngageRefused):
+            return setup_result
+        return self.engage_launch(
+            portal_url,
+            setup_result,
+            wayland_display=wayland_display,
+            x_display=x_display,
+            x_authority=x_authority,
+        )
+
+    def engage_setup(self, interface_name: str) -> Union[SetupSuccess, EngageRefused]:
+        """Stage 1 of :py:meth:`engage`: subscribe, then helper.SetupCaptive.
+
+        A refusal releases the subscription; nothing needs tearing down.
         """
         self._exit_event.clear()
         self._cancel_event.clear()
@@ -249,7 +270,52 @@ class DesktopIsolation:
                 stage="setup",
             )
         assert isinstance(setup_result, SetupSuccess)
+        return setup_result
 
+    @contextlib.contextmanager
+    def engage_staged(
+        self, interface_name: str
+    ) -> Iterator[Union[SetupSuccess, EngageRefused]]:
+        """:py:meth:`engage_setup` for a caller that acts between the stages.
+
+        Yields the setup result. If setup succeeded and ANY exception
+        (including ``BaseException``) leaves the block, the netns is torn down
+        with :py:meth:`disengage` and the exception propagates. A normal exit
+        leaves the netns up for :py:meth:`engage_launch` (and its refusal
+        contract: the caller disengages).
+        """
+        setup = self.engage_setup(interface_name)
+        if isinstance(setup, EngageRefused):
+            yield setup
+            return
+        try:
+            yield setup
+        except BaseException:
+            self._teardown_between_stages()
+            raise
+
+    def _teardown_between_stages(self) -> None:
+        """Best effort: never replaces the exception already propagating."""
+        try:
+            result = self.disengage()
+        except Exception as exc:  # noqa: BLE001 - the original error must win
+            logger.error("teardown after a failure between stages raised: %s", type(exc).__name__)
+            return
+        if isinstance(result, DisengageRefused):
+            logger.error("teardown after a failure between stages refused: %s", result.reason)
+
+    def engage_launch(
+        self,
+        portal_url: str,
+        setup_result: SetupSuccess,
+        *,
+        wayland_display: str = "",
+        x_display: str = "",
+        x_authority: str = "",
+    ) -> EngageResult:
+        """Stage 2 of :py:meth:`engage`: helper.LaunchPortal after a
+        successful :py:meth:`engage_setup`. On refusal the netns stays up and
+        the caller MUST :py:meth:`disengage`."""
         launch_result = self._client.launch_portal(
             portal_url,
             wayland_display=wayland_display,
