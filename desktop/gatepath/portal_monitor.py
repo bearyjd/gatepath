@@ -9,8 +9,11 @@ polling Monitor class which accepts an injectable probe_fn callable.
 
 from __future__ import annotations
 
+import enum
 import logging
 import threading
+import time
+from dataclasses import dataclass
 from typing import Callable, Optional, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
@@ -268,29 +271,121 @@ class DbusNMConnectivitySignals:
         return _DbusSubscription()
 
 
+class CaptiveState(enum.Enum):
+    """What one NM lookup could establish about the Wi-Fi devices."""
+
+    CAPTIVE = "captive"
+    NOT_CAPTIVE = "not_captive"
+    # NM unreachable, a property read failed, or no Wi-Fi device is visible
+    # (the helper's PHY move takes it away from the host). Proves nothing.
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class CaptiveReading:
+    """One immutable NM lookup result.
+
+    *interface* names the captive device (``CAPTIVE`` only). *clear* holds the
+    Wi-Fi devices that are present and that NM read as not captive; only those
+    count toward re-arming the gate.
+    """
+
+    state: CaptiveState
+    interface: Optional[str] = None
+    clear: frozenset[str] = frozenset()
+
+
+_UNKNOWN_READING = CaptiveReading(CaptiveState.UNKNOWN)
+
+# NM keeps reporting PORTAL for a while after sign-in or dismissal, so a
+# device must read not-captive this many times in a row to re-arm.
+_REARM_AFTER = 2
+# Seconds after a session was last seen active during which NM cannot trigger.
+_COOLDOWN_SECONDS = 60.0
+
+
 class NMRetriggerGate:
-    """Rising-edge detector for NM's per-device ``PORTAL`` verdict.
+    """Decides when NM's per-device ``PORTAL`` verdict may trigger a window.
 
     NM keeps reporting PORTAL after the user signs in or dismisses the window,
     until its own re-probe, while Gatepath's probe already says 204. Firing on
-    every observation would reopen a window on every signal or poll tick. The
-    gate fires once per PORTAL episode of an interface and re-arms when NM
-    reports no captive interface. Consequence: closing the window without
-    signing in does not reopen it until NM leaves PORTAL (reconnect); the
-    probe path is unaffected and still opens it whenever the probe sees a
-    portal. Thread-safe: workers of both monitors may call it.
+    every observation would reopen a window on every signal or poll tick, and
+    each open moves the radio again. So:
+
+    - An interface triggers once; the episode is spent only when the launcher
+      reports a window actually opened (:py:meth:`consume`).
+    - A spent interface re-arms only after ``rearm_after`` consecutive
+      readings in which NM saw that device present and not captive. An
+      ``UNKNOWN`` reading (NM unreachable, device absent) never re-arms and
+      resets the streak.
+    - No trigger within ``cooldown`` seconds of the last time a session was
+      seen active (:py:meth:`note_session_active`).
+
+    Consequence: closing the window without signing in does not reopen it
+    until NM reports the device not captive on two consecutive checks after
+    the cooldown; the probe path is unaffected. Thread-safe.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        rearm_after: int = _REARM_AFTER,
+        cooldown: float = _COOLDOWN_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._lock = threading.Lock()
-        self._latched: Optional[str] = None
+        self._rearm_after = rearm_after
+        self._cooldown = cooldown
+        self._clock = clock
+        self._latched: frozenset[str] = frozenset()
+        self._clear_streak: dict[str, int] = {}
+        self._pending: Optional[str] = None
+        self._last_active: Optional[float] = None
 
-    def observe(self, interface: Optional[str]) -> bool:
-        """Record NM's current captive interface; True iff newly captive."""
+    def observe(self, reading: CaptiveReading) -> Optional[str]:
+        """Record *reading*; return the interface that may trigger now, if any."""
         with self._lock:
-            fresh = interface is not None and interface != self._latched
-            self._latched = interface
-            return fresh
+            if reading.state is CaptiveState.UNKNOWN:
+                self._clear_streak = {}
+                return None
+            streaks = {i: self._clear_streak.get(i, 0) + 1 for i in reading.clear}
+            self._clear_streak = streaks
+            self._latched = frozenset(
+                i for i in self._latched if streaks.get(i, 0) < self._rearm_after
+            )
+            iface = reading.interface
+            if (
+                reading.state is not CaptiveState.CAPTIVE
+                or iface is None
+                or iface in self._latched
+                or self._cooling_down()
+            ):
+                return None
+            self._pending = iface
+            return iface
+
+    def consume(self) -> None:
+        """The launcher opened a window for the pending interface: spend it."""
+        with self._lock:
+            if self._pending is not None:
+                self._latched = self._latched | {self._pending}
+                self._pending = None
+            self._last_active = self._clock()
+
+    def suppress(self, interface: str) -> None:
+        """Spend *interface* without a pending trigger (the probe found it)."""
+        with self._lock:
+            self._latched = self._latched | {interface}
+
+    def note_session_active(self) -> None:
+        with self._lock:
+            self._last_active = self._clock()
+
+    def _cooling_down(self) -> bool:
+        return (
+            self._last_active is not None
+            and self._clock() - self._last_active < self._cooldown
+        )
 
 
 def with_nm_portal_fallback(
@@ -298,37 +393,60 @@ def with_nm_portal_fallback(
     lookup: "CaptiveInterfaceLookup",
     fallback_url: str,
     gate: Optional[NMRetriggerGate] = None,
+    *,
+    is_session_active: Callable[[], bool] = lambda: False,
+    vpn_active: Optional[Callable[[], bool]] = None,
 ) -> Callable[[], Optional[str]]:
     """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict also triggers.
 
     The HTTP probe runs in the host netns and follows the host's routes: behind
     a full-tunnel VPN or kill switch it errors or reaches the internet (204),
-    so it reports no portal. NM's ``Ip4Connectivity`` for the Wi-Fi device is
-    unaffected. When the probe finds nothing but *lookup* names a newly captive
-    interface (see :py:class:`NMRetriggerGate`), report *fallback_url* (the
-    plain check URL; in helper mode the netns WebView opens it inside the
-    netns, where the portal intercepts it). A lookup failure is treated as
-    unknown: it neither triggers nor re-arms. A probe URL always wins, and
-    latches the interface so NM's stale PORTAL does not retrigger afterwards.
+    so it reports no portal. The working assumption (hypothesis H1, NOT yet
+    validated on real hardware) is that NM's ``Ip4Connectivity`` for the Wi-Fi
+    device still says ``PORTAL`` in that situation. When the probe finds
+    nothing but *lookup* names a captive interface that *gate* allows (see
+    :py:class:`NMRetriggerGate`), report *fallback_url* as an
+    :py:class:`NMTriggeredUrl` (the plain check URL; in helper mode the netns
+    WebView opens it inside the netns, where the portal intercepts it).
+
+    While a session is active nothing is looked up or triggered, and the gate
+    is told so (its cooldown). An ``UNKNOWN`` reading, or a lookup exception,
+    neither triggers nor re-arms. A probe URL always wins, and suppresses the
+    interface so NM's stale PORTAL does not retrigger afterwards.
     """
     gate = gate or NMRetriggerGate()
 
     def _probe() -> Optional[str]:
         url = probe_fn()
+        if is_session_active():
+            gate.note_session_active()
+            return url
         try:
-            iface = lookup.get_captive_interface()
+            reading = lookup.read_captive_state()
         except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
             logger.debug("NM captive lookup failed: %s", exc)
             return url
-        fresh = gate.observe(iface)
-        if url is not None:
+        if not isinstance(reading, CaptiveReading):
             return url
-        if fresh:
-            logger.info("NM flags %s captive while the probe found no portal", iface)
-            return fallback_url
-        return None
+        if url is not None:
+            if reading.state is CaptiveState.CAPTIVE and reading.interface:
+                gate.suppress(reading.interface)
+            return url
+        iface = gate.observe(reading)
+        if iface is None or (vpn_active is not None and not vpn_active()):
+            return None
+        logger.info("NM flags %s captive while the probe found no portal", iface)
+        return NMTriggeredUrl(fallback_url)
 
     return _probe
+
+
+class NMTriggeredUrl(str):
+    """A portal URL reported because of NM's verdict, not the HTTP probe.
+
+    Travels through the monitor unchanged; the launcher uses the type to know
+    the open must stay inside the helper's netns.
+    """
 
 
 def _make_probe_fn(probe_url: Optional[str] = None) -> Callable[[], Optional[str]]:
@@ -360,6 +478,11 @@ class CaptiveInterfaceLookup(Protocol):
     def get_captive_interface(self) -> Optional[str]:
         ...
 
+    def read_captive_state(self) -> "CaptiveReading":
+        """Tri-state view for the NM trigger: absent or unreadable devices
+        are ``UNKNOWN``, never ``NOT_CAPTIVE``."""
+        ...
+
 
 class NMCaptiveInterfaceLookup:
     """Production captive-interface lookup via NetworkManager over dasbus.
@@ -373,6 +496,10 @@ class NMCaptiveInterfaceLookup:
         self._proxy = None
 
     def get_captive_interface(self) -> Optional[str]:
+        reading = self.read_captive_state()
+        return reading.interface if reading.state is CaptiveState.CAPTIVE else None
+
+    def read_captive_state(self) -> CaptiveReading:
         try:
             if self._proxy is None:
                 from dasbus.connection import SystemMessageBus  # noqa: PLC0415
@@ -385,25 +512,38 @@ class NMCaptiveInterfaceLookup:
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("NetworkManager unreachable: %s", exc)
-            return None
+            return _UNKNOWN_READING
 
         try:
             device_paths = self._proxy.GetDevices()
         except Exception as exc:  # noqa: BLE001
             logger.warning("NM GetDevices failed: %s", exc)
-            return None
+            return _UNKNOWN_READING
 
+        captive: Optional[str] = None
+        clear: set[str] = set()
+        unknown = False
         for path in device_paths:
-            iface = _check_device_for_captive(path)
-            if iface is not None:
-                return iface
-        return None
+            reading = _read_device(path)
+            if reading is None:  # not a Wi-Fi device
+                continue
+            if reading.state is CaptiveState.CAPTIVE and captive is None:
+                captive = reading.interface
+            elif reading.state is CaptiveState.NOT_CAPTIVE:
+                clear |= reading.clear
+            elif reading.state is CaptiveState.UNKNOWN:
+                unknown = True
+        if captive is not None:
+            return CaptiveReading(CaptiveState.CAPTIVE, captive, frozenset(clear))
+        # No visible Wi-Fi device (absent) or any unreadable one proves nothing.
+        if unknown or not clear:
+            return _UNKNOWN_READING
+        return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset(clear))
 
 
-def _check_device_for_captive(device_path: str) -> Optional[str]:
-    """Inspect one NM Device object. Returns the interface name iff the
-    device is a WiFi device flagged `NM_CONNECTIVITY_PORTAL`. Returns
-    ``None`` otherwise (wrong device type, not captive, lookup error)."""
+def _read_device(device_path: str) -> Optional[CaptiveReading]:
+    """Read one NM Device object. ``None`` for a non-Wi-Fi device (ignored);
+    ``UNKNOWN`` when the device cannot be read."""
     try:
         from dasbus.connection import SystemMessageBus  # noqa: PLC0415
 
@@ -417,17 +557,28 @@ def _check_device_for_captive(device_path: str) -> Optional[str]:
             return None
         # NB: bare `Connectivity` does not exist on this interface (see the
         # module-level constant comment) — reading it raises InvalidArgs on
-        # real NetworkManager >=1.16, which is swallowed by the except below
-        # and silently returns None. Must read `Ip4Connectivity`.
-        if device.Ip4Connectivity != NM_CONNECTIVITY_PORTAL:
-            return None
+        # real NetworkManager >=1.16, which is caught below and read as
+        # UNKNOWN. Must read `Ip4Connectivity`.
+        captive = device.Ip4Connectivity == NM_CONNECTIVITY_PORTAL
         iface = device.Interface
-        if isinstance(iface, str) and iface:
-            return iface
-        return None
+        if not isinstance(iface, str) or not iface:
+            return _UNKNOWN_READING
+        if captive:
+            return CaptiveReading(CaptiveState.CAPTIVE, iface, frozenset())
+        return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({iface}))
     except Exception as exc:  # noqa: BLE001
         logger.debug("NM device %s lookup failed: %s", device_path, exc)
-        return None
+        return _UNKNOWN_READING
+
+
+def _check_device_for_captive(device_path: str) -> Optional[str]:
+    """Inspect one NM Device object. Returns the interface name iff the
+    device is a WiFi device flagged `NM_CONNECTIVITY_PORTAL`. Returns
+    ``None`` otherwise (wrong device type, not captive, lookup error)."""
+    reading = _read_device(device_path)
+    if reading is not None and reading.state is CaptiveState.CAPTIVE:
+        return reading.interface
+    return None
 
 
 def start_nm_monitor(
@@ -436,6 +587,9 @@ def start_nm_monitor(
     *,
     signals_factory: Optional[Callable[[], NMConnectivitySignals]] = None,
     captive_lookup: Optional[CaptiveInterfaceLookup] = None,
+    gate: Optional[NMRetriggerGate] = None,
+    is_session_active: Callable[[], bool] = lambda: False,
+    vpn_active: Optional[Callable[[], bool]] = None,
 ) -> "Monitor | NMSignalMonitor":
     """Start a captive-portal monitor, preferring the event-driven NM path.
 
@@ -473,7 +627,12 @@ def start_nm_monitor(
     probe_fn = _make_probe_fn(probe_url)
     if captive_lookup is not None:
         probe_fn = with_nm_portal_fallback(
-            probe_fn, captive_lookup, probe_url or CONNECTIVITY_CHECK_URL
+            probe_fn,
+            captive_lookup,
+            probe_url or CONNECTIVITY_CHECK_URL,
+            gate,
+            is_session_active=is_session_active,
+            vpn_active=vpn_active,
         )
 
     try:

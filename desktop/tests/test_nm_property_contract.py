@@ -205,3 +205,83 @@ def test_full_lookup_picks_captive_device_using_ip4_connectivity(monkeypatch: py
     result = lookup.get_captive_interface()
 
     assert result == "wlan0"
+
+
+def _lookup_over(devices: dict[str, _FakeNMDeviceProxy], monkeypatch_get_devices=None):
+    """Install fake dasbus with *devices* behind a root proxy and return the
+    production lookup. ``monkeypatch_get_devices`` overrides GetDevices."""
+    from gatepath.portal_monitor import NMCaptiveInterfaceLookup
+
+    _install_fake_dasbus(devices)
+    module = sys.modules["dasbus.connection"]
+    root_proxy = MagicMock()
+    root_proxy.GetDevices.return_value = list(devices)
+    if monkeypatch_get_devices is not None:
+        root_proxy.GetDevices.side_effect = monkeypatch_get_devices
+    original = module.SystemMessageBus.get_proxy
+
+    def _get_proxy(self, service_name, object_path, interface_name):  # type: ignore[no-untyped-def]
+        if object_path == "/org/freedesktop/NetworkManager":
+            return root_proxy
+        return original(self, service_name, object_path, interface_name)
+
+    module.SystemMessageBus.get_proxy = _get_proxy  # type: ignore[method-assign]
+    return NMCaptiveInterfaceLookup()
+
+
+def _wifi(connectivity: int, iface: str = "wlan0") -> _FakeNMDeviceProxy:
+    return _FakeNMDeviceProxy(
+        DeviceType=NM_DEVICE_TYPE_WIFI, Ip4Connectivity=connectivity, Interface=iface
+    )
+
+
+def test_read_state_present_and_not_captive_is_not_captive() -> None:
+    from gatepath.portal_monitor import CaptiveState
+
+    reading = _lookup_over({"/d/0": _wifi(4)}).read_captive_state()
+
+    assert reading.state is CaptiveState.NOT_CAPTIVE
+    assert reading.clear == frozenset({"wlan0"})
+
+
+def test_read_state_device_absent_is_unknown_not_not_captive() -> None:
+    """The helper's PHY move removes wlan0 from the host: that must not read
+    as 'NM left PORTAL'."""
+    from gatepath.portal_monitor import CaptiveState
+
+    eth = _FakeNMDeviceProxy(DeviceType=1, Ip4Connectivity=4, Interface="eth0")
+    reading = _lookup_over({"/d/0": eth}).read_captive_state()
+
+    assert reading.state is CaptiveState.UNKNOWN
+
+
+def test_read_state_get_devices_failure_is_unknown() -> None:
+    from gatepath.portal_monitor import CaptiveState
+
+    def boom():  # type: ignore[no-untyped-def]
+        raise RuntimeError("NM gone")
+
+    reading = _lookup_over({}, boom).read_captive_state()
+
+    assert reading.state is CaptiveState.UNKNOWN
+
+
+def test_read_state_unreadable_device_is_unknown() -> None:
+    from gatepath.portal_monitor import CaptiveState
+
+    broken = _FakeNMDeviceProxy(DeviceType=NM_DEVICE_TYPE_WIFI, Interface="wlan0")
+    reading = _lookup_over({"/d/0": broken}).read_captive_state()
+
+    assert reading.state is CaptiveState.UNKNOWN
+
+
+def test_read_state_captive_device_reports_interface() -> None:
+    from gatepath.portal_monitor import CaptiveState
+
+    reading = _lookup_over(
+        {"/d/0": _wifi(NM_CONNECTIVITY_PORTAL), "/d/1": _wifi(4, "wlan1")}
+    ).read_captive_state()
+
+    assert reading.state is CaptiveState.CAPTIVE
+    assert reading.interface == "wlan0"
+    assert reading.clear == frozenset({"wlan1"})

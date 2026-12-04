@@ -16,6 +16,8 @@ import pytest
 
 from gatepath.portal_monitor import (
     CaptiveInterfaceLookup,
+    CaptiveReading,
+    CaptiveState,
     NMSignalMonitor,
     start_nm_monitor,
     with_nm_portal_fallback,
@@ -24,41 +26,47 @@ from gatepath.portal_monitor import (
 CHECK_URL = "http://check.example/"
 
 
+def _VPN() -> bool:
+    return True
+
+
 class _Lookup(CaptiveInterfaceLookup):
     def __init__(self, interface: Optional[str] = None, *, raises: bool = False) -> None:
         self._interface = interface
         self._raises = raises
         self.calls = 0
 
-    def get_captive_interface(self) -> Optional[str]:
+    def read_captive_state(self) -> CaptiveReading:
         self.calls += 1
         if self._raises:
             raise RuntimeError("NM unreachable")
-        return self._interface
+        if self._interface is None:
+            return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({"wlan0"}))
+        return CaptiveReading(CaptiveState.CAPTIVE, self._interface, frozenset())
 
 
 def test_probe_url_wins_over_the_nm_fallback() -> None:
     fn = with_nm_portal_fallback(
-        lambda: "http://portal.example/login", _Lookup("wlan0"), CHECK_URL
+        lambda: "http://portal.example/login", _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN
     )
 
     assert fn() == "http://portal.example/login"
 
 
 def test_probe_none_and_nm_portal_returns_check_url() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN)
 
     assert fn() == CHECK_URL
 
 
 def test_probe_none_and_nm_not_captive_returns_none() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup(None), CHECK_URL)
+    fn = with_nm_portal_fallback(lambda: None, _Lookup(None), CHECK_URL, vpn_active=_VPN)
 
     assert fn() is None
 
 
 def test_lookup_failure_is_swallowed() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup(raises=True), CHECK_URL)
+    fn = with_nm_portal_fallback(lambda: None, _Lookup(raises=True), CHECK_URL, vpn_active=_VPN)
 
     assert fn() is None
 
@@ -67,7 +75,7 @@ def test_probe_exception_still_propagates_to_monitor() -> None:
     def boom() -> Optional[str]:
         raise RuntimeError("probe blew up")
 
-    fn = with_nm_portal_fallback(boom, _Lookup("wlan0"), CHECK_URL)
+    fn = with_nm_portal_fallback(boom, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN)
 
     with pytest.raises(RuntimeError):
         fn()
@@ -103,6 +111,7 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
         probe_url="http://127.0.0.1:1/",
         signals_factory=lambda: signals,
         captive_lookup=_Lookup("wlan0"),
+        vpn_active=_VPN,
     )
     try:
         assert isinstance(monitor, NMSignalMonitor)
