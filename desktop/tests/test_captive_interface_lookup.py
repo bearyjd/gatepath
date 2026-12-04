@@ -13,6 +13,8 @@ from gatepath.portal_monitor import (
     NM_CONNECTIVITY_PORTAL,
     NM_DEVICE_TYPE_WIFI,
     CaptiveInterfaceLookup,
+    CaptiveReading,
+    CaptiveState,
 )
 
 
@@ -26,6 +28,11 @@ class FakeCaptiveLookup(CaptiveInterfaceLookup):
     def get_captive_interface(self) -> Optional[str]:
         self.calls += 1
         return self._interface
+
+    def read_captive_state(self) -> CaptiveReading:
+        if self._interface is None:
+            return CaptiveReading(CaptiveState.UNKNOWN)
+        return CaptiveReading(CaptiveState.CAPTIVE, self._interface)
 
 
 def test_protocol_runtime_check_accepts_compatible_object() -> None:

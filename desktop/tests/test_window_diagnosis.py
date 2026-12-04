@@ -22,7 +22,11 @@ from gatepath.diag.report import (
     RecommendedAction,
     VpnBlocking,
 )
-from gatepath.portal_monitor import CaptiveInterfaceLookup
+from gatepath.portal_monitor import (
+    CaptiveInterfaceLookup,
+    CaptiveReading,
+    CaptiveState,
+)
 from gatepath.window import (
     _begin_diagnostics_run,
     resolve_interface_name,
@@ -36,6 +40,11 @@ class _StubLookup(CaptiveInterfaceLookup):
 
     def get_captive_interface(self) -> Optional[str]:
         return self._interface
+
+    def read_captive_state(self) -> CaptiveReading:
+        if self._interface is None:
+            return CaptiveReading(CaptiveState.UNKNOWN)
+        return CaptiveReading(CaptiveState.CAPTIVE, self._interface)
 
 
 # ── resolve_interface_name ─────────────────────────────────────────────

@@ -660,11 +660,91 @@ only in debug builds and is stripped from release, like every other
   rather than through an active full-tunnel VPN.
 - If TorGuard, Mullvad, or a Tailscale exit-node is active, the portal page may not load
   at all (the VPN's far end probably can't reach the portal's local-network gateway).
-- **Mitigation:** Gatepath detects active VPN interfaces and warns the user before
-  opening the portal window.
-- **Mitigation:** Gatepath reads the portal URL from NetworkManager (which probes
-  independently of the routing table) rather than doing its own probe, so detection
-  works even when the VPN is up.
+- **Mitigation:** Gatepath detects active VPN interfaces. When the portal opens in the
+  in-process WebView it shows a warning banner at that point; on the netns-helper path
+  the portal window is route-confined and no banner is shown.
+- **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
+  behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
+  per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
+  therefore also used, but only to **offer** a window, and only when all of these
+  hold: the netns helper is available, a VPN interface is detected (no widening for
+  non-VPN users; with no VPN no NM lookup is made at all), no session is active, and
+  the gate allows it. The offer is an in-window banner with fixed text ("Sign-in page
+  detected behind your VPN. Open it in the isolated window?") and an explicit "Open"
+  button; **nothing engages the helper until the user clicks**. An unanswered prompt
+  expires after 120 s and counts as a decline. An NM-triggered open never falls back
+  to an in-process WebView: if the helper is unavailable or refuses it shows the VPN
+  banner and stops.
+- **NM trigger bounds (exact):** one offer in flight at a time; every outcome is
+  bound to its own offer id, so a late report cannot clear a newer offer. After a
+  window opens the interface is spent. A spent interface is released when any of:
+  NM reads that device `FULL` (connectivity 4) on two consecutive checks (UNKNOWN,
+  NONE, LIMITED, an unreachable NM or an absent device, e.g. the Wi-Fi device moved
+  into the helper's netns, never count and reset the streak); its active connection
+  changes (a hash of the connection UUID is compared; neither the UUID nor the SSID
+  is logged); the device goes `DISCONNECTED` then `ACTIVATED`; the VPN goes away
+  (so a later captive network B on the same interface is offered); or 30 minutes
+  pass, so event-driven mode, which only checks on global state changes, cannot
+  latch an interface forever. None of this bypasses the limits below. No offer within
+  60 s after a session was last seen active or an open; a dismissed or refused offer
+  starts a 300 s cooldown (global, because a refusal is usually systemic: helper or
+  policy); 3 declines for one interface within the rolling hour stop that interface
+  (one WARNING), and re-arming does **not** reset that count, so a network cannot
+  clear it by faking `FULL`. A probe-path session racing an offer, or an offer whose
+  VPN or NM `PORTAL` verdict is gone when the user clicks, is skipped: not a decline,
+  no budget spent, and a neutral notice ("The sign-in page is no longer detected.")
+  is shown instead of the VPN warning. The check made at click time (VPN still up,
+  NM still naming the *offered* interface, which is the one engaged) does blocking
+  D-Bus and VPN work, so it runs on a worker thread with a 5 s timeout; a timeout
+  counts as skipped. **Hard cap: at most 4 NM-triggered attempts (opened or
+  declined) per rolling hour**, however often NM flaps; at the cap the trigger is
+  suppressed with one WARNING until an attempt ages out. Each attempt that engages
+  the helper needed a user click.
+- **Exact bookkeeping:**
+  - A successful open (`consume`) resets the strike count of that interface and
+    connection and starts the 60 s cooldown. Strikes are keyed by (interface,
+    hashed connection), so declines on network A do not block network B on the same
+    interface; the hourly cap still bounds the total.
+  - The post-teardown cooldown starts when the session ends: the window reports the
+    close, which matters in event-driven mode where nothing observes the gate during
+    a session.
+  - Skipped offers (a session raced the offer, the offer was no longer valid when
+    clicked, or the click-time check failed or timed out) spend no budget and are not
+    strikes, but they need a click and start a 30 s skip cooldown so the banner
+    cannot be offered again instantly. A timed-out or failed check shows "Could not
+    confirm the sign-in page; try again.", distinct from "The sign-in page is no
+    longer detected.". Closing the window while a check is running resolves the offer
+    once and a late result engages nothing.
+  - Strikes are keyed by (interface, hashed connection). When the connection token is
+    unreadable the strike matches every connection of that interface (and an
+    unreadable reading counts all of the interface's strikes), so flipping the
+    token's readability cannot evade them.
+  - The session-end hook runs after the helper has been disengaged, so the 60 s
+    cooldown starts when the radio is back.
+  - Re-arming needs two `FULL` readings at least 5 s apart, so a burst of
+    `StateChanged` signals cannot re-arm instantly.
+  - Every outcome is reported against its own offer id. Any exception on the click
+    path is logged, reported as a decline and shown as the VPN warning. The
+    in-flight mark is cleared by the offer's report; only if no report ever arrives
+    (for example the offer is dropped before the window sees it) does it fall back
+    to its 5-minute safety expiry.
+- **Audit field `vpn_warning_shown`:** `AUDIT_LOG_SCHEMA.md` defines it on desktop as
+  `true` only if the VPN warning banner was actually shown, and not on the
+  netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
+  so a session opened from an accepted NM prompt on the helper path records
+  `vpn_warning_shown=false`, consistent with every other helper-path session. The
+  fact that the session was NM-triggered is not recorded in the audit entry.
+  **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
+  switch can still hide the portal from detection entirely.**
+- **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM
+  keeps reporting `PORTAL` on the Wi-Fi device while the VPN is up, and (2) a
+  signal arrives to run the check. The monitor subscribes only to the global
+  `StateChanged`, so if NM flips a device's `Ip4Connectivity` to `PORTAL` without a
+  global state change, nothing runs until the next poll (or never, in the
+  event-driven mode). Subscribing per device to `Ip4Connectivity` property changes
+  needs dynamic device add/remove tracking and a live NM to verify, so it is not
+  done. Neither half is verified on real hardware with a VPN client; if
+  NetworkManager itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
 - **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
   Gatepath will remind you of this.
 

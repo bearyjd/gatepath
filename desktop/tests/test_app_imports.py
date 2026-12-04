@@ -106,6 +106,9 @@ class _FakeWindow:
     def is_session_active(self) -> bool:
         return self._active
 
+    def set_session_ended_callback(self, callback) -> None:  # type: ignore[no-untyped-def]
+        self.session_ended = callback
+
 
 class TestStartPortalMonitoring:
     """Unit tests for the app.py wiring seam (no GTK, injected start)."""
@@ -116,7 +119,7 @@ class TestStartPortalMonitoring:
         recorded: dict = {}
         sentinel_monitor = object()
 
-        def fake_start(on_detected, *, probe_url):
+        def fake_start(on_detected, *, probe_url, **_kw):
             recorded["on_detected"] = on_detected
             recorded["probe_url"] = probe_url
             return sentinel_monitor
@@ -133,7 +136,7 @@ class TestStartPortalMonitoring:
 
         captured: dict = {}
 
-        def fake_start(on_detected, *, probe_url):
+        def fake_start(on_detected, *, probe_url, **_kw):
             captured["on_detected"] = on_detected
             return object()
 
@@ -143,12 +146,13 @@ class TestStartPortalMonitoring:
         # without a GTK main loop.
         from gatepath.portal_launcher import PortalLauncher
 
-        def launcher_factory(*, open_portal, is_session_active):
+        def launcher_factory(*, open_portal, is_session_active, **_kw):
             return PortalLauncher(
                 open_portal,
                 is_session_active,
                 detect_vpn=lambda: [],
                 dispatch=lambda cb: cb(),
+                **_kw,
             )
 
         _start_portal_monitoring(
@@ -165,6 +169,37 @@ class TestStartPortalMonitoring:
         # Re-entrancy: a second detection while the session is active is dropped.
         captured["on_detected"]("http://portal.test/login")
         assert len(win.opened) == 1
+
+
+def test_monitoring_wires_one_gate_to_launcher_and_monitor() -> None:
+    """The launcher's on_opened spends the very gate the monitor consults."""
+    from gatepath.app import _start_portal_monitoring
+    from gatepath.portal_monitor import NMRetriggerGate
+
+    seen: dict = {}
+
+    def fake_start(on_detected, *, probe_url, **kw):
+        seen.update(kw)
+        return object()
+
+    def launcher_factory(
+        *, open_portal, is_session_active, on_opened, on_declined, on_skipped
+    ):
+        seen["on_opened"] = on_opened
+        seen["on_declined"] = on_declined
+        seen["on_skipped"] = on_skipped
+        nm = staticmethod(print)
+        return type("L", (), {"on_detected": staticmethod(print), "on_nm_detected": nm})()
+
+    win = _FakeWindow()
+    _start_portal_monitoring(win, None, start=fake_start, launcher_factory=launcher_factory)
+
+    assert isinstance(seen["gate"], NMRetriggerGate)
+    assert seen["on_opened"] == seen["gate"].consume
+    assert seen["on_declined"] == seen["gate"].decline
+    assert seen["on_skipped"] == seen["gate"].release
+    assert callable(seen["on_nm_triggered"])
+    assert seen["is_session_active"] == win.is_session_active
 
 
 def _env_with_desktop_on_path() -> dict:

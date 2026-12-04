@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import dataclasses
+import http.client
 import logging
 import urllib.error
 import urllib.parse
@@ -116,6 +117,11 @@ def probe(
         return ProbeResult(status="error", message=str(exc.reason))
     except OSError as exc:
         logger.warning("Probe OS error for %s: %s", url, exc)
+        return ProbeResult(status="error", message=str(exc))
+    except http.client.HTTPException as exc:
+        # A garbled or truncated reply (BadStatusLine, IncompleteRead) is not an
+        # OSError; a probe that raised would also skip the NM-trigger fallback.
+        logger.warning("Probe protocol error for %s: %s", url, exc)
         return ProbeResult(status="error", message=str(exc))
 
     # Check if the redirect handler caught a 302 without raising HTTPError.

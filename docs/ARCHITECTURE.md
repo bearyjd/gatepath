@@ -81,8 +81,9 @@ If the helper is unavailable, fallback browsing uses the host route:
 1. We read NM's captive connectivity state and configured probe URL.
 2. We enumerate VPN interfaces (`tailscale0`, `tun*`, `wg*`, `ppp*`) and detect
    exit-node mode for Tailscale.
-3. If a full-tunnel VPN is active we show a non-dismissible banner before opening the
-   portal window and recommend pausing the VPN.
+3. If a VPN is active and the portal opens in the in-process (unconfined) WebView, we
+   show a non-dismissible banner and recommend pausing the VPN. On the netns-helper path
+   the portal window is route-confined and no banner is shown.
 
 This is documented honestly to the user in the UI, in [SECURITY_MODEL.md](SECURITY_MODEL.md),
 and at portal-window time.

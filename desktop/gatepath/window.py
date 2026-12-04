@@ -18,6 +18,15 @@ from gatepath.desktop_isolation import (
     wait_result_to_close_reason,
 )
 from gatepath.diag.engine import DiagnosisResult
+from gatepath.nm_prompt import NM_PROMPT_TEXT, NMPromptController
+from gatepath.nm_retrigger_gate import Outcome, OutcomeReport
+from gatepath.vpn_detector import detect_vpn_interfaces
+from gatepath.window_nm import (
+    NM_REFUSAL_TEXT,
+    check_still_valid,
+    run_in_thread,
+    show_notice,
+)
 from gatepath.diag.report import Cause
 from gatepath.diagnosis_runner import run_diagnostics_async
 from gatepath.mac_handoff import (
@@ -40,6 +49,7 @@ from gatepath.portal_session import (
     PortalPhase,
     PortalSession,
     to_confined,
+    with_vpn_warning_shown,
 )
 from gatepath.session_controller import SessionController
 from gatepath.ui.diagnosis_panel import DiagnosisPanel
@@ -52,6 +62,7 @@ logger = logging.getLogger(__name__)
 # a display label that lands in the context and ``VpnBlocking.interface_name``,
 # never a bind target — so a stable placeholder is correct here.
 _DEFAULT_ROUTE_LABEL = "(default route)"
+
 
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
@@ -164,6 +175,8 @@ try:
             isolation: Optional[DesktopIsolation] = None,
             captive_interface_lookup: Optional[CaptiveInterfaceLookup] = None,
             mac_source: Optional[DeviceMacSource] = None,
+            nm_vpn_active: Optional[Callable[[], bool]] = None,
+            nm_run_async: Optional[Callable[..., None]] = None,
         ) -> None:
             super().__init__(application=application)
             self._probe_url = probe_url
@@ -189,6 +202,14 @@ try:
             # session (it can wait ~20 s) is dropped instead of warning inside
             # the next one.
             self._mac_session = 0
+            self._nm_vpn_active = nm_vpn_active or (
+                lambda: bool(detect_vpn_interfaces())
+            )
+            self._nm_run_async = nm_run_async or (
+                lambda work, done: run_in_thread(work, done, lambda: self._alive)
+            )
+            self._session_ended: Callable[[], None] = lambda: None
+            self._defer_session_end = False
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -201,6 +222,20 @@ try:
             self.set_title("Gatepath")
             self.set_default_size(900, 650)
             self._build_ui()
+            # Consent prompt for NM-triggered opens (needs the banner above).
+            self._nm_prompt_ctl = NMPromptController(
+                banner=self._nm_prompt,
+                schedule=GLib.timeout_add_seconds,
+                cancel=GLib.source_remove,
+                is_session_active=self.is_session_active,
+                check_still_valid=lambda offered: check_still_valid(
+                    self._nm_vpn_active, self._captive_interface_lookup, offered
+                ),
+                run_async=self._nm_run_async,
+                open_now=self._nm_open_now,
+                show_notice=lambda text: show_notice(self._vpn_banner, text),
+                show_refusal=self._show_nm_refusal,
+            )
             self.connect("close-request", self._on_close_request)
 
         def _on_close_request(self, _window: object) -> bool:
@@ -209,6 +244,7 @@ try:
             Returns False to let the default close proceed unchanged.
             """
             self._alive = False
+            self._nm_prompt_ctl.cancel_pending(Outcome.DECLINED)
             return False
 
         def _build_ui(self) -> None:
@@ -228,6 +264,13 @@ try:
             self._mac_banner = Adw.Banner()
             self._mac_banner.set_revealed(False)
             toolbar_view.add_top_bar(self._mac_banner)
+
+            # Consent prompt for an NM-triggered open. Fixed text only: nothing
+            # network-controlled (URL, SSID, interface names) is shown here.
+            self._nm_prompt = Adw.Banner(title=NM_PROMPT_TEXT, button_label="Open")
+            self._nm_prompt.set_revealed(False)
+            self._nm_prompt.connect("button-clicked", self._on_nm_prompt_clicked)
+            toolbar_view.add_top_bar(self._nm_prompt)
 
             # Vertical content: the monitoring status page on top, and the
             # diagnosis panel appended below it on the first manual run.
@@ -351,36 +394,115 @@ try:
             session = self._controller.session
             return session is not None and session.phase == PortalPhase.ACTIVE
 
-        def open_portal(self, portal_url: str, active_session: PortalSession) -> None:
+        def open_portal(
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            *,
+            nm_triggered: bool = False,
+            report: Optional[OutcomeReport] = None,
+            nm_interface: Optional[str] = None,
+        ) -> bool:
             """Switch to the portal WebView via the controller.
 
             [active_session] must be in PortalPhase.ACTIVE — the caller
             (controller wiring in app.py) builds it via `to_active()` before
             handing it here. The controller arms its own 10-minute timer.
 
+            *nm_triggered* marks a detection that exists only because a host
+            VPN hid the portal from the HTTP probe. It never engages the
+            helper by itself: it shows a fixed-text consent banner and returns
+            False; only a click on "Open" engages (see
+            ``_on_nm_prompt_clicked``). *report* receives exactly one of
+            ``Outcome.OPENED``, ``Outcome.DECLINED`` (prompt dismissed, helper
+            refused, error) or ``Outcome.SKIPPED`` (a live session exists or the
+            reason for the offer is gone; banners are left alone).
+
+            Returns True iff a portal window was opened by this call.
+            """
+            if nm_triggered:
+                self._nm_prompt_ctl.offer(
+                    portal_url, active_session, report, nm_interface
+                )
+                return False
+            # A probe-path open supersedes any pending NM offer.
+            self._nm_prompt_ctl.cancel_pending(Outcome.SKIPPED)
+            return self._open_portal_now(portal_url, active_session, None)
+
+        def _nm_open_now(self, url, session, report, interface) -> None:  # type: ignore[no-untyped-def]
+            if not self._alive:  # a result after close engages nothing
+                return
+            self._open_portal_now(
+                url, session, report, nm_triggered=True, interface=interface
+            )
+
+        def _on_nm_prompt_clicked(self, banner: object) -> None:
+            self._nm_prompt_ctl.on_clicked(banner)
+
+        def set_session_ended_callback(self, callback: Callable[[], None]) -> None:
+            """Called whenever a portal session closes (cooldown bookkeeping)."""
+            self._session_ended = callback
+
+        def _show_nm_refusal(self, active_session: PortalSession) -> None:
+            self.show_vpn_warning(
+                active_session.vpn_interfaces_detected, NM_REFUSAL_TEXT
+            )
+
+        def _open_portal_now(
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            report: Optional[OutcomeReport],
+            *,
+            nm_triggered: bool = False,
+            interface: Optional[str] = None,
+        ) -> bool:
+            """Open the portal now (probe path, or an accepted NM offer).
+
             Phase 5c.3: when both ``isolation`` and ``captive_interface_lookup``
             were supplied at construction time AND the lookup returns an
             interface, route through the helper-driven netns subprocess
-            instead of the in-process WebView. On engage refusal we
-            degrade to the in-process path (the existing default).
+            instead of the in-process WebView. On engage refusal a probe-path
+            open degrades to the in-process path; an NM-triggered open does
+            not, because an in-process WebView would load through the very VPN
+            route that hid the portal: it shows the VPN banner and stops.
             """
             logger.info("Opening portal: %s", portal_url)
             # A warning from a previous session must not linger into this one,
             # and an in-flight check from it must not land in this one.
             self._mac_session += 1
             self._mac_banner.set_revealed(False)
-            if self._try_open_portal_isolated(portal_url, active_session):
-                return
+            if self._try_open_portal_isolated(portal_url, active_session, interface):
+                if report is not None:
+                    report(Outcome.OPENED)
+                return True
+            if nm_triggered:
+                logger.warning(
+                    "NM-triggered portal not opened: helper unavailable or refused"
+                )
+                self._show_nm_refusal(active_session)
+                if report is not None:
+                    report(Outcome.DECLINED)
+                return False
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
             # for deployments without helper access — notably the Flatpak,
             # whose sandbox cannot reach the helper's system-bus name — and
             # accepts that WebKitGTK traffic is not route-confined there. The
             # VPN warning shown before this point is the documented mitigation.
+            # Not route-confined, so a host VPN can block this load: say so, and
+            # record the warning in the audit entry only because it was shown.
+            if active_session.vpn_interfaces_detected:
+                self.show_vpn_warning(active_session.vpn_interfaces_detected)
+                active_session = with_vpn_warning_shown(active_session)
             self._controller.set_active(active_session)
             self._open_portal_in_process(portal_url)
+            return True
 
         def _try_open_portal_isolated(
-            self, portal_url: str, active_session: PortalSession
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            forced_interface: Optional[str] = None,
         ) -> bool:
             """Attempt the isolated path. Returns True iff the helper
             engaged and the worker thread is now waiting for the
@@ -390,7 +512,10 @@ try:
             """
             if self._isolation is None or self._captive_interface_lookup is None:
                 return False
-            interface = self._captive_interface_lookup.get_captive_interface()
+            # An accepted NM offer engages exactly the interface it offered.
+            interface = (
+                forced_interface or self._captive_interface_lookup.get_captive_interface()
+            )
             if interface is None:
                 logger.info(
                     "isolation configured but no captive interface visible; "
@@ -463,8 +588,15 @@ try:
             logger.info("portal subprocess exited (close_reason=%s)", close_reason)
             assert self._isolation is not None
             self._collect_portal_observations()
-            self._controller.close(close_reason)
-            self._isolation.disengage()
+            # The session-end hook starts the post-teardown cooldown: hold it
+            # until the radio is back, i.e. after disengage().
+            self._defer_session_end = True
+            try:
+                self._controller.close(close_reason)
+                self._isolation.disengage()
+            finally:
+                self._defer_session_end = False
+            self._notify_session_ended()
             self.set_visible(True)
             self._start_mac_handoff_check()
             return False
@@ -632,6 +764,14 @@ try:
                 completed_session.duration_seconds,
             )
             self._teardown_portal_view()
+            if not self._defer_session_end:
+                self._notify_session_ended()
+
+        def _notify_session_ended(self) -> None:
+            try:
+                self._session_ended()
+            except Exception:  # noqa: BLE001 — bookkeeping must not break teardown.
+                logger.exception("session-ended callback failed")
 
 except (ImportError, ValueError, AttributeError):
     # PyGObject not installed — define a stub so the module is importable
