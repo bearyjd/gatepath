@@ -350,3 +350,33 @@ def test_tick_after_stop_returns_false() -> None:
 
     assert fn() is False
     assert calls == []
+
+
+def test_real_glib_variant_parses_to_native_types_and_arms_the_timer() -> None:
+    import pytest
+
+    glib = pytest.importorskip("gi.repository.GLib")
+    from gatepath.nm_device_signals import is_relevant
+
+    v = glib.Variant
+    params = v(
+        "(sa{sv}as)",
+        (
+            "org.freedesktop.NetworkManager.Device",
+            {
+                "Ip4Connectivity": v("u", 2),
+                "State": v("u", 100),
+                "ActiveConnection": v("o", ACTIVE_CONNECTION),
+            },
+            [],
+        ),
+    )
+
+    changed = parse_device_change(DEVICE_PATH, params)
+
+    assert changed == {"Ip4Connectivity": 2, "State": 100, "ActiveConnection": ACTIVE_CONNECTION}
+    assert is_relevant(changed)
+    sched, calls = FakeScheduler(), []
+    timer = _timer(sched, calls)
+    timer.note(DEVICE_PATH, changed)
+    assert timer.armed
