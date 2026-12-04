@@ -39,6 +39,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::mac::MacAddr;
+
 /// Runtime directory for per-session wpa_supplicant configs and pidfiles.
 /// Root-owned, `0700`. Lives on a tmpfs in production (`/run`).
 pub const RUNTIME_DIR: &str = "/run/gatepath";
@@ -69,6 +71,9 @@ pub struct ConnectivityParams {
     pub ssid: String,
     /// Security of the captive network.
     pub security: WifiSecurity,
+    /// MAC the netdev had in the host namespace before the PHY move. The
+    /// in-netns address must equal it before the link comes up.
+    pub expected_mac: MacAddr,
 }
 
 /// Failure modes for connectivity bring-up. All are fatal to the session: on
@@ -88,6 +93,14 @@ pub enum ConnectivityError {
     },
     #[error("wpa_supplicant failed to associate in netns '{netns}': {detail}")]
     Supplicant { netns: String, detail: String },
+    #[error("interface '{interface}' changed MAC address across the move into netns '{netns}'")]
+    MacMismatch { netns: String, interface: String },
+    #[error("could not read the MAC of '{interface}' inside netns '{netns}': {detail}")]
+    MacRead {
+        netns: String,
+        interface: String,
+        detail: String,
+    },
     #[error("DHCP client failed to acquire a lease in netns '{netns}': {detail}")]
     Dhcp { netns: String, detail: String },
 }
@@ -131,16 +144,45 @@ pub trait NetnsConnectivity: Send + Sync {
 /// beacon) can never break out of the value into another config directive.
 /// `scan_ssid=1` lets us find hidden/edge-case captive SSIDs.
 ///
+/// The global `mac_addr=0` line pins the supplicant to the netdev's own
+/// (permanent-for-this-session) address, so a host-wide supplicant default
+/// cannot randomise the MAC inside the netns and break the portal session.
+///
 /// Returns `None` for [`WifiSecurity::Psk`] — secured networks aren't wired
 /// yet (callers map this to [`ConnectivityError::Unsupported`]).
 pub fn render_wpa_config(ssid: &str, security: &WifiSecurity) -> Option<String> {
     match security {
         WifiSecurity::Open => Some(format!(
-            "network={{\n\tscan_ssid=1\n\tssid={}\n\tkey_mgmt=NONE\n}}\n",
+            "mac_addr=0\n\nnetwork={{\n\tscan_ssid=1\n\tssid={}\n\tkey_mgmt=NONE\n}}\n",
             to_hex(ssid.as_bytes()),
         )),
         WifiSecurity::Psk(_) => None,
     }
+}
+
+/// Extract the MAC from `ip -o link show dev <if>` output (the `link/ether`
+/// field). Parse failures never echo the raw output.
+///
+/// # Errors
+///
+/// A short description when no valid `link/ether` field is present.
+pub fn parse_ip_link_mac(stdout: &str) -> Result<MacAddr, String> {
+    let mut tokens = stdout.split_whitespace();
+    while let Some(tok) = tokens.next() {
+        if tok == "link/ether" {
+            return tokens
+                .next()
+                .and_then(|v| MacAddr::parse(v).ok())
+                .ok_or_else(|| "link/ether field is not a MAC address".to_string());
+        }
+    }
+    Err("no link/ether field in `ip link` output".into())
+}
+
+/// `ip` argv that prints one interface's link state on one line inside the
+/// netns: `ip -n <netns> -o link show dev <dev>`. Read-only.
+pub fn link_show_args<'a>(netns: &'a str, dev: &'a str) -> [&'a str; 7] {
+    ["-n", netns, "-o", "link", "show", "dev", dev]
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -315,6 +357,19 @@ impl LinuxNetnsConnectivity {
         self.run_ip(&argv)
     }
 
+    /// Run `ip` to completion and return its stdout.
+    fn run_ip_stdout(&self, args: &[&str]) -> Result<String, String> {
+        let output = Command::new(&self.ip_binary)
+            .args(args)
+            .output()
+            .map_err(|e| format!("exec ip: {e}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).into_owned())
+        }
+    }
+
     fn spawn_ip(&self, args: &[String]) -> Result<Child, String> {
         Command::new(&self.ip_binary)
             .args(args)
@@ -343,6 +398,24 @@ impl NetnsConnectivity for LinuxNetnsConnectivity {
                 ssid: params.ssid.clone(),
             }
         })?;
+
+        // Fail closed if the netdev's MAC changed across the PHY move. This
+        // runs before anything is written or brought up: the portal authorised
+        // the MAC it saw, so a different one would silently drop the sign-in.
+        let in_netns = self
+            .run_ip_stdout(&link_show_args(netns, &params.interface))
+            .and_then(|out| parse_ip_link_mac(&out))
+            .map_err(|detail| ConnectivityError::MacRead {
+                netns: netns.clone(),
+                interface: params.interface.clone(),
+                detail,
+            })?;
+        if in_netns != params.expected_mac {
+            return Err(ConnectivityError::MacMismatch {
+                netns: netns.clone(),
+                interface: params.interface.clone(),
+            });
+        }
 
         // Runtime dir (0700) + per-session config (0600). Both root-owned, but
         // tight perms keep the SSID (and future credentials) private. We both
@@ -521,6 +594,7 @@ pub struct FakeNetnsConnectivity {
     brought_up: Mutex<Vec<ConnectivityParams>>,
     teardown_count: Arc<AtomicUsize>,
     fail_next: Mutex<bool>,
+    netns_mac: Mutex<Option<MacAddr>>,
 }
 
 #[cfg(test)]
@@ -546,6 +620,7 @@ impl FakeNetnsConnectivity {
             brought_up: Mutex::new(Vec::new()),
             teardown_count: Arc::new(AtomicUsize::new(0)),
             fail_next: Mutex::new(false),
+            netns_mac: Mutex::new(None),
         }
     }
 
@@ -557,6 +632,12 @@ impl FakeNetnsConnectivity {
     /// How many sessions have been dropped (torn down) so far.
     pub fn teardown_count(&self) -> usize {
         self.teardown_count.load(Ordering::SeqCst)
+    }
+
+    /// Set the MAC the netdev presents inside the netns (default: the fake
+    /// host MAC, i.e. preserved across the move).
+    pub fn set_netns_mac(&self, mac: &str) {
+        *self.netns_mac.lock().unwrap() = Some(MacAddr::parse(mac).expect("test MAC"));
     }
 
     /// Make the next `bring_up` fail with a `Supplicant` error.
@@ -588,6 +669,15 @@ impl NetnsConnectivity for FakeNetnsConnectivity {
         if let WifiSecurity::Psk(_) = params.security {
             return Err(ConnectivityError::Unsupported {
                 ssid: params.ssid.clone(),
+            });
+        }
+        let in_netns = self.netns_mac.lock().unwrap().unwrap_or_else(|| {
+            MacAddr::parse(crate::netns::DEFAULT_FAKE_MAC).expect("default fake MAC")
+        });
+        if in_netns != params.expected_mac {
+            return Err(ConnectivityError::MacMismatch {
+                netns: params.netns_name.clone(),
+                interface: params.interface.clone(),
             });
         }
         Ok(Box::new(FakeSession {
@@ -650,6 +740,14 @@ mod tests {
     }
 
     // ── argv builders ───────────────────────────────────────────────────────
+
+    #[test]
+    fn link_show_is_read_only_and_targets_named_netns() {
+        assert_eq!(
+            link_show_args("gatepath", "wlan0"),
+            ["-n", "gatepath", "-o", "link", "show", "dev", "wlan0"]
+        );
+    }
 
     #[test]
     fn link_up_targets_named_netns() {
@@ -723,6 +821,54 @@ mod tests {
         );
     }
 
+    // ── MAC carry-through ───────────────────────────────────────────────────
+
+    #[test]
+    fn wpa_config_pins_mac_addr_zero_globally_before_the_network_block() {
+        let conf = render_wpa_config("CoffeeWiFi", &WifiSecurity::Open).unwrap();
+        let mac_at = conf.find("mac_addr=0\n").expect("mac_addr=0 line");
+        let net_at = conf.find("network={").expect("network block");
+        assert!(
+            mac_at < net_at,
+            "mac_addr is a global option and must precede network={{: \n{conf}"
+        );
+    }
+
+    #[test]
+    fn parses_link_ether_from_ip_oneline_output() {
+        let out = "3: wlan0: <BROADCAST,MULTICAST> mtu 1500 qdisc noop state DOWN mode DORMANT \
+                   group default qlen 1000\\    link/ether 02:1a:2b:3c:4d:5e brd ff:ff:ff:ff:ff:ff\n";
+        let mac = parse_ip_link_mac(out).expect("parses");
+        assert_eq!(mac.to_string(), "02:1a:2b:3c:4d:5e");
+    }
+
+    #[test]
+    fn link_output_without_a_valid_ether_field_is_an_error_without_echo() {
+        for bad in [
+            "",
+            "3: wlan0: <UP> mtu 1500",
+            "link/ether",
+            "link/ether not-a-mac brd ff:ff:ff:ff:ff:ff",
+            "link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00",
+        ] {
+            let err = parse_ip_link_mac(bad).unwrap_err();
+            assert!(!err.contains("not-a-mac"), "must not echo input: {err}");
+        }
+    }
+
+    #[test]
+    fn fake_refuses_when_netns_mac_differs_from_expected() {
+        let conn = FakeNetnsConnectivity::new();
+        conn.set_netns_mac("02:aa:bb:cc:dd:ee");
+        let err = conn.bring_up(&params(WifiSecurity::Open)).unwrap_err();
+        assert!(matches!(err, ConnectivityError::MacMismatch { .. }));
+        assert_eq!(
+            conn.teardown_count(),
+            0,
+            "no session may survive a mismatch"
+        );
+    }
+
     // ── Fake behaviour ──────────────────────────────────────────────────────
 
     fn params(security: WifiSecurity) -> ConnectivityParams {
@@ -731,6 +877,7 @@ mod tests {
             interface: "wlan0".into(),
             ssid: "CoffeeWiFi".into(),
             security,
+            expected_mac: MacAddr::parse(crate::netns::DEFAULT_FAKE_MAC).unwrap(),
         }
     }
 

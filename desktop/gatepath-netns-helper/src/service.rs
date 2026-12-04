@@ -38,7 +38,9 @@ use crate::{
     auth::{ACTION_SETUP_CAPTIVE, ACTION_TEARDOWN_CAPTIVE, AuthError, Authorizer},
     backstop::{BackstopGuard, BackstopTimer, DEFAULT_BACKSTOP_DURATION},
     caller_uid::{CallerUidError, CallerUidLookup},
-    connectivity::{ConnectivityParams, ConnectivitySession, NetnsConnectivity, WifiSecurity},
+    connectivity::{
+        ConnectivityError, ConnectivityParams, ConnectivitySession, NetnsConnectivity, WifiSecurity,
+    },
     name_watch::{NameWatcher, WatchGuard},
     netns::NetnsOps,
     network_manager::{CaptiveStateChecker, NMError},
@@ -92,6 +94,14 @@ pub struct Deps<
     pub connectivity: Box<dyn NetnsConnectivity>,
     pub backstop: BackstopConfig,
     pub audit: Box<dyn AuditWriter>,
+}
+
+/// Derived MAC facts for the helper audit entry. Booleans only: the address
+/// itself is never logged (`docs/SECURITY_MODEL.md`).
+#[derive(Debug, Clone, Copy)]
+struct MacAudit {
+    preserved: bool,
+    locally_administered: bool,
 }
 
 /// Fixed netns name. Helper only ever manages one captive session at a time
@@ -209,8 +219,9 @@ impl<
         request: &SetupCaptiveRequest,
         sender: &str,
     ) -> SetupCaptiveResponse {
-        let response = self.setup_captive_inner(request, sender);
-        self.audit_setup(request, sender, &response);
+        let mut mac_audit = None;
+        let response = self.setup_captive_inner(request, sender, &mut mac_audit);
+        self.audit_setup(request, sender, &response, mac_audit);
         response
     }
 
@@ -218,6 +229,7 @@ impl<
         self: &Arc<Self>,
         request: &SetupCaptiveRequest,
         sender: &str,
+        mac_audit: &mut Option<MacAudit>,
     ) -> SetupCaptiveResponse {
         // 1. Validation FIRST — the security boundary.
         if validate_interface_name(&request.interface_name).is_err() {
@@ -319,6 +331,20 @@ impl<
             }
         };
 
+        // 5b. Remember the MAC the network has already seen, before the PHY
+        //     move. The portal authorises it, so it must be the same address
+        //     inside the netns (checked in `bring_up`, before link-up). If it
+        //     cannot be read the check is impossible, so fail closed.
+        let pre_move_mac = match self.ops.interface_mac(&request.interface_name) {
+            Ok(mac) => mac,
+            Err(err) => {
+                tracing::error!(error = %err, "reading pre-move MAC failed");
+                return SetupCaptiveResponse::Refused {
+                    reason: RefusalReason::KernelError,
+                };
+            }
+        };
+
         // 6. Kernel ops. On failure, the session does NOT become active.
         let netns_path = match self.ops.create_netns(NETNS_NAME) {
             Ok(p) => p,
@@ -349,17 +375,29 @@ impl<
             interface: request.interface_name.clone(),
             ssid,
             security: WifiSecurity::Open,
+            expected_mac: pre_move_mac,
         };
         let connectivity_session = match self.connectivity.bring_up(&conn_params) {
             Ok(session) => session,
             Err(err) => {
                 tracing::error!(error = %err, "connectivity bring-up failed");
                 let _ = self.ops.destroy_netns(NETNS_NAME);
-                return SetupCaptiveResponse::Refused {
-                    reason: RefusalReason::KernelError,
+                let reason = if matches!(err, ConnectivityError::MacMismatch { .. }) {
+                    *mac_audit = Some(MacAudit {
+                        preserved: false,
+                        locally_administered: pre_move_mac.is_locally_administered(),
+                    });
+                    RefusalReason::MacMismatch
+                } else {
+                    RefusalReason::KernelError
                 };
+                return SetupCaptiveResponse::Refused { reason };
             }
         };
+        *mac_audit = Some(MacAudit {
+            preserved: true,
+            locally_administered: pre_move_mac.is_locally_administered(),
+        });
 
         // 7. Install the name watch so we auto-teardown if the UI dies. If
         //    the watch can't be installed, undo the kernel ops and return
@@ -763,6 +801,7 @@ impl<
         request: &SetupCaptiveRequest,
         sender: &str,
         response: &SetupCaptiveResponse,
+        mac_audit: Option<MacAudit>,
     ) {
         let decision = match response {
             SetupCaptiveResponse::Success { .. } => AuditDecision::Success,
@@ -770,12 +809,16 @@ impl<
                 reason: reason.as_str().to_string(),
             },
         };
-        let entry = entry_now(
+        let mut entry = entry_now(
             AuditAction::SetupCaptive,
             sender,
             Some(request.interface_name.clone()),
             decision,
         );
+        if let Some(mac) = mac_audit {
+            entry.mac_preserved = Some(mac.preserved);
+            entry.mac_locally_administered = Some(mac.locally_administered);
+        }
         self.audit.append(&entry);
     }
 
@@ -955,6 +998,113 @@ mod tests {
         assert!(svc.is_active());
         assert_eq!(audit.entries().len(), 1);
         assert_eq!(audit.entries()[0].decision, AuditDecision::Success);
+    }
+
+    // ── MAC carry-through (Stage 1) ─────────────────────────────────────────
+
+    #[test]
+    fn setup_records_mac_preserved_and_la_bit_but_never_the_address() {
+        let ops = FakeNetnsOps::new();
+        ops.set_mac("02:11:22:33:44:55");
+        let Fixture {
+            svc,
+            audit,
+            connectivity,
+            ..
+        } = svc_with_audit(
+            ops,
+            FakeAuthorizer::allow_all(),
+            allow_captive(),
+            permissive_throttle(),
+        );
+        connectivity.set_netns_mac("02:11:22:33:44:55");
+        let resp = svc.setup_captive(&req("wlan0"), ":1.42");
+        assert!(matches!(resp, SetupCaptiveResponse::Success { .. }));
+        let entry = &audit.entries()[0];
+        assert_eq!(entry.mac_preserved, Some(true));
+        assert_eq!(entry.mac_locally_administered, Some(true));
+        let line = serde_json::to_string(entry).unwrap();
+        assert!(!line.contains("11:22:33"), "raw MAC leaked: {line}");
+        assert_eq!(
+            connectivity.brought_up()[0].expected_mac.to_string(),
+            "02:11:22:33:44:55",
+            "bring_up must be handed the pre-move MAC"
+        );
+    }
+
+    #[test]
+    fn universally_administered_mac_reports_la_false() {
+        let Fixture { svc, audit, .. } = svc_with_audit(
+            FakeNetnsOps::new(),
+            FakeAuthorizer::allow_all(),
+            allow_captive(),
+            permissive_throttle(),
+        );
+        svc.setup_captive(&req("wlan0"), ":1.42");
+        let entry = &audit.entries()[0];
+        assert_eq!(entry.mac_preserved, Some(true));
+        assert_eq!(entry.mac_locally_administered, Some(false));
+    }
+
+    #[test]
+    fn mac_change_inside_netns_is_a_hard_refusal_with_full_teardown() {
+        let Fixture {
+            svc,
+            audit,
+            connectivity,
+            ..
+        } = svc_with_audit(
+            FakeNetnsOps::new(),
+            FakeAuthorizer::allow_all(),
+            allow_captive(),
+            permissive_throttle(),
+        );
+        connectivity.set_netns_mac("02:de:ad:be:ef:01");
+        let resp = svc.setup_captive(&req("wlan0"), ":1.42");
+        assert_eq!(
+            resp,
+            SetupCaptiveResponse::Refused {
+                reason: RefusalReason::MacMismatch,
+            },
+        );
+        assert!(!svc.is_active());
+        assert!(svc.ops.netns().is_empty(), "netns must be destroyed");
+        assert!(svc.ops.moved().is_empty());
+        let entry = &audit.entries()[0];
+        assert_eq!(entry.mac_preserved, Some(false));
+        assert_eq!(entry.mac_locally_administered, Some(false));
+        assert_eq!(
+            entry.decision,
+            AuditDecision::Refused {
+                reason: "mac_mismatch".into()
+            }
+        );
+        let line = serde_json::to_string(entry).unwrap();
+        assert!(!line.contains("de:ad"), "raw MAC leaked: {line}");
+    }
+
+    #[test]
+    fn unreadable_pre_move_mac_fails_closed_before_any_kernel_change() {
+        let ops = FakeNetnsOps::new();
+        ops.fail_mac_read();
+        let Fixture { svc, audit, .. } = svc_with_audit(
+            ops,
+            FakeAuthorizer::allow_all(),
+            allow_captive(),
+            permissive_throttle(),
+        );
+        let resp = svc.setup_captive(&req("wlan0"), ":1.42");
+        assert_eq!(
+            resp,
+            SetupCaptiveResponse::Refused {
+                reason: RefusalReason::KernelError,
+            },
+        );
+        assert!(
+            svc.ops.netns().is_empty(),
+            "no netns before the MAC is known"
+        );
+        assert_eq!(audit.entries()[0].mac_preserved, None);
     }
 
     #[test]
@@ -1230,6 +1380,9 @@ mod tests {
             }
             fn destroy_netns(&self, name: &str) -> Result<(), NetnsError> {
                 self.inner.destroy_netns(name)
+            }
+            fn interface_mac(&self, i: &str) -> Result<crate::mac::MacAddr, NetnsError> {
+                self.inner.interface_mac(i)
             }
         }
         let exploding = ExplodingMoveFake {

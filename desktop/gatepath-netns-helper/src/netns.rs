@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
 
+use crate::mac::MacAddr;
+
 /// Standard mount path for a named netns. The kernel maintains a bind mount
 /// at this path; opening it gives a file descriptor that can be passed to
 /// `setns(2)` or used with `nsenter`.
@@ -89,6 +91,10 @@ pub enum NetnsError {
     },
     #[error("`ip` command failed tearing down netns '{name}': {stderr}")]
     TeardownFailed { name: String, stderr: String },
+    /// The kernel-reported MAC for `interface` could not be read or parsed.
+    /// `detail` never contains the address itself.
+    #[error("could not read the MAC address of interface '{interface}': {detail}")]
+    MacReadFailed { interface: String, detail: String },
 }
 
 /// The three kernel operations the helper drives. Implementations:
@@ -131,6 +137,18 @@ pub trait NetnsOps {
     /// - [`NetnsError::TeardownFailed`] if `ip` returned non-zero for any
     ///   reason other than "netns doesn't exist".
     fn destroy_netns(&self, name: &str) -> Result<(), NetnsError>;
+
+    /// Read the kernel's current MAC for `interface` in the HOST namespace
+    /// (`/sys/class/net/<if>/address`). Read-only; called before the PHY move
+    /// so the in-netns address can be compared against it.
+    ///
+    /// # Errors
+    ///
+    /// [`NetnsError::MacReadFailed`] if the file is unreadable or not a MAC.
+    ///
+    /// **Caller responsibility**: `interface` must have passed
+    /// [`super::validation::validate_interface_name`] (no path separators).
+    fn interface_mac(&self, interface: &str) -> Result<MacAddr, NetnsError>;
 }
 
 /// Validate a netns name. Helper limits the name space to a single fixed
@@ -173,6 +191,12 @@ fn phy_name_sysfs_path(interface: &str) -> PathBuf {
     Path::new("/sys/class/net")
         .join(interface)
         .join("phy80211/name")
+}
+
+/// sysfs path of a netdev's address. Same `interface` precondition as
+/// [`phy_name_sysfs_path`].
+fn mac_sysfs_path(interface: &str) -> PathBuf {
+    Path::new("/sys/class/net").join(interface).join("address")
 }
 
 /// argv (after the `iw` binary) that moves a whole PHY into a named netns.
@@ -312,6 +336,18 @@ impl NetnsOps for LinuxNetnsOps {
         remove_netns_resolv_conf(name);
         Ok(())
     }
+
+    fn interface_mac(&self, interface: &str) -> Result<MacAddr, NetnsError> {
+        let fail = |detail: String| NetnsError::MacReadFailed {
+            interface: interface.into(),
+            detail,
+        };
+        let raw = std::fs::read_to_string(mac_sysfs_path(interface))
+            .map_err(|e| fail(format!("read failed: {e}")))?;
+        // sysfs appends a newline; the value itself is never echoed in errors.
+        MacAddr::parse(raw.trim_end_matches('\n'))
+            .map_err(|_| fail("not a MAC address".to_string()))
+    }
 }
 
 /// Create `/etc/netns/<name>/resolv.conf`, empty, replacing any stale copy.
@@ -355,6 +391,8 @@ pub struct FakeNetnsOps {
 struct FakeState {
     netns: Vec<String>,
     moved: Vec<(String, String)>, // (interface, netns_name)
+    mac: Option<MacAddr>,
+    mac_read_fails: bool,
 }
 
 #[cfg(test)]
@@ -371,6 +409,16 @@ impl FakeNetnsOps {
 
     pub fn moved(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().moved.clone()
+    }
+
+    /// Set the MAC the host namespace reports for every interface.
+    pub fn set_mac(&self, mac: &str) {
+        self.state.lock().unwrap().mac = Some(MacAddr::parse(mac).expect("test MAC"));
+    }
+
+    /// Make the pre-move MAC read fail.
+    pub fn fail_mac_read(&self) {
+        self.state.lock().unwrap().mac_read_fails = true;
     }
 }
 
@@ -414,7 +462,23 @@ impl NetnsOps for FakeNetnsOps {
         s.moved.retain(|(_, ns)| ns != name);
         Ok(())
     }
+
+    fn interface_mac(&self, interface: &str) -> Result<MacAddr, NetnsError> {
+        let s = self.state.lock().unwrap();
+        if s.mac_read_fails {
+            return Err(NetnsError::MacReadFailed {
+                interface: interface.into(),
+                detail: "fake forced".into(),
+            });
+        }
+        Ok(s.mac
+            .unwrap_or_else(|| MacAddr::parse(DEFAULT_FAKE_MAC).unwrap()))
+    }
 }
+
+/// MAC the fakes report unless a test overrides it (universally administered).
+#[cfg(test)]
+pub const DEFAULT_FAKE_MAC: &str = "00:11:22:33:44:55";
 
 // ── Tests ────────────────────────────────────────────────────────────────
 
@@ -546,6 +610,14 @@ mod tests {
     }
 
     // ── DESK-001: PHY-move command construction ─────────────────────────────
+
+    #[test]
+    fn mac_sysfs_path_is_the_netdev_address_file() {
+        assert_eq!(
+            mac_sysfs_path("wlan0"),
+            Path::new("/sys/class/net/wlan0/address"),
+        );
+    }
 
     #[test]
     fn phy_sysfs_path_is_under_class_net() {

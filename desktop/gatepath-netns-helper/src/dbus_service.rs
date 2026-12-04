@@ -76,6 +76,9 @@ pub enum HelperError {
     /// DESK-002: the captive network is secured; only open networks can be
     /// re-associated inside the netns today.
     UnsupportedSecurity(String),
+    /// The netdev's MAC address changed across the PHY move; the session was
+    /// torn down rather than continued under a different identity.
+    MacMismatch(String),
 }
 
 /// Extract the sender's bus name from the message header, refusing the call
@@ -127,6 +130,9 @@ impl HelperError {
             RefusalReason::SpawnFailed => Self::SpawnFailed("subprocess spawn failed".into()),
             RefusalReason::UnsupportedSecurity => {
                 Self::UnsupportedSecurity("secured captive networks are not supported".into())
+            }
+            RefusalReason::MacMismatch => {
+                Self::MacMismatch("interface MAC changed across the namespace move".into())
             }
         }
     }
