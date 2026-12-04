@@ -107,6 +107,9 @@ class PortalLauncher:
       actually opened a window (``open_portal`` did not return False). Never
       called when the launcher or the window declined, so the NM trigger's
       episode stays unspent.
+    - *on_declined* — called instead when an NM-triggered detection produced no
+      window for any reason (session already active, session build failure,
+      window/helper refusal, exception), so the trigger can back off.
     """
 
     def __init__(
@@ -117,12 +120,14 @@ class PortalLauncher:
         detect_vpn: Callable[[], list[str]] = detect_vpn_interfaces,
         dispatch: Dispatch | None = None,
         on_opened: Callable[[], None] | None = None,
+        on_declined: Callable[[], None] | None = None,
     ) -> None:
         self._open_portal = open_portal
         self._is_session_active = is_session_active
         self._detect_vpn = detect_vpn
         self._dispatch = dispatch
         self._on_opened = on_opened
+        self._on_declined = on_declined
 
     def _resolve_dispatch(self) -> Dispatch:
         if self._dispatch is not None:
@@ -139,11 +144,16 @@ class PortalLauncher:
         builds the ACTIVE session, then schedules ``open_portal`` on the main
         loop.
         """
+        def declined() -> None:
+            if isinstance(portal_url, NMTriggeredUrl) and self._on_declined is not None:
+                self._on_declined()
+
         try:
             if self._is_session_active():
                 logger.info(
                     "portal_launcher: portal already active; ignoring re-detection"
                 )
+                declined()
                 return
 
             try:
@@ -160,6 +170,7 @@ class PortalLauncher:
                 logger.warning(
                     "portal_launcher: could not build session for %s", portal_url
                 )
+                declined()
                 return
 
             dispatch = self._resolve_dispatch()
@@ -167,8 +178,16 @@ class PortalLauncher:
             def _open_on_main_loop() -> bool:
                 # Returns False so GLib.idle_add runs it exactly once.
                 if isinstance(portal_url, NMTriggeredUrl):
-                    opened = self._open_portal(portal_url, session, nm_triggered=True)
-                    if opened is not False and self._on_opened is not None:
+                    try:
+                        opened = self._open_portal(
+                            portal_url, session, nm_triggered=True
+                        )
+                    except Exception:
+                        declined()
+                        raise
+                    if opened is False:
+                        declined()
+                    elif self._on_opened is not None:
                         self._on_opened()
                 else:
                     self._open_portal(portal_url, session)

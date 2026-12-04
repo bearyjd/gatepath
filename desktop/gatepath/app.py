@@ -109,6 +109,7 @@ def _start_portal_monitoring(
         open_portal=win.open_portal,
         is_session_active=win.is_session_active,
         on_opened=gate.consume,
+        on_declined=gate.decline,
     )
     return start(
         launcher.on_detected,

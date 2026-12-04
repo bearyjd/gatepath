@@ -204,3 +204,76 @@ def test_lookup_exception_is_treated_as_unknown() -> None:
     )
 
     assert fn() is None
+
+
+# ── declined / refused NM-triggered opens ──────────────────────────────
+
+
+def _declined_once(clock: _Clock) -> NMRetriggerGate:
+    gate = NMRetriggerGate(clock=clock)
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.decline()
+    return gate
+
+
+def test_decline_cooldown_is_honoured_then_episode_is_unspent() -> None:
+    clock = _Clock()
+    gate = _declined_once(clock)
+
+    clock.now += 299
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 2
+    assert gate.observe(CAPTIVE) == "wlan0"  # unspent only after the cooldown
+
+
+def test_three_consecutive_declines_stop_triggering_and_log_once(caplog) -> None:
+    import logging
+
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
+        for _ in range(3):
+            assert gate.observe(CAPTIVE) == "wlan0"
+            gate.decline()
+            clock.now += 301
+        for _ in range(3):
+            assert gate.observe(CAPTIVE) is None
+            clock.now += 301
+
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_rearm_after_three_strikes_resets_the_counter() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    for _ in range(3):
+        gate.observe(CAPTIVE)
+        gate.decline()
+        clock.now += 301
+    assert gate.observe(CAPTIVE) is None
+
+    gate.observe(CLEAR)
+    gate.observe(CLEAR)  # NM left PORTAL twice: re-armed
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.decline()
+    clock.now += 301
+    assert gate.observe(CAPTIVE) == "wlan0"  # strikes started over: 1, not 4
+
+
+def test_successful_open_resets_the_decline_counter() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    for _ in range(2):
+        gate.observe(CAPTIVE)
+        gate.decline()
+        clock.now += 301
+    assert gate.observe(CAPTIVE) == "wlan0"
+    gate.consume()  # a window opened
+    clock.now += 600
+    gate.observe(CLEAR)
+    gate.observe(CLEAR)
+    for _ in range(2):  # two more declines would be strikes 3 and 4 if not reset
+        assert gate.observe(CAPTIVE) == "wlan0"
+        gate.decline()
+        clock.now += 301
+    assert gate.observe(CAPTIVE) == "wlan0"

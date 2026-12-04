@@ -677,6 +677,13 @@ only in debug builds and is stripped from release, like every other
   captive on two consecutive checks; an unreachable NetworkManager or an absent
   device (the helper's own PHY move removes the Wi-Fi device from the host) never
   re-arms. So closing the window without signing in does not reopen it until then.
+  An NM-triggered open that produces no window (helper refusal at setup or launch,
+  session build failure, error) starts a 300 s decline cooldown, and 3 consecutive
+  declines in one episode stop the trigger (one WARNING is logged) until NM stops
+  reporting the device captive on two consecutive checks; a successful open or a
+  re-arm resets the count. Exact worst case for helper attempts: at most 3 per
+  captive episode, and, because declined attempts are at least 300 s apart, at most
+  12 per hour even if NM flaps and re-arms repeatedly.
   **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
   switch can still hide the portal from detection entirely.**
 - **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM

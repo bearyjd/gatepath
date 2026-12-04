@@ -282,7 +282,7 @@ def test_on_detected_never_raises_when_open_portal_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _launcher_with(open_result, *, active=False, on_opened=None):
+def _launcher_with(open_result, *, active=False, on_opened=None, on_declined=None):
     from gatepath.portal_monitor import NMTriggeredUrl  # noqa: PLC0415
 
     opened_calls: List[str] = []
@@ -297,6 +297,7 @@ def _launcher_with(open_result, *, active=False, on_opened=None):
         detect_vpn=lambda: ["tun0"],
         dispatch=lambda cb: cb(),
         on_opened=on_opened,
+        on_declined=on_declined,
     )
     return launcher, NMTriggeredUrl, opened_calls
 
@@ -340,3 +341,67 @@ def test_on_opened_not_called_for_a_probe_triggered_open() -> None:
 
     assert len(calls) == 1
     assert spent == []
+
+
+def test_on_declined_called_when_open_portal_declines() -> None:
+    declined: List[int] = []
+    launcher, nm_url, _ = _launcher_with(False, on_declined=lambda: declined.append(1))
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert declined == [1]
+
+
+def test_on_declined_called_when_session_already_active() -> None:
+    declined: List[int] = []
+    launcher, nm_url, _ = _launcher_with(
+        True, active=True, on_declined=lambda: declined.append(1)
+    )
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert declined == [1]
+
+
+def test_on_declined_called_when_open_portal_raises() -> None:
+    from gatepath.portal_monitor import NMTriggeredUrl  # noqa: PLC0415
+
+    declined: List[int] = []
+
+    def boom(url, session, **_kw):
+        raise RuntimeError("helper blew up")
+
+    launcher = portal_launcher.PortalLauncher(
+        boom,
+        lambda: False,
+        detect_vpn=lambda: [],
+        dispatch=lambda cb: cb(),
+        on_declined=lambda: declined.append(1),
+    )
+
+    launcher.on_detected(NMTriggeredUrl("http://check.example/"))
+
+    assert declined == [1]
+
+
+def test_on_declined_called_when_session_cannot_be_built(monkeypatch) -> None:
+    declined: List[int] = []
+    launcher, nm_url, calls = _launcher_with(
+        True, on_declined=lambda: declined.append(1)
+    )
+    monkeypatch.setattr(portal_launcher, "build_detected_session", lambda *a, **k: None)
+
+    launcher.on_detected(nm_url("http://check.example/"))
+
+    assert calls == []
+    assert declined == [1]
+
+
+def test_on_declined_not_called_for_opened_or_probe_triggered() -> None:
+    declined: List[int] = []
+    launcher, nm_url, _ = _launcher_with(True, on_declined=lambda: declined.append(1))
+    launcher.on_detected(nm_url("http://check.example/"))
+    launcher2, _, _ = _launcher_with(False, on_declined=lambda: declined.append(1))
+    launcher2.on_detected("http://portal.example/login")
+
+    assert declined == []

@@ -302,6 +302,12 @@ _UNKNOWN_READING = CaptiveReading(CaptiveState.UNKNOWN)
 _REARM_AFTER = 2
 # Seconds after a session was last seen active during which NM cannot trigger.
 _COOLDOWN_SECONDS = 60.0
+# After an NM-triggered open that did not produce a window (helper refusal,
+# build failure, ...) no further NM trigger for this long.
+_DECLINE_COOLDOWN_SECONDS = 300.0
+# Consecutive declined NM-triggered attempts in one captive episode after which
+# the trigger stops until NM leaves PORTAL.
+_MAX_DECLINES = 3
 
 
 class NMRetriggerGate:
@@ -320,6 +326,13 @@ class NMRetriggerGate:
       resets the streak.
     - No trigger within ``cooldown`` seconds of the last time a session was
       seen active (:py:meth:`note_session_active`).
+    - An NM-triggered open that produced no window (:py:meth:`decline`) starts
+      a longer ``decline_cooldown``; ``max_declines`` consecutive declines in
+      one episode stop the trigger for that interface until it re-arms, with a
+      single WARNING. A successful open or a re-arm resets the count. Worst
+      case: ``max_declines`` helper attempts per episode, and (the attempts
+      being at least ``decline_cooldown`` apart) at most one per
+      ``decline_cooldown``, i.e. 12 per hour, however often NM flaps.
 
     Consequence: closing the window without signing in does not reopen it
     until NM reports the device not captive on two consecutive checks after
@@ -331,12 +344,18 @@ class NMRetriggerGate:
         *,
         rearm_after: int = _REARM_AFTER,
         cooldown: float = _COOLDOWN_SECONDS,
+        decline_cooldown: float = _DECLINE_COOLDOWN_SECONDS,
+        max_declines: int = _MAX_DECLINES,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lock = threading.Lock()
         self._rearm_after = rearm_after
         self._cooldown = cooldown
+        self._decline_cooldown = decline_cooldown
+        self._max_declines = max_declines
         self._clock = clock
+        self._declines: dict[str, int] = {}
+        self._decline_until: Optional[float] = None
         self._latched: frozenset[str] = frozenset()
         self._clear_streak: dict[str, int] = {}
         self._pending: Optional[str] = None
@@ -350,14 +369,22 @@ class NMRetriggerGate:
                 return None
             streaks = {i: self._clear_streak.get(i, 0) + 1 for i in reading.clear}
             self._clear_streak = streaks
-            self._latched = frozenset(
-                i for i in self._latched if streaks.get(i, 0) < self._rearm_after
-            )
+            rearmed = {i for i in self._latched if streaks.get(i, 0) >= self._rearm_after}
+            rearmed |= {
+                i
+                for i in self._declines
+                if streaks.get(i, 0) >= self._rearm_after
+            }
+            self._latched = self._latched - rearmed
+            self._declines = {
+                i: n for i, n in self._declines.items() if i not in rearmed
+            }
             iface = reading.interface
             if (
                 reading.state is not CaptiveState.CAPTIVE
                 or iface is None
                 or iface in self._latched
+                or self._declines.get(iface, 0) >= self._max_declines
                 or self._cooling_down()
             ):
                 return None
@@ -369,8 +396,29 @@ class NMRetriggerGate:
         with self._lock:
             if self._pending is not None:
                 self._latched = self._latched | {self._pending}
+                self._declines = {
+                    i: n for i, n in self._declines.items() if i != self._pending
+                }
                 self._pending = None
             self._last_active = self._clock()
+
+    def decline(self) -> None:
+        """The pending NM-triggered open produced no window: back off."""
+        with self._lock:
+            iface, self._pending = self._pending, None
+            self._decline_until = self._clock() + self._decline_cooldown
+            if iface is None:
+                return
+            count = self._declines.get(iface, 0) + 1
+            self._declines = {**self._declines, iface: count}
+            if count == self._max_declines:
+                logger.warning(
+                    "NM portal trigger for %s stopped after %d declined opens; "
+                    "it re-arms when NetworkManager stops reporting the device "
+                    "captive",
+                    iface,
+                    count,
+                )
 
     def suppress(self, interface: str) -> None:
         """Spend *interface* without a pending trigger (the probe found it)."""
@@ -382,10 +430,10 @@ class NMRetriggerGate:
             self._last_active = self._clock()
 
     def _cooling_down(self) -> bool:
+        now = self._clock()
         return (
-            self._last_active is not None
-            and self._clock() - self._last_active < self._cooldown
-        )
+            self._last_active is not None and now - self._last_active < self._cooldown
+        ) or (self._decline_until is not None and now < self._decline_until)
 
 
 def with_nm_portal_fallback(
