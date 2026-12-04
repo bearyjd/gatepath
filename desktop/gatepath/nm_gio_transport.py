@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from gatepath.nm_profile_pin import ConnectionNotFound, NMCallError
+from gatepath.nm_profile_pin import ConnectionNotFound, NMCallError, NMRejected
 
 _NM = "org.freedesktop.NetworkManager"
 _NM_PATH = "/org/freedesktop/NetworkManager"
@@ -31,6 +31,18 @@ _SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
 _PROPS = "org.freedesktop.DBus.Properties"
 _TIMEOUT_MS = 5000
 _INVALID_CONNECTION = "org.freedesktop.NetworkManager.Settings.InvalidConnection"
+#: Error replies that mean NM refused the call outright, so it was NOT applied.
+#: Names from NM's settings error domain and the D-Bus spec; unverified
+#: against a real polkit denial (docs/BLOCKERS.md).
+_REJECTIONS = frozenset({
+    "org.freedesktop.NetworkManager.Settings.PermissionDenied",
+    "org.freedesktop.NetworkManager.Settings.InvalidArguments",
+    "org.freedesktop.NetworkManager.Settings.InvalidSetting",
+    "org.freedesktop.NetworkManager.Settings.NotSupported",
+    "org.freedesktop.NetworkManager.Settings.ReadOnlyConnection",
+    "org.freedesktop.DBus.Error.AccessDenied",
+    "org.freedesktop.DBus.Error.InvalidArgs",
+})
 
 
 def _glib() -> Any:
@@ -66,6 +78,8 @@ def _typed_error(exc: Any) -> NMCallError:
     name = Gio.DBusError.get_remote_error(exc) or f"{exc.domain}:{exc.code}"
     if name == _INVALID_CONNECTION:
         return ConnectionNotFound(name)
+    if name in _REJECTIONS:
+        return NMRejected(name)
     return NMCallError(name)
 
 

@@ -87,6 +87,12 @@ class NMCallError(Exception):
         self.dbus_name = dbus_name
 
 
+class NMRejected(NMCallError):
+    """NM replied with an explicit refusal (permission denied, invalid
+    arguments): the call was definitely not applied. A timeout or lost reply
+    is NOT a rejection."""
+
+
 class ConnectionNotFound(NMCallError):
     """``GetConnectionByUuid``: no such profile (it was deleted)."""
 
@@ -305,6 +311,9 @@ class NMProfilePinner:
         pinned = _with_assigned(current, self._t.pack_string(source.address))
         try:
             self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
+        except (NMRejected, ConnectionNotFound) as exc:
+            _log_nm_error("pin (Update2 rejected)", exc)
+            return PinResult(PinOutcome.NOT_APPLIED)
         except Exception as exc:  # noqa: BLE001 - NM may have applied it anyway
             _log_nm_error("pin (Update2, outcome unknown)", exc)
             return PinResult(PinOutcome.AMBIGUOUS)

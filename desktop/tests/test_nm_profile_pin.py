@@ -514,3 +514,18 @@ def test_pin_source_cannot_be_built_outside_read_source() -> None:
     facts = ProfileFacts(policy="random", stable_id=None, secured=False, bound_to_device=False)
     with pytest.raises(TypeError):
         PinSource("/settings/1", UUID, MAC, "random", facts, 1)
+
+
+@pytest.mark.parametrize("kind", ["rejected", "not_found"])
+def test_update2_explicitly_rejected_is_definitely_not_applied(kind: str) -> None:
+    from gatepath.nm_profile_pin import ConnectionNotFound, NMRejected
+
+    class Denied(FakeTransport):
+        def update2(self, path: str, settings: dict, flags: int) -> None:
+            if kind == "rejected":
+                raise NMRejected("org.freedesktop.NetworkManager.Settings.PermissionDenied")
+            raise ConnectionNotFound("org.freedesktop.NetworkManager.Settings.InvalidConnection")
+
+    t = Denied()
+    pinner = NMProfilePinner(t)
+    assert pinner.pin(pinner.read_source("wlan0").source).outcome is PinOutcome.NOT_APPLIED

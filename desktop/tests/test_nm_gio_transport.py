@@ -98,3 +98,34 @@ def test_other_dbus_errors_map_to_nm_call_error_with_name_only() -> None:
     assert not isinstance(info.value, ConnectionNotFound)
     assert info.value.dbus_name == "org.freedesktop.NetworkManager.PermissionDenied"
     assert "secret" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "org.freedesktop.NetworkManager.Settings.PermissionDenied",
+        "org.freedesktop.NetworkManager.Settings.InvalidArguments",
+        "org.freedesktop.NetworkManager.Settings.InvalidSetting",
+        "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.DBus.Error.InvalidArgs",
+    ],
+)
+def test_explicit_rejections_map_to_nm_rejected(name: str) -> None:
+    from gi.repository import Gio
+
+    from gatepath.nm_profile_pin import NMRejected
+
+    err = Gio.DBusError.new_for_dbus_error(name, "denied")
+    with pytest.raises(NMRejected):
+        GioNMTransport(connection=_RaisingConnection(err)).update2("/s/1", {}, 0x42)
+
+
+def test_timeout_is_not_a_rejection() -> None:
+    from gi.repository import Gio, GLib
+
+    from gatepath.nm_profile_pin import NMCallError, NMRejected
+
+    err = GLib.Error.new_literal(Gio.io_error_quark(), "Timeout was reached", int(Gio.IOErrorEnum.TIMED_OUT))
+    with pytest.raises(NMCallError) as info:
+        GioNMTransport(connection=_RaisingConnection(err)).update2("/s/1", {}, 0x42)
+    assert not isinstance(info.value, NMRejected)
