@@ -236,7 +236,7 @@ def read_journal(path: Path) -> tuple[Journal, Optional[str]]:
 
 def _load(path: Path) -> tuple[Journal, Optional[str]]:
     try:
-        data = read_private_file(path, _MAX_BYTES)
+        data = read_private_file(path, _MAX_BYTES, root=path.parent.parent)
     except OSError as exc:
         return Journal(), f"unreadable ({type(exc).__name__})"
     if data is None:
@@ -293,7 +293,8 @@ def save_journal(journal: Journal, path: Path) -> None:
             for e in journal.entries
         ],
     }
-    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"))
+    # Layout <XDG base>/gatepath/<file>: the XDG base is the checked root.
+    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"), root=path.parent.parent)
 
 
 class JournalWrite(enum.Enum):

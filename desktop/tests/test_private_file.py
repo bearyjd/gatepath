@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gatepath.app_settings import AppSettings, save_settings
+from gatepath.app_settings import AppSettings, load_settings, save_settings
 from gatepath.mac_pin_journal import Journal, new_entry, save_journal
 from gatepath.private_file import write_private_atomic
 from tests.pin_clock import clock_at
@@ -29,9 +29,9 @@ def _mode(path: Path) -> int:
 
 def test_helper_is_0600_under_any_umask(tmp_path: Path, umask: int) -> None:
     path = tmp_path / "f.json"
-    write_private_atomic(path, b"x")
+    write_private_atomic(path, b"x", root=tmp_path)
     assert _mode(path) == 0o600
-    write_private_atomic(path, b"y")  # replacing keeps it private
+    write_private_atomic(path, b"y", root=tmp_path)  # replacing keeps it private
     assert _mode(path) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == ["f.json"]
 
@@ -58,7 +58,7 @@ def test_journal_file_is_0600_under_any_umask(tmp_path: Path, umask: int) -> Non
 def test_mode_is_0600_even_when_umask_strips_owner_bits(tmp_path: Path) -> None:
     old = os.umask(0o277)
     try:
-        write_private_atomic(tmp_path / "f.json", b"x")
+        write_private_atomic(tmp_path / "f.json", b"x", root=tmp_path)
     finally:
         os.umask(old)
     assert _mode(tmp_path / "f.json") == 0o600
@@ -72,7 +72,7 @@ def test_refuses_a_planted_tmp_name(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     victim.write_bytes(b"keep")
     (tmp_path / f".f.json.{'0' * 16}.tmp").symlink_to(victim)
     with pytest.raises(FileExistsError):
-        write_private_atomic(tmp_path / "f.json", b"x")
+        write_private_atomic(tmp_path / "f.json", b"x", root=tmp_path)
     assert victim.read_bytes() == b"keep"
 
 
@@ -91,7 +91,7 @@ def test_fd_closed_and_tmp_removed_when_fchmod_fails(
     monkeypatch.setattr(pf.os, "fchmod", boom)
     before = _open_fds()
     with pytest.raises(PermissionError):
-        write_private_atomic(tmp_path / "f.json", b"x")
+        write_private_atomic(tmp_path / "f.json", b"x", root=tmp_path)
     assert _open_fds() == before
     assert list(tmp_path.iterdir()) == []
 
@@ -102,21 +102,21 @@ def test_fd_closed_and_tmp_removed_when_fchmod_fails(
 def test_read_returns_none_for_missing(tmp_path: Path) -> None:
     from gatepath.private_file import read_private_file
 
-    assert read_private_file(tmp_path / "none", 100) is None
+    assert read_private_file(tmp_path / "none", 100, root=tmp_path) is None
 
 
 def test_read_returns_content(tmp_path: Path) -> None:
     from gatepath.private_file import read_private_file
 
-    write_private_atomic(tmp_path / "f", b"abc")
-    assert read_private_file(tmp_path / "f", 100) == b"abc"
+    write_private_atomic(tmp_path / "f", b"abc", root=tmp_path)
+    assert read_private_file(tmp_path / "f", 100, root=tmp_path) == b"abc"
 
 
 def test_read_caps_size(tmp_path: Path) -> None:
     from gatepath.private_file import read_private_file
 
     (tmp_path / "f").write_bytes(b"x" * 50)
-    assert read_private_file(tmp_path / "f", 10) == b"x" * 11
+    assert read_private_file(tmp_path / "f", 10, root=tmp_path) == b"x" * 11
 
 
 def test_read_refuses_symlink(tmp_path: Path) -> None:
@@ -125,7 +125,7 @@ def test_read_refuses_symlink(tmp_path: Path) -> None:
     (tmp_path / "real").write_bytes(b"{}")
     (tmp_path / "link").symlink_to(tmp_path / "real")
     with pytest.raises(OSError):
-        read_private_file(tmp_path / "link", 100)
+        read_private_file(tmp_path / "link", 100, root=tmp_path)
 
 
 def test_read_refuses_fifo_without_blocking(tmp_path: Path) -> None:
@@ -133,7 +133,7 @@ def test_read_refuses_fifo_without_blocking(tmp_path: Path) -> None:
 
     os.mkfifo(tmp_path / "fifo")
     with pytest.raises(OSError):
-        read_private_file(tmp_path / "fifo", 100)
+        read_private_file(tmp_path / "fifo", 100, root=tmp_path)
 
 
 def test_loaders_give_defaults_for_a_fifo(tmp_path: Path) -> None:
@@ -161,10 +161,10 @@ def test_read_refuses_a_file_owned_by_another_user(
 ) -> None:
     from gatepath.private_file import read_private_file
 
-    write_private_atomic(tmp_path / "f", b"{}")
+    write_private_atomic(tmp_path / "f", b"{}", root=tmp_path)
     _as_other_user(monkeypatch)
     with pytest.raises(PermissionError):
-        read_private_file(tmp_path / "f", 100)
+        read_private_file(tmp_path / "f", 100, root=tmp_path)
 
 
 def test_loaders_degrade_when_the_file_has_another_owner(
@@ -191,18 +191,18 @@ def test_loaders_degrade_when_the_file_has_another_owner(
 def test_read_refuses_group_or_world_writable(tmp_path: Path, mode: int) -> None:
     from gatepath.private_file import read_private_file
 
-    write_private_atomic(tmp_path / "f", b"{}")
+    write_private_atomic(tmp_path / "f", b"{}", root=tmp_path)
     os.chmod(tmp_path / "f", mode)
     with pytest.raises(PermissionError):
-        read_private_file(tmp_path / "f", 100)
+        read_private_file(tmp_path / "f", 100, root=tmp_path)
 
 
 def test_read_accepts_a_group_readable_file(tmp_path: Path) -> None:
     from gatepath.private_file import read_private_file
 
-    write_private_atomic(tmp_path / "f", b"{}")
+    write_private_atomic(tmp_path / "f", b"{}", root=tmp_path)
     os.chmod(tmp_path / "f", 0o640)
-    assert read_private_file(tmp_path / "f", 100) == b"{}"
+    assert read_private_file(tmp_path / "f", 100, root=tmp_path) == b"{}"
 
 
 @pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
@@ -211,7 +211,7 @@ def test_write_refuses_a_group_or_world_writable_directory(tmp_path: Path, mode:
     d.mkdir()
     os.chmod(d, mode)
     with pytest.raises(PermissionError):
-        write_private_atomic(d / "f", b"x")
+        write_private_atomic(d / "f", b"x", root=tmp_path)
     assert list(d.iterdir()) == []
 
 
@@ -220,7 +220,7 @@ def test_write_refuses_a_symlinked_directory(tmp_path: Path) -> None:
     real.mkdir(mode=0o700)
     (tmp_path / "link").symlink_to(real)
     with pytest.raises(PermissionError):
-        write_private_atomic(tmp_path / "link" / "f", b"x")
+        write_private_atomic(tmp_path / "link" / "f", b"x", root=tmp_path)
     assert list(real.iterdir()) == []
 
 
@@ -231,16 +231,16 @@ def test_write_refuses_a_directory_owned_by_another_user(
     d.mkdir(mode=0o700)
     _as_other_user(monkeypatch)
     with pytest.raises(PermissionError):
-        write_private_atomic(d / "f", b"x")
+        write_private_atomic(d / "f", b"x", root=tmp_path)
 
 
 def test_read_refuses_a_hard_linked_file(tmp_path: Path) -> None:
     from gatepath.private_file import read_private_file
 
-    write_private_atomic(tmp_path / "f", b"{}")
+    write_private_atomic(tmp_path / "f", b"{}", root=tmp_path)
     os.link(tmp_path / "f", tmp_path / "g")
     with pytest.raises(PermissionError):
-        read_private_file(tmp_path / "f", 100)
+        read_private_file(tmp_path / "f", 100, root=tmp_path)
 
 
 @pytest.mark.parametrize("mode", [0o770, 0o707])
@@ -248,10 +248,10 @@ def test_read_refuses_a_foreign_writable_parent(tmp_path: Path, mode: int) -> No
     from gatepath.private_file import read_private_file
 
     d = tmp_path / "d"
-    write_private_atomic(d / "f", b"{}")
+    write_private_atomic(d / "f", b"{}", root=tmp_path)
     os.chmod(d, mode)
     with pytest.raises(PermissionError):
-        read_private_file(d / "f", 100)
+        read_private_file(d / "f", 100, root=tmp_path)
 
 
 def test_read_missing_file_in_a_foreign_writable_parent_is_still_missing(tmp_path: Path) -> None:
@@ -260,4 +260,66 @@ def test_read_missing_file_in_a_foreign_writable_parent_is_still_missing(tmp_pat
     d = tmp_path / "d"
     d.mkdir()
     os.chmod(d, 0o777)
-    assert read_private_file(d / "none", 100) is None
+    assert read_private_file(d / "none", 100, root=tmp_path) is None
+
+
+# ── every directory up to the XDG root is checked; created dirs are 0700 ──
+
+
+def test_missing_directories_are_created_0700_under_a_permissive_umask(tmp_path: Path) -> None:
+    old = os.umask(0o002)
+    try:
+        write_private_atomic(tmp_path / "state" / "gatepath" / "f", b"x", root=tmp_path / "state")
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "state") == 0o700
+    assert _mode(tmp_path / "state" / "gatepath") == 0o700
+
+
+@pytest.mark.parametrize("level", ["root", "middle"])
+@pytest.mark.parametrize("mode", [0o775, 0o757])
+def test_write_and_read_refuse_a_foreign_writable_ancestor(tmp_path: Path, level: str, mode: int) -> None:
+    from gatepath.private_file import read_private_file
+
+    root = tmp_path / "state"
+    path = root / "gatepath" / "sub" / "f"
+    write_private_atomic(path, b"{}", root=root)
+    os.chmod(root if level == "root" else root / "gatepath", mode)
+    with pytest.raises(PermissionError):
+        write_private_atomic(path, b"x", root=root)
+    with pytest.raises(PermissionError):
+        read_private_file(path, 100, root=root)
+
+
+def test_a_symlinked_ancestor_is_refused(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    real = tmp_path / "real"
+    write_private_atomic(real / "gatepath" / "f", b"{}", root=real)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "gatepath").symlink_to(real / "gatepath")
+    with pytest.raises(PermissionError):
+        read_private_file(tmp_path / "state" / "gatepath" / "f", 100, root=tmp_path / "state")
+    with pytest.raises(PermissionError):
+        write_private_atomic(tmp_path / "state" / "gatepath" / "f", b"x", root=tmp_path / "state")
+
+
+def test_root_must_contain_the_path(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    with pytest.raises(ValueError):
+        write_private_atomic(tmp_path / "a" / "f", b"x", root=tmp_path / "b")
+    with pytest.raises(ValueError):
+        read_private_file(tmp_path / "a" / "f", 100, root=tmp_path / "b")
+
+
+def test_journal_and_settings_refuse_a_foreign_writable_xdg_root(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    save_journal(Journal(), state / "gatepath" / "mac-pins.json")
+    os.chmod(state, 0o777)
+    with pytest.raises(PermissionError):
+        save_journal(Journal(), state / "gatepath" / "mac-pins.json")
+    config = tmp_path / "config"
+    save_settings(AppSettings(mac_pin_enabled=True), config / "gatepath" / "settings.json")
+    os.chmod(config, 0o777)
+    assert load_settings(config / "gatepath" / "settings.json") == AppSettings()

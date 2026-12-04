@@ -59,7 +59,7 @@ def _parse(raw: object) -> AppSettings:
 def load_settings(path: Path) -> AppSettings:
     """Read and validate. Never raises; anything wrong gives defaults."""
     try:
-        data = read_private_file(path, _MAX_BYTES)
+        data = read_private_file(path, _MAX_BYTES, root=path.parent.parent)
     except OSError as exc:
         logger.warning("settings unreadable (%s); using defaults", type(exc).__name__)
         return AppSettings()
@@ -79,4 +79,4 @@ def load_settings(path: Path) -> AppSettings:
 def save_settings(settings: AppSettings, path: Path) -> None:
     """Write atomically, mode 0600. Raises OSError on failure."""
     data = json.dumps(asdict(settings), sort_keys=True).encode("utf-8")
-    write_private_atomic(path, data)
+    write_private_atomic(path, data, root=path.parent.parent)  # <XDG base>/gatepath/<file>

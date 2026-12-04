@@ -6,15 +6,17 @@ Writing: the data goes to a fresh temporary name created with ``O_EXCL`` (a
 planted file or symlink at that name makes the write fail, never redirects
 it), is ``fchmod``-ed to 0600 before any data is written (independent of the
 umask), is flushed to disk, and is renamed over the target. The directory is
-then fsynced so the rename itself survives a crash. The parent directory is
-created 0700 if missing; an existing parent must be a real directory (not a
-symlink) owned by this user and not group- or world-writable.
+then fsynced so the rename itself survives a crash. Missing directories are
+created 0700 one level at a time (independent of the umask). Every directory
+from the file's parent up to and including ``root`` (the XDG base directory)
+must be a real directory (not a symlink) owned by this user and not group- or
+world-writable.
 
 Reading: the file is opened with ``O_NOFOLLOW | O_NONBLOCK`` and must be a
 regular file owned by this user and not group- or world-writable, so a
 symlink, FIFO or device node planted at the path is refused instead of
-followed or blocked on. Its directory must pass the same check as for
-writes, and a file with more than one hard link is refused. None of this defends against code already running as
+followed or blocked on. Its directories up to ``root`` must pass the same
+check as for writes, and a file with more than one hard link is refused. None of this defends against code already running as
 this user, which can write these files directly.
 """
 
@@ -44,6 +46,37 @@ def _check_private_dir(directory: Path) -> None:
         raise PermissionError("state directory is not a private directory of this user")
 
 
+def _ancestors(path: Path, root: Path) -> list[Path]:
+    """The file's parent, then each directory up to and including ``root``."""
+    if root not in path.parents:
+        raise ValueError("root must be an ancestor of the path")
+    chain = []
+    directory = path.parent
+    while directory != root:
+        chain.append(directory)
+        directory = directory.parent
+    return chain + [root]
+
+
+def _check_chain(path: Path, root: Path) -> None:
+    for directory in _ancestors(path, root):
+        _check_private_dir(directory)
+
+
+def _make_private_dirs(directory: Path) -> None:
+    """Create each missing level 0700, top down, whatever the umask."""
+    missing = []
+    while not os.path.lexists(directory):
+        missing.append(directory)
+        directory = directory.parent
+    for level in reversed(missing):
+        try:
+            os.mkdir(level, 0o700)
+        except FileExistsError:
+            continue
+        os.chmod(level, 0o700, follow_symlinks=False)
+
+
 def _fsync_dir(directory: Path) -> None:
     try:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -65,10 +98,12 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
-def write_private_atomic(path: Path, data: bytes) -> None:
-    """Replace ``path`` with ``data`` atomically, mode 0600. Raises OSError."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_private_dir(path.parent)
+def write_private_atomic(path: Path, data: bytes, *, root: Path) -> None:
+    """Replace ``path`` with ``data`` atomically, mode 0600. Raises OSError,
+    or ValueError if ``root`` does not contain ``path``."""
+    _ancestors(path, root)
+    _make_private_dirs(path.parent)
+    _check_chain(path, root)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, _MODE)
     try:
@@ -92,16 +127,18 @@ def write_private_atomic(path: Path, data: bytes) -> None:
     _fsync_dir(path.parent)
 
 
-def read_private_file(path: Path, max_bytes: int) -> Optional[bytes]:
+def read_private_file(path: Path, max_bytes: int, *, root: Path) -> Optional[bytes]:
     """Up to ``max_bytes + 1`` bytes (so callers can detect oversize), or None
     if the file does not exist. Raises OSError for anything that is not a
-    regular file owned by this user, or on a read error."""
+    regular file owned by this user, or on a read error; ValueError if
+    ``root`` does not contain ``path``."""
+    _ancestors(path, root)
     try:
         fd = os.open(path, _READ_FLAGS)
     except FileNotFoundError:
         return None
     try:
-        _check_private_dir(path.parent)
+        _check_chain(path, root)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise PermissionError("not a regular file owned by this user")
