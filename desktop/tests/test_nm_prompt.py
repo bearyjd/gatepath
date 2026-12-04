@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-import pytest
 
 from gatepath.nm_prompt import NMPromptController
 from gatepath.nm_retrigger_gate import Outcome

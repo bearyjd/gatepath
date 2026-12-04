@@ -106,6 +106,10 @@ _IN_FLIGHT_EXPIRY_SECONDS = 300.0
 # Two FULL readings closer together than this count as one (a StateChanged
 # burst must not re-arm instantly).
 _REARM_GAP_SECONDS = 5.0
+# After a skipped offer (NM flapped, the click-time check failed or timed out)
+# nothing is offered again for this long. Skips spend no budget and are no
+# strikes, but each one needed a click, so this keeps them from repeating.
+_SKIP_COOLDOWN_SECONDS = 30.0
 _OFFER_MEMORY = 8
 
 
@@ -158,6 +162,7 @@ class NMRetriggerGate:
         in_flight_expiry: float = _IN_FLIGHT_EXPIRY_SECONDS,
         latch_expiry: float = _LATCH_EXPIRY_SECONDS,
         rearm_gap: float = _REARM_GAP_SECONDS,
+        skip_cooldown: float = _SKIP_COOLDOWN_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lock = threading.Lock()
@@ -170,6 +175,8 @@ class NMRetriggerGate:
         self._in_flight_expiry = in_flight_expiry
         self._latch_expiry = latch_expiry
         self._rearm_gap = rearm_gap
+        self._skip_cooldown = skip_cooldown
+        self._skip_until: Optional[float] = None
         self._clear_last: dict[str, float] = {}
         self._clock = clock
         self._latched: dict[str, float] = {}
@@ -274,6 +281,7 @@ class NMRetriggerGate:
         race): no strike, no spend, the episode stays unspent."""
         with self._lock:
             self._clear_in_flight(offer_id)
+            self._skip_until = self._clock() + self._skip_cooldown
 
     def vpn_down(self) -> None:
         """No VPN is detected any more: a later captive network on the same
@@ -356,8 +364,18 @@ class NMRetriggerGate:
         return sum(1 for t in self._attempts if t > horizon)
 
     def _strike_count(self, key: tuple[str, str], now: float) -> int:
+        """Declines for this interface and connection within the rolling window.
+
+        An unreadable connection token ("") matches every token of the
+        interface in both directions, so flipping the token's readability
+        cannot evade the strikes."""
         horizon = now - self._budget_window
-        return sum(1 for k, t in self._strikes if k == key and t > horizon)
+        iface, token = key
+        return sum(
+            1
+            for (i, tok), t in self._strikes
+            if i == iface and t > horizon and (not tok or not token or tok == token)
+        )
 
     def _in_flight_now(self, now: float) -> bool:
         return (
@@ -368,7 +386,10 @@ class NMRetriggerGate:
     def _cooling_down(self, now: float) -> bool:
         return (
             self._last_active is not None and now - self._last_active < self._cooldown
-        ) or (self._decline_until is not None and now < self._decline_until)
+        ) or any(
+            until is not None and now < until
+            for until in (self._decline_until, self._skip_until)
+        )
 
 
 def _token_for(links: frozenset[Link], iface: Optional[str]) -> str:

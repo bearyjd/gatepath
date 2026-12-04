@@ -708,9 +708,19 @@ only in debug builds and is stripped from release, like every other
   - The post-teardown cooldown starts when the session ends: the window reports the
     close, which matters in event-driven mode where nothing observes the gate during
     a session.
-  - Skipped offers (a session raced the offer, or the offer was no longer valid when
-    clicked) spend no budget and are not strikes. One that reaches the click still
-    required the user to click first.
+  - Skipped offers (a session raced the offer, the offer was no longer valid when
+    clicked, or the click-time check failed or timed out) spend no budget and are not
+    strikes, but they need a click and start a 30 s skip cooldown so the banner
+    cannot be offered again instantly. A timed-out or failed check shows "Could not
+    confirm the sign-in page; try again.", distinct from "The sign-in page is no
+    longer detected.". Closing the window while a check is running resolves the offer
+    once and a late result engages nothing.
+  - Strikes are keyed by (interface, hashed connection). When the connection token is
+    unreadable the strike matches every connection of that interface (and an
+    unreadable reading counts all of the interface's strikes), so flipping the
+    token's readability cannot evade them.
+  - The session-end hook runs after the helper has been disengaged, so the 60 s
+    cooldown starts when the radio is back.
   - Re-arming needs two `FULL` readings at least 5 s apart, so a burst of
     `StateChanged` signals cannot re-arm instantly.
   - Every outcome is reported against its own offer id. Any exception on the click

@@ -21,6 +21,12 @@ from gatepath.diag.engine import DiagnosisResult
 from gatepath.nm_prompt import NM_PROMPT_TEXT, NMPromptController
 from gatepath.nm_retrigger_gate import Outcome, OutcomeReport
 from gatepath.vpn_detector import detect_vpn_interfaces
+from gatepath.window_nm import (
+    NM_REFUSAL_TEXT,
+    check_still_valid,
+    run_in_thread,
+    show_notice,
+)
 from gatepath.diag.report import Cause
 from gatepath.diagnosis_runner import run_diagnostics_async
 from gatepath.mac_handoff import (
@@ -199,8 +205,11 @@ try:
             self._nm_vpn_active = nm_vpn_active or (
                 lambda: bool(detect_vpn_interfaces())
             )
-            self._nm_run_async = nm_run_async or self._run_in_thread
+            self._nm_run_async = nm_run_async or (
+                lambda work, done: run_in_thread(work, done, lambda: self._alive)
+            )
             self._session_ended: Callable[[], None] = lambda: None
+            self._defer_session_end = False
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -219,12 +228,12 @@ try:
                 schedule=GLib.timeout_add_seconds,
                 cancel=GLib.source_remove,
                 is_session_active=self.is_session_active,
-                check_still_valid=self._nm_check_still_valid,
-                run_async=self._nm_run_async,
-                open_now=lambda url, session, report, interface: self._open_portal_now(
-                    url, session, report, nm_triggered=True, interface=interface
+                check_still_valid=lambda offered: check_still_valid(
+                    self._nm_vpn_active, self._captive_interface_lookup, offered
                 ),
-                show_notice=self._show_notice,
+                run_async=self._nm_run_async,
+                open_now=self._nm_open_now,
+                show_notice=lambda text: show_notice(self._vpn_banner, text),
                 show_refusal=self._show_nm_refusal,
             )
             self.connect("close-request", self._on_close_request)
@@ -420,50 +429,23 @@ try:
             self._nm_prompt_ctl.cancel_pending(Outcome.SKIPPED)
             return self._open_portal_now(portal_url, active_session, None)
 
+        def _nm_open_now(self, url, session, report, interface) -> None:  # type: ignore[no-untyped-def]
+            if not self._alive:  # a result after close engages nothing
+                return
+            self._open_portal_now(
+                url, session, report, nm_triggered=True, interface=interface
+            )
+
         def _on_nm_prompt_clicked(self, banner: object) -> None:
             self._nm_prompt_ctl.on_clicked(banner)
-
-        def _nm_check_still_valid(self, offered: Optional[str]) -> bool:
-            """Blocking (D-Bus, VPN probe): runs on a worker thread. The VPN is
-            still up and NM still names the offered interface (with no lookup
-            the helper-less refusal path reports it instead)."""
-            if not self._nm_vpn_active():
-                return False
-            lookup = self._captive_interface_lookup
-            if lookup is None:
-                return True
-            current = lookup.get_captive_interface()
-            return current is not None and (offered is None or current == offered)
-
-        @staticmethod
-        def _run_in_thread(work, done) -> None:  # type: ignore[no-untyped-def]
-            """Run *work* off the GTK thread; deliver ``done(result)`` on it."""
-
-            def target() -> None:
-                try:
-                    result = work()
-                except Exception:  # noqa: BLE001
-                    logger.exception("NM click-time check raised")
-                    result = None
-                GLib.idle_add(lambda: (done(result), False)[1])
-
-            threading.Thread(target=target, name="gatepath-nm-check", daemon=True).start()
 
         def set_session_ended_callback(self, callback: Callable[[], None]) -> None:
             """Called whenever a portal session closes (cooldown bookkeeping)."""
             self._session_ended = callback
 
-        def _show_notice(self, text: str) -> None:
-            """Neutral one-line notice (reuses the warning banner)."""
-            self._vpn_banner.set_title(GLib.markup_escape_text(text))
-            self._vpn_banner.set_revealed(True)
-
         def _show_nm_refusal(self, active_session: PortalSession) -> None:
             self.show_vpn_warning(
-                active_session.vpn_interfaces_detected,
-                "A VPN is hiding the sign-in page and Gatepath could not "
-                "open it in an isolated window. Pause the VPN, then "
-                "reconnect to the network to sign in.",
+                active_session.vpn_interfaces_detected, NM_REFUSAL_TEXT
             )
 
         def _open_portal_now(
@@ -606,8 +588,15 @@ try:
             logger.info("portal subprocess exited (close_reason=%s)", close_reason)
             assert self._isolation is not None
             self._collect_portal_observations()
-            self._controller.close(close_reason)
-            self._isolation.disengage()
+            # The session-end hook starts the post-teardown cooldown: hold it
+            # until the radio is back, i.e. after disengage().
+            self._defer_session_end = True
+            try:
+                self._controller.close(close_reason)
+                self._isolation.disengage()
+            finally:
+                self._defer_session_end = False
+            self._notify_session_ended()
             self.set_visible(True)
             self._start_mac_handoff_check()
             return False
@@ -775,6 +764,10 @@ try:
                 completed_session.duration_seconds,
             )
             self._teardown_portal_view()
+            if not self._defer_session_end:
+                self._notify_session_ended()
+
+        def _notify_session_ended(self) -> None:
             try:
                 self._session_ended()
             except Exception:  # noqa: BLE001 — bookkeeping must not break teardown.

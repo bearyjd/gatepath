@@ -22,6 +22,7 @@ NM_PROMPT_TEXT = (
     "Sign-in page detected behind your VPN. Open it in the isolated window?"
 )
 NO_LONGER_DETECTED_TEXT = "The sign-in page is no longer detected."
+COULD_NOT_CONFIRM_TEXT = "Could not confirm the sign-in page; try again."
 # An unanswered prompt counts as a decline after this long.
 NM_PROMPT_EXPIRY_SECONDS = 120
 
@@ -78,6 +79,9 @@ class NMPromptController:
         self._check_timeout = check_timeout_seconds
         self._pending: Optional[_Offer] = None
         self._timer: object = None
+        # Resolves the accepted offer whose click-time check is running, so
+        # closing the window cannot leave it dangling.
+        self._abort_check: Optional[Callable[[Outcome], None]] = None
 
     def offer(
         self,
@@ -125,17 +129,31 @@ class NMPromptController:
         offer = self._take()
         if offer is not None:
             _report(offer.report, outcome)
+        abort, self._abort_check = self._abort_check, None
+        if abort is not None:
+            abort(outcome)
 
     def _start_check(self, offer: _Offer) -> None:
         resolved: list[bool] = []
         timer: list[object] = []
 
-        def finish(result: Optional[bool]) -> None:
-            if resolved:  # timeout and result race: the first one wins
-                return
+        def settle() -> bool:
+            """Claim the resolution; False if something already resolved it."""
+            if resolved:  # timeout, result and abort race: the first one wins
+                return False
             resolved.append(True)
+            self._abort_check = None
             if timer:
                 self._cancel(timer[0])
+            return True
+
+        def abort(outcome: Outcome) -> None:
+            if settle():
+                _report(offer.report, outcome)
+
+        def finish(result: Optional[bool]) -> None:
+            if not settle():
+                return
             try:
                 self._finish(offer, result)
             except Exception:  # noqa: BLE001 — never let it escape into GTK.
@@ -147,14 +165,17 @@ class NMPromptController:
             return False
 
         timer.append(self._schedule(self._check_timeout, on_timeout))
+        self._abort_check = abort
         self._run_async(lambda: self._check(offer.interface), finish)
 
     def _finish(self, offer: _Offer, result: Optional[bool]) -> None:
         if result is not True:
-            # The reason for the offer is gone (or could not be confirmed in
-            # time): not a decline, no budget.
+            # The reason for the offer is gone (False) or could not be
+            # confirmed in time (None): not a decline, no budget.
             _report(offer.report, Outcome.SKIPPED)
-            self._show_notice(NO_LONGER_DETECTED_TEXT)
+            self._show_notice(
+                NO_LONGER_DETECTED_TEXT if result is False else COULD_NOT_CONFIRM_TEXT
+            )
         elif self._is_session_active():
             _report(offer.report, Outcome.SKIPPED)
         else:
