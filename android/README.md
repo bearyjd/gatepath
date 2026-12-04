@@ -129,12 +129,18 @@ leaves Gatepath as the only app that can handle sign-in:
 2. Open **Captive Portal Login** and tap **Disable**.
 3. To undo it, open the same screen and tap **Enable**.
 
-Equivalent adb commands (package `com.android.captiveportallogin`; these were not run during testing, only the Settings route was):
+Or from a computer with adb (no menus; works the same, and needs no root):
 
 ```sh
 adb shell pm disable-user --user 0 com.android.captiveportallogin
 adb shell pm enable com.android.captiveportallogin      # undo
 ```
+
+Check the result: `adb shell cmd package query-activities --brief -a
+android.net.conn.CAPTIVE_PORTAL` lists the apps that can handle sign-in. After
+disabling it should list only `com.ventouxlabs.gatepath/.CaptivePortalActivity`;
+after enabling, Captive Portal Login appears again too. `adb shell pm list
+packages -d` shows disabled packages.
 
 Things to know before you do this:
 
@@ -145,8 +151,8 @@ Things to know before you do this:
 - If Gatepath is uninstalled or removed, nothing handles the "Sign in to
   network" notification until you re-enable Captive Portal Login.
 - Tested on a Pixel 10 Pro Fold (Android 17), where Captive Portal Login is a
-  plain system app (`/system/app/CaptivePortalLogin`) and the Disable button was
-  available. On other devices or Android versions the app may be a protected
+  plain system app (`/system/app/CaptivePortalLogin`); both the Settings route
+  and the adb commands above worked there. On other devices or Android versions the app may be a protected
   or updatable module and the button may be greyed out; use the adb command, or
   keep choosing Gatepath in the chooser each time.
 
