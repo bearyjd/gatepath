@@ -224,14 +224,25 @@ Scale the review to the change, but never skip it:
   a recorded test run, and checks screenshots for personal data (network names,
   notification icons, device identifiers, the time).
 - **Changes to this section, `.claude/` agent config, or CI workflows** get the
-  full code pass, since they change what gets checked.
+  full code pass, judged against the version of these rules **on `main`**, not
+  the version the PR proposes, since they change what gets checked.
+- A PR that mixes kinds gets the strictest tier among them. The security-boundary
+  tier also covers the desktop D-Bus and netns client and the Android manifest
+  and permissions.
 
-**What "clean" means.** A PR is clean when no CRITICAL or HIGH finding is
-unresolved, every MEDIUM is fixed or answered with a reason in the PR body, and
+**What "clean" means.** Severity words differ between the reviewers: treat the
+`critic`'s MAJOR as HIGH and its MINOR as MEDIUM or LOW. A PR is clean when no
+CRITICAL or HIGH finding is unresolved, every MEDIUM is fixed or answered with a reason in the PR body, and
 all checks pass. CRITICAL and HIGH findings, and any security-reviewer finding
-of that level, **cannot be waived by the author**; they are fixed, then the
-reviewer re-runs on the fixed diff. Fixing a finding that changed behaviour
+of that level, **cannot be waived by the author**; they are fixed, then a fresh
+reviewer re-runs on the fixed diff. Only the owner can accept one unfixed, in
+writing, in the PR. Fixing a finding that changed behaviour
 also re-runs the relevant tests and checks.
+
+**Evidence.** The PR body records the reviewer's verdict (verbatim or linked),
+its severity ranking, and what was fixed or answered, so the review is checkable
+after the fact. This repo rule overrides any looser step in the global
+`~/.claude/CLAUDE.md` (for example skipping steps on single-file fixes).
 
 **Merging.** Agents do not merge on their own initiative: the owner says
 "merge". Even then, wait for the PR's checks (docs-only PRs included) and for a
