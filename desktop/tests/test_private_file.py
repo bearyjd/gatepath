@@ -323,3 +323,13 @@ def test_journal_and_settings_refuse_a_foreign_writable_xdg_root(tmp_path: Path)
     save_settings(AppSettings(mac_pin_enabled=True), config / "gatepath" / "settings.json")
     os.chmod(config, 0o777)
     assert load_settings(config / "gatepath" / "settings.json") == AppSettings()
+
+
+def test_created_directories_are_0700_even_when_umask_strips_owner_bits(tmp_path: Path) -> None:
+    old = os.umask(0o277)
+    try:
+        write_private_atomic(tmp_path / "state" / "gatepath" / "f", b"x", root=tmp_path / "state")
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "state") == 0o700
+    assert _mode(tmp_path / "state" / "gatepath") == 0o700
