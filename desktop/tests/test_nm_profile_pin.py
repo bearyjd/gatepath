@@ -22,6 +22,7 @@ from gatepath.nm_profile_pin import (
     ReadOutcome,
     RevertOutcome,
 )
+from tests.pin_clock import clock_at
 
 NM = "org.freedesktop.NetworkManager"
 MAC_NM = "02:00:5E:10:00:01"  # NM reports upper case
@@ -298,7 +299,7 @@ def test_revert_leaves_a_changed_value_alone() -> None:
 
 def test_revert_works_with_journal_matcher() -> None:
     t, pinner = _pinned()
-    entry = new_entry(UUID, BOOT, MAC, "random", now=1.0)
+    entry = new_entry(UUID, BOOT, MAC, "random", clock=clock_at(1.0))
     assert pinner.revert("/settings/1", lambda v: value_matches(entry, v), "random").outcome is (
         RevertOutcome.REVERTED
     )

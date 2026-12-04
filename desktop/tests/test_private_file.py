@@ -11,6 +11,7 @@ import pytest
 from gatepath.app_settings import AppSettings, save_settings
 from gatepath.mac_pin_journal import Journal, new_entry, save_journal
 from gatepath.private_file import write_private_atomic
+from tests.pin_clock import clock_at
 
 
 @pytest.fixture(params=[0o022, 0o000, 0o077])
@@ -48,7 +49,7 @@ def test_journal_file_is_0600_under_any_umask(tmp_path: Path, umask: int) -> Non
         "c0ffee00-1111-4222-8333-444455556666",
         "02:00:5e:10:00:01",
         "random",
-        now=1.0,
+        clock=clock_at(1.0),
     )
     save_journal(Journal().with_entry(entry), path)
     assert _mode(path) == 0o600
@@ -178,7 +179,7 @@ def test_loaders_degrade_when_the_file_has_another_owner(
         "c0ffee00-1111-4222-8333-444455556666",
         "02:00:5e:10:00:01",
         "random",
-        now=1.0,
+        clock=clock_at(1.0),
     )
     save_journal(Journal().with_entry(entry), tmp_path / "mac-pins.json")
     _as_other_user(monkeypatch)

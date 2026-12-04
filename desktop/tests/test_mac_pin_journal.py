@@ -19,6 +19,7 @@ from gatepath.mac_pin_journal import (
     save_journal,
     value_matches,
 )
+from tests.pin_clock import clock_at
 
 MAC = "02:00:5e:10:00:01"
 UUID_A = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
@@ -27,7 +28,7 @@ BOOT = "c0ffee00-1111-4222-8333-444455556666"
 
 
 def _entry(uuid: str = UUID_A, mac: str = MAC, boot: str = BOOT) -> JournalEntry:
-    return new_entry(uuid, boot, mac, "random", now=1_700_000_000.0)
+    return new_entry(uuid, boot, mac, "random", clock=clock_at(1_700_000_000.0))
 
 
 def test_value_matches_only_the_pinned_value() -> None:
@@ -108,6 +109,7 @@ def _valid_raw() -> dict:
         "value_hash": entry.value_hash,
         "original_policy": entry.original_policy,
         "created_at": entry.created_at,
+        "created_boottime": entry.created_boottime,
     }
 
 
@@ -136,7 +138,7 @@ def test_invalid_entries_are_skipped(tmp_path: Path, key: str, bad: object) -> N
 
 
 def test_unset_original_policy_round_trips(tmp_path: Path) -> None:
-    entry = new_entry(UUID_A, BOOT, MAC, None, now=1.0)
+    entry = new_entry(UUID_A, BOOT, MAC, None, clock=clock_at(1.0))
     path = tmp_path / "j.json"
     save_journal(Journal().with_entry(entry), path)
     assert load_journal(path).entries[0].original_policy is None
@@ -144,11 +146,11 @@ def test_unset_original_policy_round_trips(tmp_path: Path) -> None:
 
 def test_new_entry_rejects_non_mac_and_bad_policy() -> None:
     with pytest.raises(ValueError):
-        new_entry(UUID_A, BOOT, "random", "random", now=1.0)
+        new_entry(UUID_A, BOOT, "random", "random", clock=clock_at(1.0))
     with pytest.raises(ValueError):
-        new_entry(UUID_A, BOOT, MAC, "preserve", now=1.0)
+        new_entry(UUID_A, BOOT, MAC, "preserve", clock=clock_at(1.0))
     with pytest.raises(ValueError):
-        new_entry("nope", BOOT, MAC, "random", now=1.0)
+        new_entry("nope", BOOT, MAC, "random", clock=clock_at(1.0))
 
 
 def test_read_boot_id(tmp_path: Path) -> None:
@@ -196,10 +198,10 @@ def test_save_refuses_more_than_max_entries(tmp_path: Path) -> None:
     path = tmp_path / "j.json"
     journal = Journal()
     for i in range(MAX_ENTRIES):
-        journal = journal.with_entry(new_entry(f"3f2504e0-4f89-41d3-9a0c-{i:012x}", BOOT, MAC, "random", now=1.0))
+        journal = journal.with_entry(new_entry(f"3f2504e0-4f89-41d3-9a0c-{i:012x}", BOOT, MAC, "random", clock=clock_at(1.0)))
     save_journal(journal, path)
     before = path.read_bytes()
-    full = journal.with_entry(new_entry(UUID_B.replace("3302", "ffff"), BOOT, MAC, "random", now=1.0))
+    full = journal.with_entry(new_entry(UUID_B.replace("3302", "ffff"), BOOT, MAC, "random", clock=clock_at(1.0)))
     with pytest.raises(JournalFull):
         save_journal(full, path)
     assert path.read_bytes() == before
@@ -383,3 +385,22 @@ def test_reset_rejects_a_stamp_that_is_not_a_plain_token(tmp_path: Path, stamp: 
     (tmp_path / "j.json").write_text("x")
     with pytest.raises(ValueError):
         reset_journal(tmp_path / "j.json", stamp=stamp)
+
+
+
+# ── age is measured on CLOCK_BOOTTIME, paired with boot_id ─────────────────
+
+
+def test_entry_records_boot_time_for_age_and_wall_time_for_display() -> None:
+    entry = new_entry(UUID_A, BOOT, MAC, "random", clock=clock_at(42.5, wall=7.0))
+    assert entry.created_boottime == 42.5
+    assert entry.created_at == 7.0
+
+
+@pytest.mark.parametrize("value", [None, "1", -1.0, float("nan"), float("inf"), True])
+def test_entry_with_bad_boot_time_is_dropped(tmp_path: Path, value: object) -> None:
+    raw = dict(_valid_raw(), created_boottime=value)
+    if value is None:
+        raw.pop("created_boottime")
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
+    assert load_journal(tmp_path / "j.json") == Journal()

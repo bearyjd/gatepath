@@ -26,6 +26,7 @@ import hmac
 import json
 import enum
 import logging
+import math
 import os
 import re
 import secrets
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from gatepath.mac_handoff import normalise_mac
+from gatepath.mac_pin_clock import PinClock
 from gatepath.private_file import read_private_file, write_private_atomic
 
 logger = logging.getLogger(__name__)
@@ -58,7 +60,11 @@ class JournalEntry:
     salt: str = field(repr=False)
     value_hash: str = field(repr=False)
     original_policy: Optional[str]
+    #: Wall clock at creation, for display only.
     created_at: float
+    #: CLOCK_BOOTTIME at creation; ages are measured on this, and it is only
+    #: comparable within the same ``boot_id``.
+    created_boottime: float
     #: NM acknowledged the pin's Update2 (PIN_OK). Until then a queued Update2
     #: may still land, so recovery must not drop the entry too early.
     confirmed: bool = False
@@ -102,6 +108,13 @@ def _valid_uuid(value: object) -> bool:
     return isinstance(value, str) and _UUID_RE.fullmatch(value) is not None
 
 
+def _valid_boottime(value: object) -> bool:
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value >= 0
+    )
+
+
 def _valid_policy(value: object) -> bool:
     return value is None or value in RESTORABLE_POLICIES
 
@@ -112,7 +125,7 @@ def new_entry(
     mac: str,
     original_policy: Optional[str],
     *,
-    now: float,
+    clock: PinClock,
 ) -> JournalEntry:
     """Build an entry. Raises ValueError for anything that is not well formed."""
     normal = normalise_mac(mac)
@@ -129,7 +142,8 @@ def new_entry(
         salt=salt,
         value_hash=_hash(salt, normal),
         original_policy=original_policy,
-        created_at=float(now),
+        created_at=float(clock.wall()),
+        created_boottime=float(clock.boottime()),
     )
 
 
@@ -153,6 +167,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         _valid_policy(raw.get("original_policy")),
         isinstance(created, (int, float)) and not isinstance(created, bool),
         isinstance(raw.get("confirmed", False), bool),
+        _valid_boottime(raw.get("created_boottime")),
     )
     if not all(checks):
         return None
@@ -163,6 +178,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         value_hash=raw["value_hash"],
         original_policy=raw.get("original_policy"),
         created_at=float(created),
+        created_boottime=float(raw["created_boottime"]),
         confirmed=raw.get("confirmed", False),
     )
 
@@ -264,6 +280,7 @@ def save_journal(journal: Journal, path: Path) -> None:
                 "value_hash": e.value_hash,
                 "original_policy": e.original_policy,
                 "created_at": e.created_at,
+                "created_boottime": e.created_boottime,
                 "confirmed": e.confirmed,
             }
             for e in journal.entries

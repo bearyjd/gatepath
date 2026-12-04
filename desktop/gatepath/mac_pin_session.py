@@ -54,6 +54,7 @@ import enum
 from dataclasses import dataclass
 from typing import Optional
 
+from gatepath.mac_pin_clock import PinClock
 from gatepath.mac_pin_journal import JournalWrite
 from gatepath.nm_profile_pin import Observed, PinOutcome, PinResult, RevertOutcome, RevertResult
 
@@ -277,6 +278,12 @@ def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
     if key == (Phase.JOURNALING, Event.JOURNAL_BLOCKED):
         return _with(session, Action.WARN_JOURNAL, Action.LAUNCH, phase=Phase.LAUNCHING)
     return None
+
+
+def step_at(session: PinSession, event: Event, clock: PinClock) -> Transition:
+    """:py:func:`step` at ``clock.boottime()``: what the wiring calls, with the
+    same clock it gives recovery, so wall-clock steps move no deadline."""
+    return step(session, event, clock.boottime())
 
 
 def step(session: PinSession, event: Event, now: float) -> Transition:

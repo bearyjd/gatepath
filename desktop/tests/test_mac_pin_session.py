@@ -357,3 +357,15 @@ def test_journal_event_maps_every_write_status() -> None:
     assert journal_event(JournalWrite.UNREADABLE) is Event.JOURNAL_BLOCKED
     assert journal_event(JournalWrite.FULL) is Event.JOURNAL_BLOCKED
     assert journal_event(JournalWrite.FAILED) is Event.JOURNAL_FAILED
+
+
+
+def test_step_at_reads_the_shared_clock_boot_time_not_the_wall_clock() -> None:
+    from gatepath.mac_pin_session import step_at
+    from tests.pin_clock import clock_at
+
+    session, _ = _run(_LIVE[:-1])
+    session, _ = step_at(session, Event.LAUNCH_OK, clock_at(T0, wall=0.0))
+    # Pinned at T0 on boot time; a wall-clock jump forward does not expire it.
+    assert step_at(session, Event.TICK, clock_at(T0 + 1, wall=10**10))[1] == ()
+    assert step_at(session, Event.TICK, clock_at(T0 + PIN_MAX_SECONDS, wall=0.0))[1] == (Action.REVERT,)

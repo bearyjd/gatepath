@@ -32,6 +32,7 @@ from typing import Callable, Optional, Protocol
 
 from pathlib import Path
 
+from gatepath.mac_pin_clock import PinClock
 from gatepath.mac_pin_journal import Journal, JournalEntry, read_journal, save_journal, value_matches
 from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
 
@@ -69,12 +70,13 @@ _KEEP = frozenset({
 })
 
 #: How long an unconfirmed entry is kept while its value does not show the
-#: pin (a queued Update2 may still land). Wall-clock seconds since creation.
+#: pin (a queued Update2 may still land). CLOCK_BOOTTIME seconds since
+#: creation, within the same boot (other-boot entries never get here).
 PENDING_WINDOW_SECONDS = 10 * 60.0
 
 
 def _may_still_land(entry: JournalEntry, now: float) -> bool:
-    age = now - entry.created_at
+    age = now - entry.created_boottime
     return not entry.confirmed and 0 <= age < PENDING_WINDOW_SECONDS
 
 
@@ -124,10 +126,11 @@ def _recover_entry(
 
 
 def recover(
-    journal: Journal, boot_id: Optional[str], pinner: ProfilePinner, *, now: float
+    journal: Journal, boot_id: Optional[str], pinner: ProfilePinner, *, clock: PinClock
 ) -> RecoveryReport:
     """Process every entry; return the journal to persist and per-entry results.
-    ``now`` is the wall clock (``time.time()``), comparable with ``created_at``."""
+    ``clock`` must be the same :py:class:`PinClock` the session uses."""
+    now = clock.boottime()
     if boot_id is None:
         logger.warning("MAC pin recovery skipped: current boot id unreadable")
         results = tuple(EntryResult(e.profile_uuid, RecoveryStatus.BOOT_UNKNOWN) for e in journal.entries)
@@ -144,13 +147,13 @@ def recover(
 
 
 def recover_from_file(
-    path: Path, boot_id: Optional[str], pinner: ProfilePinner, *, now: float
+    path: Path, boot_id: Optional[str], pinner: ProfilePinner, *, clock: PinClock
 ) -> RecoveryReport:
     """Load, recover, and write back ONLY if the file read cleanly: a journal
     with a problem (over the cap, a malformed entry) is never overwritten, so
-    entries this run could not see are not lost. ``now`` is the wall clock."""
+    entries this run could not see are not lost."""
     journal, problem = read_journal(path)
-    report = recover(journal, boot_id, pinner, now=now)
+    report = recover(journal, boot_id, pinner, clock=clock)
     if problem is not None:
         logger.warning("MAC pin recovery: journal has a problem (%s); not rewriting it", problem)
         return report
