@@ -12,6 +12,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-04
+
 ### Added
 
 - **Android:** the system sign-in screen now detects a completed sign-in by
@@ -337,7 +339,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.1.0...main
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.0...main
+[1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.1.0
 [1.0.1]: https://github.com/bearyjd/gatepath/releases/tag/v1.0.1
 [1.0.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.0.0
