@@ -84,6 +84,9 @@ def _join_worker(monitor: NMSignalMonitor) -> None:
         worker = monitor._worker  # noqa: SLF001 — test owns the fake's internals
         if worker is None:
             return
+        # _spawn publishes a worker before start(); a rerun read mid-spawn is
+        # not started yet, and join() on it raises instead of waiting.
+        assert worker._started.wait(timeout=5)  # noqa: SLF001
         worker.join(timeout=5)
         assert not worker.is_alive()
         if monitor._worker is worker:  # noqa: SLF001 — no rerun was started
