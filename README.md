@@ -1,6 +1,27 @@
-# Gatepath
+<!-- glowup:hero start -->
+<div align="center">
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner.svg">
+    <img src="docs/assets/banner-light.svg" alt="Gatepath" width="880">
+  </picture>
+</h1>
 
-A security-focused captive portal handler for **Android** and **Linux desktop**.
+[![Android build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/android.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=android)](https://github.com/bearyjd/gatepath/actions/workflows/android.yml)
+[![Desktop build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/desktop.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=desktop)](https://github.com/bearyjd/gatepath/actions/workflows/desktop.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/bearyjd/gatepath?style=for-the-badge)](https://github.com/bearyjd/gatepath/releases)
+
+![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
+![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-badge&logo=android&logoColor=black)
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![GTK](https://img.shields.io/badge/GTK4-4A86CF?style=for-the-badge&logo=gtk&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white)
+</div>
+<!-- glowup:hero end -->
+
+A captive-portal sign-in handler for **Android** and **Linux desktop** that keeps
+the rest of your security setup intact.
 
 When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
 HTTP traffic until you authenticate through their portal page. Gatepath gives you a
@@ -81,8 +102,8 @@ surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
 
 ```
 gatepath/
-├── android/      Kotlin / Jetpack Compose / Hilt — APK, F-Droid target
-├── desktop/      Python 3.11+ / GTK4 / libadwaita / WebKit2GTK — Flatpak, Flathub target
+├── android/      Kotlin / Jetpack Compose / Hilt — signed APK on GitHub Releases
+├── desktop/      Python 3.11+ / GTK4 / libadwaita / WebKit2GTK — Flatpak bundle; native RPM built from source
 ├── mockportal/   Shared mock captive portal (Python stdlib only) — used by tests
 └── docs/         SECURITY_MODEL, AUDIT_LOG_SCHEMA, ARCHITECTURE, BLOCKERS
 ```
@@ -152,18 +173,27 @@ python -m pytest mockportal/           # tests for the mock server itself
 python -m mockportal.server            # run on 127.0.0.1:18080 by default
 ```
 
-## Distribution
+## Install
 
-| App      | Target store    | Notes |
-|----------|-----------------|-------|
-| Android  | F-Droid         | Reproducible builds, no proprietary deps. Play Store as a stretch goal. |
-| Desktop  | Flathub         | `com.ventouxlabs.Gatepath.yml` is the manifest. |
+Gatepath is not in an app store yet. Releases are published on
+[GitHub Releases](https://github.com/bearyjd/gatepath/releases), and each file is
+signed with keyless [cosign](https://docs.sigstore.dev/) so you can check it was
+built by this repository's release workflow.
+
+| App      | What you get | Notes |
+|----------|--------------|-------|
+| Android  | `.apk` and `.aab` | Release-signed. Updates are manual for now. F-Droid is a goal, not yet published. |
+| Desktop  | `.flatpak` bundle; `gatepath-netns-helper.raw` (systemd sysext) | The sysext carries only the helper and needs the desktop app and its GTK/WebKit runtime on the host. Neither is in a store; Flathub is a goal, not yet published. |
+| Desktop, native | RPM, built from source | Not attached to releases yet. Build it with `desktop/gatepath-netns-helper/packaging/build-rpm.sh` (see [`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md)). It installs the whole desktop app plus the helper, and is the route that gives you the isolation described above. |
 
 ## License
 
-TBD (likely Apache-2.0 or GPL-3.0). Both apps will be open source.
+GPL-3.0, see [`LICENSE`](LICENSE).
 
 ## Status
 
-**MVP — not yet released.** See [`docs/BLOCKERS.md`](docs/BLOCKERS.md) for outstanding
-build-environment caveats.
+Released: see [`CHANGELOG.md`](CHANGELOG.md) for the current version. The Android
+app is the more complete of the two. The desktop native helper is proven on
+virtual Wi-Fi radios only; a run on a physical card is still pending. Open
+limitations are tracked in [`docs/BLOCKERS.md`](docs/BLOCKERS.md), and what is
+proven versus claimed is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
