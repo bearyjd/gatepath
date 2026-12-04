@@ -438,3 +438,123 @@ def test_restart_during_an_in_flight_probe_drops_the_old_rerun() -> None:
     _join_worker(monitor)
 
     assert probe.calls == 1
+
+
+# ── stop() racing the worker ────────────────────────────────────────────
+
+
+class _PausingLock:
+    """Wraps the monitor's lock: the probe worker pauses right after the
+    release that cleared the queued rerun flag (the end of its ``finally``),
+    so a test can call stop() in exactly that gap. Spot-check critic's repro."""
+
+    def __init__(self, monitor: NMSignalMonitor) -> None:
+        self._lock = threading.Lock()
+        self._monitor = monitor
+        self.paused = threading.Event()
+        self.resume = threading.Event()
+        self.armed = False
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+        if (
+            self.armed
+            and threading.current_thread().name == "gatepath-nm-probe"
+            and not self._monitor._rerun_signal  # noqa: SLF001
+            and not self.paused.is_set()
+        ):
+            self.paused.set()
+            self.resume.wait(5)
+
+
+def test_stop_in_the_gap_before_a_queued_rerun_starts_nothing() -> None:
+    probe = _GatedProbe("http://portal.example/login")
+    signals = FakeNMConnectivitySignals()
+    detected: List[object] = []
+    monitor = NMSignalMonitor(signals, probe, detected.append)
+    lock = _PausingLock(monitor)
+    monitor._lock = lock  # type: ignore[assignment]  # noqa: SLF001
+    monitor.start()
+
+    signals.fire()
+    assert probe.entered.wait(5)
+    signals.fire()  # queues a rerun
+    lock.armed = True
+    probe.release.set()
+    assert lock.paused.wait(5)
+    monitor.stop()
+    detections_before_stop = len(detected)
+    calls_at_stop = probe.calls
+    lock.resume.set()
+    _join_worker(monitor)
+
+    assert probe.calls == calls_at_stop  # no probe started after stop()
+    assert len(detected) == detections_before_stop  # nothing delivered after stop()
+
+
+def test_result_of_a_probe_in_flight_at_stop_is_dropped() -> None:
+    probe = _GatedProbe("http://portal.example/login")
+    signals, monitor, detected = _monitor(probe)
+
+    signals.fire()
+    assert probe.entered.wait(5)
+    monitor.stop()
+    probe.release.set()
+    _join_worker(monitor)
+
+    assert detected == []
+
+
+def test_restart_delivers_again() -> None:
+    probe = _GatedProbe(None)
+    probe.calls = 1  # skip the gated first call
+    probe.url = "http://portal.example/login"
+    signals, monitor, detected = _monitor(probe)
+    monitor.stop()
+    monitor.start()
+
+    signals.fire()
+    _join_worker(monitor)
+
+    assert detected == ["http://portal.example/login"]
+
+
+def test_late_signal_after_stop_starts_no_probe() -> None:
+    probe = _GatedProbe(None)
+    probe.calls = 1  # no gating
+    signals, monitor, _ = _monitor(probe)
+    monitor.stop()
+
+    monitor._on_connectivity_change()  # noqa: SLF001 — dispatched before unsubscribe landed
+
+    assert monitor._worker is None  # noqa: SLF001
+    assert probe.calls == 1
+
+
+def test_a_signal_in_the_gap_cannot_take_the_claimed_rerun_slot() -> None:
+    probe = _GatedProbe(None)
+    signals = FakeNMConnectivitySignals()
+    monitor = NMSignalMonitor(signals, probe, lambda _u: None)
+    lock = _PausingLock(monitor)
+    monitor._lock = lock  # type: ignore[assignment]  # noqa: SLF001
+    monitor.start()
+
+    signals.fire()
+    assert probe.entered.wait(5)
+    signals.fire()  # queues a rerun
+    lock.armed = True
+    probe.release.set()
+    assert lock.paused.wait(5)
+    paused = monitor._worker  # noqa: SLF001
+    signals.fire()  # lands between the claim and the spawn
+    newer = monitor._worker  # noqa: SLF001
+    if newer is not paused and newer is not None:
+        newer.join(5)
+    calls_in_gap = probe.calls
+    lock.resume.set()
+    _join_worker(monitor)
+
+    assert calls_in_gap == 1  # no second, concurrent probe started

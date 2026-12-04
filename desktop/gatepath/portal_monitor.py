@@ -210,17 +210,28 @@ class NMSignalMonitor:
         """Signal handler (runs on the GLib main loop in production).
 
         Must never raise (it fires from a signal handler) and must never
-        probe inline. Spawns a worker only if no probe is already in flight;
-        a signal (not a re-read) arriving meanwhile queues one full probe for
-        when it finishes, so the change it reports is never lost.
+        probe inline. Does nothing once stopped. Spawns a worker only if no
+        probe is already in flight; a signal (not a re-read) arriving meanwhile
+        queues one full probe for when it finishes, so the change it reports
+        is never lost.
         """
         try:
             with self._lock:
+                if self._stopped:
+                    return
                 if self._probe_in_flight:
                     if not nm_only:
                         self._rerun_signal = True
                     return
                 self._probe_in_flight = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NM-signal probe dispatch error: %s", exc)
+            return
+        self._spawn(nm_only)
+
+    def _spawn(self, nm_only: bool) -> None:
+        """Start a worker for a probe slot the caller has already claimed."""
+        try:
             worker = threading.Thread(
                 target=self._probe_worker,
                 args=(nm_only,),
@@ -231,19 +242,29 @@ class NMSignalMonitor:
             worker.start()
         except Exception as exc:  # noqa: BLE001
             # A failure spawning the worker must not escape into the signal
-            # dispatcher; clear the flag so a later signal can retry.
+            # dispatcher; release the slot so a later signal can retry.
             logger.warning("NM-signal probe dispatch error: %s", exc)
             with self._lock:
                 self._probe_in_flight = False
 
     def _probe_worker(self, nm_only: bool = False) -> None:
-        """Run the probe off the main loop; report a detected portal URL."""
+        """Run the probe off the main loop; report a detected portal URL
+        unless the monitor was stopped meanwhile."""
         try:
+            with self._lock:
+                stopped = self._stopped
+            if stopped:  # a slot claimed just before stop(): probe nothing
+                return
             portal_url = self._probe_fn()
             if nm_only and portal_url is not None and not isinstance(portal_url, NMTriggered):
                 logger.debug("Safety re-read found a probe URL; left to NM signals")
                 return
             if portal_url is not None:
+                with self._lock:
+                    stopped = self._stopped
+                if stopped:
+                    logger.debug("Probe result after stop(); dropped")
+                    return
                 logger.info(
                     "Portal detected via NM-signal probe: host=%s",
                     url_host(getattr(portal_url, "url", portal_url)),
@@ -253,12 +274,15 @@ class NMSignalMonitor:
         except Exception as exc:  # noqa: BLE001
             logger.warning("NM-signal probe error: %s", exc)
         finally:
+            # Decide AND claim the rerun in one locked section, so neither a
+            # stop() nor another signal can land between the two.
             with self._lock:
-                self._probe_in_flight = False
-                rerun = self._rerun_signal and not self._stopped
+                # stop() clears the flag and no signal sets it once stopped.
+                rerun = self._rerun_signal
                 self._rerun_signal = False
+                self._probe_in_flight = rerun
             if rerun:
-                self._on_connectivity_change()
+                self._spawn(False)
 
 
 # ── Production NMConnectivitySignals impl ─────────────────────────────────
