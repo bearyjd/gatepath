@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""vpn-trigger scenario driver — runs INSIDE gatepath-client as ROOT.
+
+Exercises the desktop NM-PORTAL trigger (#234) against the REAL app
+(`python -m gatepath`, run as `tester`) with the real Rust helper, the
+container's own polkitd and the dbusmock NetworkManager. Root is needed only
+for the substrate knobs (adding a VPN-named link, the blackhole route, the
+mock's properties); the app and the AT-SPI clicker run as `tester`.
+
+Substrate, the same for every phase:
+  * `ip route add blackhole 172.30.0.2/32` — the captive gateway (DNS + HTTP)
+    becomes unreachable from the host routes, as behind a full-tunnel VPN or
+    kill switch, so the app's own HTTP probe finds no portal.
+  * A VPN-named link (`tun0`, a veth whose peer name matches no VPN prefix)
+    when the phase wants a VPN. vpn_detector matches on the name only; the
+    link carries no traffic.
+  * The mock NM's per-device `Ip4Connectivity`, set before the app starts and
+    followed by a `StateChanged` emission once the app's monitor is up, so the
+    phase works whether the app took the event-driven or the polling path.
+    (Against python-dbusmock it is the polling path: the mock's introspection
+    does not list the signal, so dasbus cannot subscribe. The report records
+    `monitor_path` per phase.)
+
+Phases (each a fresh app process, so no gate state carries over):
+  offer          tun0 + PORTAL(2) → consent banner; AT-SPI click on "Open";
+                 on a veth the helper refuses (no phy80211).
+  no-vpn         no tun0 + PORTAL(2) → no offer (VPN-gated).
+  full-under-vpn tun0 + FULL(4)    → no offer.
+
+This script records what it did and what it saw (per-phase artifacts under
+/tmp/artifacts/vpn-trigger/<phase>/) and asserts NOTHING about the security
+properties: driver/vpn_trigger_assertions.py does that host-side, from the
+artifacts. Its rc reflects only whether the harness itself could run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import dbus
+
+ART = Path("/tmp/artifacts/vpn-trigger")
+REPORT_PATH = Path("/tmp/artifacts/scenario-report.json")
+HELPER_AUDIT = Path("/var/lib/gatepath/helper-audit.jsonl")
+APP_AUDIT = Path("/home/tester/.local/share/gatepath/audit.jsonl")
+DBUSMOCK_LOG = Path(os.environ.get("GATEPATH_DBUSMOCK_LOG", "/tmp/dbusmock-nm.log"))
+ATSPI_PROBE = "/opt/e2e/atspi_probe.py"
+RUNTIME_DIR = Path("/run/user/1000")
+GATEWAY = "172.30.0.2"
+PROBE_URL = "http://connectivity-check.ubuntu.com/"
+VPN_IFACE = "tun0"
+VPN_PEER = "vpnpeer0"  # matches no vpn_detector prefix
+
+NM_BUS = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/0"
+DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
+MOCK_IFACE = "org.freedesktop.DBus.Mock"
+NM_CONNECTIVITY_PORTAL = 2
+NM_CONNECTIVITY_FULL = 4
+NM_STATE_CONNECTED_SITE = 60
+
+MONITOR_UP = re.compile(r"event-driven NM-signal path active|falling back to polling")
+OFFER_SHOWN = "NM-triggered sign-in offer shown"
+CLICK_RESOLVED = re.compile(r"NM-triggered portal not opened|helper engaged")
+PROBE_RAN = re.compile(r"Probe (URL|OS|protocol) error|Probe HTTP error|Unexpected probe status")
+
+PHASE_WAIT_SECONDS = 30.0
+SETTLE_SECONDS = 4.0
+
+
+def log(msg: str) -> None:
+    print(f"[vpn-trigger] {time.strftime('%H:%M:%S')} {msg}", file=sys.stderr, flush=True)
+
+
+def sh(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, check=check, capture_output=True, text=True)
+
+
+# ─── substrate knobs ────────────────────────────────────────────────────────
+
+
+def set_vpn(present: bool) -> None:
+    sh("ip", "link", "del", VPN_IFACE, check=False)
+    if present:
+        sh("ip", "link", "add", VPN_IFACE, "type", "veth", "peer", "name", VPN_PEER)
+
+
+def set_nm_connectivity(value: int) -> None:
+    bus = dbus.SystemBus()
+    device = dbus.Interface(bus.get_object(NM_BUS, DEVICE_PATH), MOCK_IFACE)
+    device.UpdateProperties(DEVICE_IFACE, {"Ip4Connectivity": dbus.UInt32(value)})
+
+
+def emit_state_changed() -> None:
+    bus = dbus.SystemBus()
+    root = dbus.Interface(bus.get_object(NM_BUS, NM_PATH), MOCK_IFACE)
+    root.EmitSignal(NM_BUS, "StateChanged", "u", [dbus.UInt32(NM_STATE_CONNECTED_SITE)])
+
+
+# ─── app + session bus ──────────────────────────────────────────────────────
+
+
+def tester_env(session_bus: str) -> dict[str, str]:
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": "/home/tester",
+        "USER": "tester",
+        "DISPLAY": os.environ.get("DISPLAY", ":99"),
+        "GDK_BACKEND": "x11",
+        "XDG_RUNTIME_DIR": str(RUNTIME_DIR),
+        "DBUS_SESSION_BUS_ADDRESS": session_bus,
+        "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/dbus/system_bus_socket",
+        "PYTHONUNBUFFERED": "1",
+    }
+
+
+def start_session_bus() -> str:
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.chown(RUNTIME_DIR, "tester", "tester")
+    RUNTIME_DIR.chmod(0o700)
+    out = sh(
+        "runuser", "-u", "tester", "--", "env", f"XDG_RUNTIME_DIR={RUNTIME_DIR}",
+        "dbus-daemon", "--session", "--fork", "--print-address=1",
+    ).stdout
+    return out.strip().splitlines()[0]
+
+
+def as_tester(env: dict[str, str], *argv: str) -> list[str]:
+    return ["runuser", "-u", "tester", "--", "env", *(f"{k}={v}" for k, v in env.items()), *argv]
+
+
+class App:
+    def __init__(self, phase_dir: Path, env: dict[str, str]) -> None:
+        self.log_path = phase_dir / "app.log"
+        self._fh = self.log_path.open("w")
+        self.proc = subprocess.Popen(
+            as_tester(env, "python3", "-m", "gatepath", "--log-level", "INFO",
+                      "--probe-url", PROBE_URL),
+            stdout=self._fh, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+
+    def text(self) -> str:
+        return self.log_path.read_text(errors="replace")
+
+    def wait_for(self, pattern: "re.Pattern[str] | str", timeout: float) -> bool:
+        rx = re.compile(re.escape(pattern)) if isinstance(pattern, str) else pattern
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if rx.search(self.text()):
+                return True
+            if self.proc.poll() is not None:
+                return bool(rx.search(self.text()))
+            time.sleep(0.25)
+        return False
+
+    def stop(self) -> Optional[int]:
+        alive = self.proc.poll() is None
+        if alive:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+        self._fh.close()
+        return None if alive else self.proc.returncode
+
+
+# ─── evidence snapshots (raw; judged host-side) ─────────────────────────────
+
+
+def snapshot(phase_dir: Path, tag: str, env: dict[str, str], app: App) -> None:
+    if HELPER_AUDIT.exists():
+        shutil.copyfile(HELPER_AUDIT, phase_dir / f"helper-audit-{tag}.jsonl")
+    else:
+        (phase_dir / f"helper-audit-{tag}.jsonl").write_text("")
+    if APP_AUDIT.exists():
+        shutil.copyfile(APP_AUDIT, phase_dir / f"app-audit-{tag}.jsonl")
+    (phase_dir / f"ps-{tag}.txt").write_text(sh("ps", "-eo", "pid,user,args", check=False).stdout)
+    shutil.copyfile(app.log_path, phase_dir / f"app-{tag}.log")
+    out = phase_dir / f"atspi-{tag}.json"
+    res = subprocess.run(
+        as_tester(env, "python3", ATSPI_PROBE, "dump", "/tmp/atspi-out.json"),
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if Path("/tmp/atspi-out.json").exists():
+        shutil.move("/tmp/atspi-out.json", out)
+    else:
+        out.write_text(json.dumps({"error": res.stderr[-2000:], "rc": res.returncode}))
+
+
+def audit_line_count() -> int:
+    return len(HELPER_AUDIT.read_text().splitlines()) if HELPER_AUDIT.exists() else 0
+
+
+# ─── phases ─────────────────────────────────────────────────────────────────
+
+
+def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
+              env: dict[str, str]) -> dict[str, Any]:
+    phase_dir = ART / name
+    phase_dir.mkdir(parents=True, exist_ok=True)
+    facts: dict[str, Any] = {"vpn": vpn, "ip4_connectivity": connectivity, "click": click}
+    log(f"phase {name}: vpn={vpn} Ip4Connectivity={connectivity}")
+
+    set_vpn(vpn)
+    set_nm_connectivity(connectivity)
+    facts["links"] = sh("ip", "-o", "link", "show", check=False).stdout
+    mock_offset = DBUSMOCK_LOG.stat().st_size if DBUSMOCK_LOG.exists() else 0
+    facts["helper_audit_lines_before"] = audit_line_count()
+
+    app = App(phase_dir, env)
+    facts["monitor_up"] = app.wait_for(MONITOR_UP, PHASE_WAIT_SECONDS)
+    text = app.text()
+    facts["monitor_path"] = (
+        "event-driven" if "event-driven NM-signal path active" in text
+        else "polling" if "falling back to polling" in text else "unknown"
+    )
+    emit_state_changed()
+    facts["state_changed_emitted"] = True
+
+    if click:
+        facts["offer_seen"] = app.wait_for(OFFER_SHOWN, PHASE_WAIT_SECONDS)
+        time.sleep(SETTLE_SECONDS)  # anything that would engage without consent, now
+        snapshot(phase_dir, "preclick", env, app)
+        click_out = Path("/tmp/atspi-click.json")
+        res = subprocess.run(
+            as_tester(env, "python3", ATSPI_PROBE, "click", "Open", str(click_out)),
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        facts["click_rc"] = res.returncode
+        if click_out.exists():
+            shutil.move(str(click_out), phase_dir / "atspi-click.json")
+        else:
+            (phase_dir / "atspi-click.json").write_text(
+                json.dumps({"clicked": False, "error": res.stderr[-2000:]}))
+        facts["click_resolved"] = app.wait_for(CLICK_RESOLVED, PHASE_WAIT_SECONDS)
+        time.sleep(SETTLE_SECONDS)
+        snapshot(phase_dir, "postclick", env, app)
+    else:
+        facts["probe_ran"] = app.wait_for(PROBE_RAN, PHASE_WAIT_SECONDS)
+        # One more trigger, then give the (synchronous) VPN check + NM lookup
+        # time to finish and any offer time to reach the window.
+        emit_state_changed()
+        time.sleep(SETTLE_SECONDS * 2)
+        snapshot(phase_dir, "final", env, app)
+
+    facts["app_exit_before_stop"] = app.stop()
+    if DBUSMOCK_LOG.exists():
+        with DBUSMOCK_LOG.open("rb") as fh:
+            fh.seek(mock_offset)
+            (phase_dir / "dbusmock-nm.log").write_bytes(fh.read())
+    else:
+        (phase_dir / "dbusmock-nm.log").write_text("")
+    set_vpn(False)
+    return facts
+
+
+PHASES = (
+    ("offer", dict(vpn=True, connectivity=NM_CONNECTIVITY_PORTAL, click=True)),
+    ("no-vpn", dict(vpn=False, connectivity=NM_CONNECTIVITY_PORTAL, click=False)),
+    ("full-under-vpn", dict(vpn=True, connectivity=NM_CONNECTIVITY_FULL, click=False)),
+)
+
+
+def main() -> int:
+    ART.mkdir(parents=True, exist_ok=True)
+    steps: list[dict[str, Any]] = []
+    rc = 0
+    try:
+        sh("ip", "route", "replace", "blackhole", f"{GATEWAY}/32")
+        env = tester_env(start_session_bus())
+        steps.append({"name": "substrate", "ok": True,
+                      "data": {"routes": sh("ip", "-4", "route", "show").stdout}})
+        only = os.environ.get("GATEPATH_VPN_TRIGGER_PHASES")
+        for name, kwargs in PHASES:
+            if only and name not in only.split(","):
+                continue
+            try:
+                steps.append({"name": name, "ok": True,
+                              "data": run_phase(name, env=env, **kwargs)})
+            except Exception as exc:  # noqa: BLE001 — record and keep collecting
+                log(f"phase {name} harness error: {exc!r}")
+                steps.append({"name": name, "ok": False, "error": repr(exc)})
+                rc = 1
+    except Exception as exc:  # noqa: BLE001
+        log(f"substrate setup failed: {exc!r}")
+        steps.append({"name": "substrate", "ok": False, "error": repr(exc)})
+        rc = 1
+    finally:
+        sh("ip", "route", "del", "blackhole", f"{GATEWAY}/32", check=False)
+        set_vpn(False)
+    REPORT_PATH.write_text(json.dumps(
+        {"scenario": "vpn-trigger", "rc": rc, "steps": steps}, indent=2, default=str))
+    log(f"report → {REPORT_PATH} (rc={rc})")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

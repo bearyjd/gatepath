@@ -71,11 +71,68 @@ portal traffic can't escape the captive compartment.
 - Android — emulator harness (`tests/e2e-android`), not Docker.
 - TLS-intercepting captives. Gatepath's probe is HTTP-only by design.
 
+## Scenario `vpn-trigger`: NM `PORTAL` behind a VPN (#234)
+
+```
+./run-e2e.sh --scenario vpn-trigger
+```
+
+Same images and stack. The client runs `client/run-vpn-trigger.py` as root.
+It runs the **real desktop app** (`python -m gatepath --log-level INFO`, as
+`tester`, with the real helper) three times, each with a fresh app process.
+Every phase uses the same substrate. A blackhole route to `172.30.0.2/32`
+makes the app's HTTP probe fail, as it does behind a full-tunnel VPN or
+kill switch. The mock NM reports the Wi-Fi device's `Ip4Connectivity`, which
+the driver sets before the app starts. After the app's monitor is up the
+driver emits `StateChanged`.
+
+| Phase | VPN link (`tun0`, a name-only veth) | NM `Ip4Connectivity` | Expected |
+|---|---|---|---|
+| `offer` | yes | PORTAL (2) | consent banner shown; nothing engaged until the click; the "Open" click (AT-SPI) asks the helper once, which refuses (no `phy80211` on a veth); refusal banner; no in-process fallback; one decline counted |
+| `no-vpn` | no | PORTAL (2) | no offer, and NM is never asked (VPN-gated) |
+| `full-under-vpn` | yes | FULL (4) | no offer, although NM was asked |
+
+The click goes through the **accessibility bus** (`client/atspi_probe.py`).
+It activates the banner button the way a screen reader does, so the app has
+no test hook. The scenario asserts nothing.
+`driver/vpn_trigger_assertions.py` judges the pulled artifacts in
+`artifacts/vpn-trigger/<phase>/`. These are the app log (before and after
+the click), the helper's audit log, `ps`, AT-SPI dumps (SHOWING state, not
+just text) and the mock NM's call log. Each negative check is paired with a
+premise check. For example, the probe really ran and failed, and NM was or
+was not asked. "Nothing happened" therefore cannot pass as "the guard held".
+
+**What it proves**
+- The NM trigger offers only behind a VPN and only on `PORTAL`.
+- The offer is a visible banner, and neither the helper nor a portal
+  process is touched before consent.
+- An accepted offer engages the helper for the offered interface.
+- A helper refusal shows the refusal banner instead of loading the portal in
+  process, and it counts as exactly one decline.
+
+**What it does NOT prove**
+- It does not show that real NetworkManager reports `PORTAL` under a real VPN.
+  The mock answers what it is told. Hypothesis H1 (`docs/SECURITY_MODEL.md`)
+  stays open and needs a real VPN client on real hardware.
+- It does not test signal delivery, the second half of H1. python-dbusmock
+  does not list `StateChanged` in its introspection, so dasbus cannot
+  subscribe. The app then logs `NM-signal path unavailable … falling back to
+  polling` and runs the check from the poller's first, immediate probe. The
+  driver still emits `StateChanged`, and the report records
+  `monitor_path` for each phase.
+- The blackhole route stands in for a VPN's routing. `tun0` carries no
+  traffic.
+- On this veth substrate the accepted path ends at the helper's refusal. The
+  isolated window opening after consent needs a real PHY (`tests/e2e-hwsim/`).
+- It does not test the 120 s expiry, the budget cap or the cooldowns. The unit
+  tests cover those (`desktop/tests/test_nm_*`).
+
 ## Quick start
 
 ```
 cd tests/e2e-docker
-./run-e2e.sh
+./run-e2e.sh                          # baseline scenario
+./run-e2e.sh --scenario vpn-trigger   # NM-trigger scenario (above)
 ```
 
 The script:
@@ -127,9 +184,12 @@ tests/e2e-docker/
 │   ├── dbusmock-nm.conf    # system-bus policy: root can own NM name
 │   ├── polkit-test.rules   # auto-YES for both helper actions
 │   ├── portal-webview-runner.test  # test wrapper: static IP, then python runner
-│   └── run-scenario.py     # the E2E scenario itself
+│   ├── run-scenario.py     # the baseline E2E scenario
+│   ├── run-vpn-trigger.py  # the vpn-trigger scenario (real app, 3 phases)
+│   └── atspi_probe.py      # AT-SPI tree dump + "Open" click (as tester)
 └── driver/
-    └── assertions.py       # host-side cross-artefact validation
+    ├── assertions.py       # host-side cross-artefact validation (dispatches on scenario)
+    └── vpn_trigger_assertions.py  # the vpn-trigger checks
 ```
 
 ## Tuning knobs

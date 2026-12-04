@@ -38,6 +38,7 @@ the container shuts down.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -74,12 +75,18 @@ def _wait_for_bus_name(bus: dbus.SystemBus, name: str, timeout: float) -> bool:
 def main() -> int:
     DBusGMainLoop(set_as_default=True)
 
+    # Every call to a mocked method (GetDevices, …) is logged here with a
+    # timestamp. The vpn-trigger scenario slices it per phase to prove an NM
+    # lookup did (or did not) happen; the baseline ignores it.
+    logfile = os.environ.get("GATEPATH_DBUSMOCK_LOG", "/tmp/dbusmock-nm.log")
     mock_proc = subprocess.Popen(
         [
             "python3",
             "-m",
             "dbusmock",
             "--system",
+            "--logfile",
+            logfile,
             NM_BUS,
             NM_PATH,
             "org.freedesktop.NetworkManager",

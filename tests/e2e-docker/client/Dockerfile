@@ -134,6 +134,13 @@ RUN chmod 0755 /usr/lib/gatepath/portal-webview-runner \
 COPY tests/e2e-docker/client/dbusmock-nm.conf \
         /etc/dbus-1/system.d/dbusmock-nm.conf
 
+# AT-SPI (accessibility bus + Atspi typelib) for the vpn-trigger scenario's
+# clicker, which presses the consent banner's "Open" button the way a screen
+# reader would. A separate layer AFTER the helper build so adding it does not
+# bust the Rust cache.
+RUN dnf install -y --setopt=install_weak_deps=False at-spi2-core \
+    && dnf clean all
+
 # Install the desktop Python package editable so any source change picked
 # up by the bind mount in compose.yml takes effect without a rebuild.
 COPY desktop /app/desktop
@@ -143,7 +150,9 @@ RUN pip3 install --no-cache-dir -e '/app/desktop[gui]'
 COPY tests/e2e-docker/client/dbusmock_nm.py     /opt/e2e/dbusmock_nm.py
 COPY tests/e2e-docker/client/entrypoint.sh      /entrypoint.sh
 COPY tests/e2e-docker/client/run-scenario.py    /opt/e2e/run-scenario.py
-RUN chmod +x /entrypoint.sh /opt/e2e/run-scenario.py
+COPY tests/e2e-docker/client/run-vpn-trigger.py /opt/e2e/run-vpn-trigger.py
+COPY tests/e2e-docker/client/atspi_probe.py     /opt/e2e/atspi_probe.py
+RUN chmod +x /entrypoint.sh /opt/e2e/run-scenario.py /opt/e2e/run-vpn-trigger.py
 
 # A non-root caller UID for the desktop app. We map host UID via podman's
 # userns-remap; inside the container the app runs as 'tester' (UID 1000)
