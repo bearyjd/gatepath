@@ -11,7 +11,7 @@ DOM storage + cache on session close, and writes an append-only audit log.
 | Dependency | Version | Notes |
 |---|---|---|
 | JDK | 21+ | Set `JAVA_HOME` |
-| Android SDK | API 37 (compileSdk), target API 35 | Set `ANDROID_HOME` |
+| Android SDK | API 37.1 (compileSdk), target API 35 | Set `ANDROID_HOME` |
 | Android Build Tools | Selected by AGP | Installed via SDK Manager |
 | Gradle | 9.8.0 | Managed by the wrapper (`./gradlew`) |
 | Kotlin compiler plugins | 2.4.20 | AGP 9.4.1 provides built-in Kotlin |
@@ -63,7 +63,7 @@ android/
 ├── gradlew / gradlew.bat     Wrapper scripts
 ├── run-jvm-tests.sh          JVM-only test driver
 └── app/
-    ├── build.gradle.kts      App 1.2.1: minSdk 29, targetSdk 35, compileSdk 37, R8 on release
+    ├── build.gradle.kts      App 1.2.1: minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
     ├── proguard-rules.pro
     └── src/
         ├── main/
@@ -115,46 +115,12 @@ Exactly these permissions are declared, per the security model:
 
 ## Making Gatepath your sign-in app
 
-When a Wi-Fi network needs sign-in, Android shows a chooser listing the system's
-**Captive Portal Login** and Gatepath. The "Just once / Always" buttons on that
-sheet apply to the system handler at the top; Gatepath is listed under "Use a
-different app" and is opened once per tap, with no "Always" option. Android has
-no setting for choosing a default captive-portal app, and an app cannot set
-itself as one.
-
-To skip the chooser and always get Gatepath, turn off the stock handler, which
-leaves Gatepath as the only app that can handle sign-in:
-
-1. **Settings → Apps → See all apps**, then show system apps (menu ⋮ or filter).
-2. Open **Captive Portal Login** and tap **Disable**.
-3. To undo it, open the same screen and tap **Enable**.
-
-Or from a computer with adb (no menus; works the same, and needs no root):
-
-```sh
-adb shell pm disable-user --user 0 com.android.captiveportallogin
-adb shell pm enable com.android.captiveportallogin      # undo
-```
-
-Check the result: `adb shell cmd package query-activities --brief -a
-android.net.conn.CAPTIVE_PORTAL` lists the apps that can handle sign-in. After
-disabling it should list only `com.ventouxlabs.gatepath/.CaptivePortalActivity`;
-after enabling, Captive Portal Login appears again too. `adb shell pm list
-packages -d` shows disabled packages.
-
-Things to know before you do this:
-
-- Every captive network then goes to Gatepath, including the ones it will not
-  open: a VPN that covers Gatepath (it reports **Tunnelled**) or strict Private
-  DNS (**DnsStrict**). It shows its fail-closed card there. Exclude Gatepath in
-  your VPN client's split-tunnelling first (see `docs/SECURITY_MODEL.md`).
-- If Gatepath is uninstalled or removed, nothing handles the "Sign in to
-  network" notification until you re-enable Captive Portal Login.
-- Tested on a Pixel 10 Pro Fold (Android 17), where Captive Portal Login is a
-  plain system app (`/system/app/CaptivePortalLogin`); both the Settings route
-  and the adb commands above worked there. On other devices or Android versions the app may be a protected
-  or updatable module and the button may be greyed out; use the adb command, or
-  keep choosing Gatepath in the chooser each time.
+Android's chooser only offers "Always" for the system's Captive Portal Login,
+not for Gatepath, and there is no default-app setting for captive portals. To
+always get Gatepath, turn the stock handler off (Settings, or two adb commands),
+which is reversible but leaves you with no fallback on networks Gatepath
+refuses (read the warning first). Step-by-step with screenshots, the risks and what was
+tested: [`docs/howto/android-default-sign-in-app.md`](../docs/howto/android-default-sign-in-app.md).
 
 ## Security model
 

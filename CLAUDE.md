@@ -203,6 +203,60 @@ not a bug in this repo — see `docs/TESTING_ANDROID.md`.
   check them before assuming a limitation is a bug, and update them (only
   after a real, verified run) if you close something they track as open.
 
+## Review standard — every PR gets an adversarial pass
+
+Every PR gets an **independent adversarial review before it merges**, from the
+`critic` agent (the multi-perspective pass that assumes the change is wrong and
+tries to show it). It must be a **fresh agent, not a fork or continuation of the
+author's context** (this is the same rule as "never self-approve in the same
+active context"), and it is not told the author's conclusion.
+
+Scale the review to the change, but never skip it:
+
+- **Code** (any language): `code-reviewer` **and** `critic`.
+- **Security boundary** — the Rust helper, VPN/confinement/lease logic, the
+  audit schema, anything handling secrets or user data, and CI workflows and
+  `.claude/` agent config (they decide what gets checked): add
+  `security-reviewer`.
+- **Dependency, version and checksum bumps**: the critic pass checks provenance
+  (every new checksum re-derived by downloading the artifact from its repository
+  and hashing it, plus a cold-cache build) and that nothing beyond the stated
+  change is in the diff.
+- **Docs and how-tos**: the critic pass checks every claim against the code or
+  a recorded test run, and checks screenshots for personal data (network names,
+  notification icons, device identifiers, the time).
+- **Changes to this section, `.claude/` agent config, or CI workflows** get the
+  full code pass including `security-reviewer`, judged against the version of these rules **on `main`**, not
+  the version the PR proposes, since they change what gets checked.
+- A PR that mixes kinds gets the strictest tier among them. The security-boundary
+  tier also covers the desktop D-Bus and netns client and the Android manifest
+  and permissions.
+
+**What "clean" means.** Severity words differ between the reviewers: treat the
+`critic`'s MAJOR as HIGH and its MINOR as MEDIUM or LOW. A PR is clean when no
+CRITICAL or HIGH finding is unresolved, every MEDIUM is fixed or answered with a reason in the PR body, and
+all checks pass. CRITICAL and HIGH findings, and any security-reviewer finding
+of that level, **cannot be waived by the author**; they are fixed, then a fresh
+reviewer re-runs on the fixed diff. Only the owner can accept one unfixed, in
+writing, in the PR. Fixing a finding that changed behaviour
+also re-runs the relevant tests and checks.
+
+**Evidence.** The PR body records **every** review run, including ones whose
+result was discarded, each with the reviewer's verdict (verbatim or linked), its
+severity ranking, and what was fixed or answered, so the review is checkable
+after the fact and a reviewer cannot be re-rolled until it agrees. The reviewer
+assigns each finding's final severity; the author may not downgrade it. An
+owner's acceptance of an unfixed CRITICAL or HIGH is a link to the owner's own
+comment in the PR. This repo rule overrides any looser step in the global
+`~/.claude/CLAUDE.md` (for example skipping steps on single-file fixes). The model choice for
+reviewers is the exception: use the `critic` agent as defined (Opus) here even
+though the global file prefers cheaper models for sub-agents.
+
+**Merging.** Agents do not merge on their own initiative: the owner says
+"merge". Even then, wait for the PR's checks (docs-only PRs included) and for a
+clean review, and say in the PR body what was and was not verified, and on which
+hardware or Android version.
+
 ## Skill routing
 
 When the user's request matches an available skill, invoke it via the Skill
