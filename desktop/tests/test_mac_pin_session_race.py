@@ -40,12 +40,13 @@ class PendingUpdate2(FakeTransport):
         result = super().get_settings(path)
         if self.pending is not None:
             self.settings, self.pending = self.pending, None  # applied late
+            self.unsaved = True  # an in-memory Update2, as NM marks it
         return result
 
 
 class Driver:
     def __init__(self, transport: FakeTransport) -> None:
-        self.pinner = NMProfilePinner(transport)
+        self.pinner = NMProfilePinner(transport, sleep=lambda _s: None)
         self.source = self.pinner.read_source("wlan0").source
         self.journal = True
         self.log: list[Action] = []
@@ -120,6 +121,7 @@ class QueuedOverUserEdit(FakeTransport):
         result = super().get_settings(path)
         if self.pending is not None:
             self.settings, self.pending = self.pending, None
+            self.unsaved = True  # our queued in-memory Update2 lands
         return result
 
 

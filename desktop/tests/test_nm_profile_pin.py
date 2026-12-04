@@ -52,7 +52,8 @@ class FakeTransport:
         active_state: int = 2,
         device_type: int = 2,
         conn_type: str = "802-11-wireless",
-        unsaved: bool = True,
+        unsaved: bool = False,
+        marks_unsaved: bool = True,
         wifi_devices: int = 1,
         fail: frozenset = frozenset(),
     ) -> None:
@@ -69,7 +70,8 @@ class FakeTransport:
         self.active_state = active_state
         self.device_type = device_type
         self.hw = hw
-        self.unsaved = unsaved
+        self.unsaved = unsaved  # a saved profile, as NM shows one at rest
+        self.marks_unsaved = marks_unsaved  # an in-memory Update2 sets Unsaved
         self.wifi_devices = wifi_devices
         self.fail = fail
         self.updates: list[tuple[str, dict, int]] = []
@@ -131,6 +133,8 @@ class FakeTransport:
         self._maybe_fail("update2")
         self.updates.append((path, copy.deepcopy(settings), flags))
         self.settings = copy.deepcopy(settings)
+        if flags & 0x2 and self.marks_unsaved:  # IN_MEMORY
+            self.unsaved = True
 
 
 def _read(t: FakeTransport):
@@ -615,13 +619,14 @@ def test_pin_records_that_nm_marked_the_profile_unsaved() -> None:
 
 
 def test_pin_records_a_missing_unsaved_flag(caplog: pytest.LogCaptureFixture) -> None:
-    t = FakeTransport()
-    t.unsaved = False  # NM did not set Unsaved for an in-memory Update2
-    pinner = NMProfilePinner(t)
+    t = FakeTransport(marks_unsaved=False)  # NM did not set Unsaved for an in-memory Update2
+    sleeps: list[float] = []
+    pinner = NMProfilePinner(t, sleep=sleeps.append)
     result = pinner.pin(pinner.read_source("wlan0").source)
     assert result.outcome is PinOutcome.PINNED
     assert result.unsaved_flag_seen is False
     assert caplog.records and MAC not in caplog.text
+    assert len(sleeps) == 1  # re-read once after a short delay before concluding
 
 
 def test_pin_treats_an_unreadable_flag_as_not_seen() -> None:
@@ -631,7 +636,7 @@ def test_pin_treats_an_unreadable_flag_as_not_seen() -> None:
                 raise RuntimeError("gone")
             return super().get_property(path, iface, name)
 
-    pinner = NMProfilePinner(NoFlags())
+    pinner = NMProfilePinner(NoFlags(), sleep=lambda _s: None)
     result = pinner.pin(pinner.read_source("wlan0").source)
     assert result.outcome is PinOutcome.PINNED and result.unsaved_flag_seen is False
 
@@ -646,3 +651,60 @@ def test_revert_without_a_verified_flag_never_reports_persisted_or_success() -> 
     assert result.outcome is RevertOutcome.UNSAVED_FLAG_UNRELIABLE
     assert result.observed is Observed.PIN
     assert len(t.updates) == before
+
+
+
+def test_a_profile_already_unsaved_before_the_pin_does_not_verify_the_flag() -> None:
+    # Another tool's in-memory change left it Unsaved: seeing Unsaved after
+    # our pin proves nothing about our write.
+    t = FakeTransport(unsaved=True)
+    pinner = NMProfilePinner(t, sleep=lambda _s: None)
+    assert pinner.pin(pinner.read_source("wlan0").source).unsaved_flag_seen is False
+
+
+def test_unsaved_set_late_is_seen_on_the_delayed_reread() -> None:
+    class Late(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__(marks_unsaved=False)
+
+    t = Late()
+    pinner = NMProfilePinner(t, sleep=lambda _s: setattr(t, "unsaved", True))
+    assert pinner.pin(pinner.read_source("wlan0").source).unsaved_flag_seen is True
+
+
+def test_a_transient_flags_error_after_the_pin_is_retried() -> None:
+    class Flaky(FakeTransport):
+        flags_reads = 0
+
+        def get_property(self, path: str, iface: str, name: str) -> object:
+            if name == "Flags":
+                self.flags_reads += 1
+                if self.flags_reads == 2:  # the first read after the pin
+                    raise RuntimeError("NoReply")
+            return super().get_property(path, iface, name)
+
+    t = Flaky()
+    pinner = NMProfilePinner(t, sleep=lambda _s: None)
+    assert pinner.pin(pinner.read_source("wlan0").source).unsaved_flag_seen is True
+
+
+def test_revert_rereads_the_flag_once_before_concluding_unreliable() -> None:
+    t, pinner = _pinned()
+    t.unsaved = False
+    pinner = NMProfilePinner(t, sleep=lambda _s: setattr(t, "unsaved", True))
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.REVERTED
+
+
+@pytest.mark.parametrize("flags", [None, "1", Opaque(1)])
+def test_unreadable_flags_on_revert_is_an_nm_error_to_retry(flags: object) -> None:
+    class Odd(FakeTransport):
+        def get_property(self, path: str, iface: str, name: str) -> object:
+            if name == "Flags":
+                return flags
+            return super().get_property(path, iface, name)
+
+    t = Odd()
+    t.settings["802-11-wireless"]["assigned-mac-address"] = Opaque(MAC)
+    result = NMProfilePinner(t, sleep=lambda _s: None).revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.NM_ERROR

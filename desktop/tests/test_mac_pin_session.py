@@ -127,7 +127,8 @@ def test_inconclusive_revert_after_a_trigger_retries_later_then_gives_up() -> No
         session, actions = step(session, Event.TICK, now)
         assert actions == (Action.REVERT,)
     session, actions = step(session, Event.REVERT_FAILED, now)
-    assert actions == ()  # journal kept for startup recovery
+    # Journal kept for startup recovery; the user is told the pin may stay.
+    assert actions == (Action.WARN_PIN_MAY_PERSIST,)
     assert session.pin is PinState.ABANDONED
 
 
@@ -338,7 +339,7 @@ def test_setup_ok_arriving_after_shutdown_disengages_exactly_once() -> None:
 
 def test_profile_with_an_existing_entry_launches_without_pinning() -> None:
     session, actions = _run([Event.SETUP_OK, Event.JOURNAL_HAS_ENTRY])
-    assert actions == [Action.SETUP, Action.WRITE_JOURNAL, Action.LAUNCH]
+    assert actions == [Action.SETUP, Action.WRITE_JOURNAL, Action.WARN_PROFILE_HAS_ENTRY, Action.LAUNCH]
     assert session.pin is PinState.NONE
 
 
@@ -408,3 +409,45 @@ def test_a_journal_directory_that_is_not_private_gets_its_own_warning() -> None:
     session, actions = _run([Event.SETUP_OK, Event.JOURNAL_DIR_NOT_PRIVATE])
     assert actions[-2:] == [Action.WARN_DIRECTORY_NOT_PRIVATE, Action.LAUNCH]
     assert session.pin is PinState.NONE
+
+
+
+# ── a result that cannot change is not retried; giving up is visible ───────
+
+
+def _reverting_live() -> PinSession:
+    session, _ = _run(_LIVE + [Event.PINNED_PROFILE_ACTIVATED])
+    assert session.pin is PinState.REVERTING
+    return session
+
+
+def test_two_unreliable_flag_results_in_a_row_stop_and_warn() -> None:
+    session = _reverting_live()
+    session, actions = step(session, Event.REVERT_FLAG_UNRELIABLE, T0)
+    assert session.pin is PinState.OWED and Action.WARN_PIN_MAY_PERSIST not in actions
+    session, _ = step(session, Event.TICK, T0 + PIN_MAX_SECONDS)
+    session, actions = step(session, Event.REVERT_FLAG_UNRELIABLE, T0 + PIN_MAX_SECONDS)
+    assert session.pin is PinState.ABANDONED
+    assert actions == (Action.WARN_PIN_MAY_PERSIST,)
+
+
+def test_an_unreliable_result_between_other_failures_does_not_stop_early() -> None:
+    session = _reverting_live()
+    session, _ = step(session, Event.REVERT_FLAG_UNRELIABLE, T0)
+    session, _ = step(session, Event.TICK, T0 + PIN_MAX_SECONDS)
+    session, _ = step(session, Event.REVERT_FAILED, T0 + PIN_MAX_SECONDS)
+    session, _ = step(session, Event.TICK, T0 + 2 * PIN_MAX_SECONDS)
+    session, _ = step(session, Event.REVERT_FLAG_UNRELIABLE, T0 + 2 * PIN_MAX_SECONDS)
+    assert session.pin is PinState.OWED
+
+
+def test_abandoning_after_the_retry_bound_warns() -> None:
+    session = _reverting_live()
+    now = T0
+    actions: tuple = ()
+    while session.pin is not PinState.ABANDONED:
+        session, actions = step(session, Event.REVERT_FAILED, now)
+        now += PIN_MAX_SECONDS
+        if session.pin is PinState.OWED:
+            session, _ = step(session, Event.TICK, now)
+    assert Action.WARN_PIN_MAY_PERSIST in actions

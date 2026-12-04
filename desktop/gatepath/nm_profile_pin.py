@@ -38,6 +38,7 @@ journal entry must be written BEFORE :py:meth:`NMProfilePinner.pin`.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
@@ -72,6 +73,8 @@ UPDATE2_FLAG_NO_REAPPLY = 0x40
 PIN_UPDATE2_FLAGS = UPDATE2_FLAG_IN_MEMORY | UPDATE2_FLAG_NO_REAPPLY
 
 SETTINGS_FLAG_UNSAVED = 0x1
+#: Pause before re-reading Flags once, so a flag NM sets a moment late is seen.
+FLAG_RECHECK_SECONDS = 0.5
 _DEVICE_STATE_ACTIVATED = 100
 _DEVICE_TYPE_WIFI = 2
 _ACTIVE_CONNECTION_ACTIVATED = 2
@@ -145,8 +148,9 @@ def _is_wifi_profile(plain: dict) -> bool:
 
 
 class NMProfilePinner:
-    def __init__(self, transport: NMTransport) -> None:
+    def __init__(self, transport: NMTransport, *, sleep: Callable[[float], None] = time.sleep) -> None:
         self._t = transport
+        self._sleep = sleep
 
     def _unpacked(self, settings: Settings) -> dict:
         return {
@@ -246,6 +250,7 @@ class NMProfilePinner:
             logger.warning("MAC pin: not pinning (%s)", refusal.value)
             return PinResult(refusal)
         pinned = _with_assigned(current, self._t.pack_string(source.address))
+        unsaved_before = self._read_unsaved(source.settings_path)
         try:
             self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
         except (NMRejected, ConnectionNotFound) as exc:
@@ -255,17 +260,30 @@ class NMProfilePinner:
             log_nm_error("pin (Update2, outcome unknown)", exc)
             return PinResult(PinOutcome.AMBIGUOUS)
         logger.info("MAC pin: pinned in memory")
-        return PinResult(PinOutcome.PINNED, unsaved_flag_seen=self._flag_seen(source.settings_path))
+        seen = self._flag_seen(source.settings_path, unsaved_before)
+        return PinResult(PinOutcome.PINNED, unsaved_flag_seen=seen)
 
-    def _flag_seen(self, settings_path: str) -> bool:
+    def _read_unsaved(self, settings_path: str) -> Optional[bool]:
+        """The Unsaved bit, or None if Flags could not be read."""
         try:
-            seen = self._unsaved(settings_path)
+            return self._unsaved(settings_path)
         except Exception as exc:  # noqa: BLE001
-            log_nm_error("pin (read Flags)", exc)
+            log_nm_error("read Flags", exc)
+            return None
+
+    def _flag_seen(self, settings_path: str, before: Optional[bool]) -> bool:
+        """Our in-memory pin turned Unsaved from clear to set. Read again once
+        after a short pause if it did not (a late flag, a transient error)."""
+        if before is not False:
+            logger.warning("MAC pin: profile was already Unsaved (or unreadable); flag unverified")
             return False
-        if not seen:
+        after = self._read_unsaved(settings_path)
+        if after is not True:
+            self._sleep(FLAG_RECHECK_SECONDS)
+            after = self._read_unsaved(settings_path)
+        if after is not True:
             logger.warning("MAC pin: NM did not mark the in-memory pin Unsaved; disk saves undetectable")
-        return seen
+        return after is True
 
     def revert(
         self,
@@ -289,7 +307,9 @@ class NMProfilePinner:
             cloned = self._cloned_text(current)
             if not (matches(assigned) and (cloned is None or matches(cloned))):
                 return self._not_ours(assigned, cloned, original_policy)
-            if not self._unsaved(settings_path):
+            if not self._unsaved(settings_path) and not self._unsaved_on_recheck(
+                settings_path, unsaved_flag_verified
+            ):
                 return self._not_unsaved(unsaved_flag_verified)
             packed = None if original_policy is None else self._t.pack_string(original_policy)
             update = _with_assigned(current, packed)
@@ -304,6 +324,14 @@ class NMProfilePinner:
         logger.info("MAC pin: reverted in memory")
         return RevertResult(RevertOutcome.REVERTED, Observed.PIN)
 
+    def _unsaved_on_recheck(self, settings_path: str, verified: bool) -> bool:
+        """Before concluding UNSAVED_FLAG_UNRELIABLE, read Flags once more
+        after a short pause. A verified flag needs no second look."""
+        if verified:
+            return False
+        self._sleep(FLAG_RECHECK_SECONDS)
+        return self._unsaved(settings_path)
+
     def _not_unsaved(self, verified: bool) -> RevertResult:
         if not verified:
             logger.warning("MAC pin: profile not marked Unsaved and the flag is unverified; not reverting")
@@ -315,8 +343,12 @@ class NMProfilePinner:
         return RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)
 
     def _unsaved(self, settings_path: str) -> bool:
+        """Raises ValueError for a Flags value that is not an integer, so a
+        caller treats it as a failed read (retry), not as "saved"."""
         flags = self._t.get_property(settings_path, f"{_NM}.Settings.Connection", "Flags")
-        return isinstance(flags, int) and bool(flags & SETTINGS_FLAG_UNSAVED)
+        if not isinstance(flags, int) or isinstance(flags, bool):
+            raise ValueError("Flags is not an integer")
+        return bool(flags & SETTINGS_FLAG_UNSAVED)
 
     def _cloned_text(self, settings: Settings) -> Optional[str]:
         """The legacy byte-array ``cloned-mac-address`` as colon hex, or None

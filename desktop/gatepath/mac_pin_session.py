@@ -125,6 +125,9 @@ class Action(enum.Enum):
     WARN_PIN_PERSISTED = "warn_pin_persisted"  # surface to the user; no MAC
     WARN_JOURNAL = "warn_journal"  # unreadable/full: show the path and the reset
     WARN_DIRECTORY_NOT_PRIVATE = "warn_directory_not_private"  # show directory + mode; no reset
+    WARN_PROFILE_HAS_ENTRY = "warn_profile_has_entry"  # not pinned: an earlier pin is unresolved
+    #: Gave up reverting: "pin possibly still active until reboot".
+    WARN_PIN_MAY_PERSIST = "warn_pin_may_persist"
     DISENGAGE = "disengage"
 
 
@@ -151,6 +154,8 @@ class PinSession:
     #: PIN_OK (not PIN_OK_FLAG_UNSEEN): NM marked our pin Unsaved. The executor
     #: records it on CONFIRM_JOURNAL and passes it to every REVERT.
     flag_verified: bool = False
+    #: The previous revert result, to stop retrying one that cannot change.
+    last_revert: Optional[Event] = None
 
     @property
     def finished(self) -> bool:
@@ -245,10 +250,14 @@ def _on_revert_result(session: PinSession, event: Event, now: float) -> Optional
         return _launch_if_resolving(_with(session, Action.WARN_PIN_PERSISTED, pin=PinState.PERSISTED))
     if event is Event.REVERT_OK or (event is Event.REVERT_SAW_OTHER and session.confirmed):
         return _launch_if_resolving(_with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED))
-    if session.attempts >= MAX_REVERT_ATTEMPTS:
-        return _launch_if_resolving(_with(session, pin=PinState.ABANDONED, deadline=None))
+    repeated = event is Event.REVERT_FLAG_UNRELIABLE and session.last_revert is event
+    if repeated or session.attempts >= MAX_REVERT_ATTEMPTS:
+        # Startup recovery keeps the entry; the user is told the pin may stay.
+        return _launch_if_resolving(_with(
+            session, Action.WARN_PIN_MAY_PERSIST, pin=PinState.ABANDONED, deadline=None, last_revert=event,
+        ))
     delay = PIN_MAX_SECONDS if session.phase is Phase.RESOLVING else REVERT_RETRY_SECONDS
-    return _launch_if_resolving(_with(session, pin=PinState.OWED, deadline=now + delay))
+    return _launch_if_resolving(_with(session, pin=PinState.OWED, deadline=now + delay, last_revert=event))
 
 
 def _on_launch_result(session: PinSession, event: Event) -> Optional[Transition]:
@@ -284,8 +293,10 @@ def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
         return _with(session, phase=Phase.ENDED)
     if key == (Phase.JOURNALING, Event.JOURNAL_OK):
         return _with(session, Action.PIN, phase=Phase.PINNING, pin=PinState.IN_FLIGHT)
-    if key in ((Phase.JOURNALING, Event.JOURNAL_FAILED), (Phase.JOURNALING, Event.JOURNAL_HAS_ENTRY)):
+    if key == (Phase.JOURNALING, Event.JOURNAL_FAILED):
         return _with(session, Action.LAUNCH, phase=Phase.LAUNCHING)
+    if key == (Phase.JOURNALING, Event.JOURNAL_HAS_ENTRY):
+        return _with(session, Action.WARN_PROFILE_HAS_ENTRY, Action.LAUNCH, phase=Phase.LAUNCHING)
     if key == (Phase.JOURNALING, Event.JOURNAL_BLOCKED):
         return _with(session, Action.WARN_JOURNAL, Action.LAUNCH, phase=Phase.LAUNCHING)
     if key == (Phase.JOURNALING, Event.JOURNAL_DIR_NOT_PRIVATE):
