@@ -26,30 +26,40 @@ The usual way out is to degrade everything for the sake of one page:
   one hotel you opened it for.
 - **Use a second device or a separate OS:** safe, but heavy.
 
-**The approach: a compartment, the way Qubes does it.** Qubes doesn't ask you
-to make your trusted VMs safer around a hostile network. It puts the hostile
-thing in its own throwaway compartment and leaves everything else alone.
-Gatepath does the same for the sign-in page: your VPN and kill switch stay
-armed, and the portal is handled in a single-purpose compartment that is wiped
-when you close it (cookies, cache and storage), with a local audit log of what
-happened. Nothing else is asked to loosen up.
+**The approach: a compartment, the way Qubes does it.** Qubes keeps the hostile
+network in its own isolated qube and opens untrusted content in disposable
+ones, so your trusted VMs never touch either. Gatepath ports that idea down to
+one ordinary machine: where the platform allows it, the sign-in page is handled
+in a single-purpose compartment, and your VPN and kill switch stay armed for
+everything else. The compartment is wiped when you close it (cookies, cache and
+storage), and a local audit log records what happened.
 
 **What "compartment" means here, and what it does not.** It is not a Qubes VM.
-There is no hypervisor boundary, so a portal page that escapes the WebView
-would not meet a VM wall.
+There is no hypervisor and no separate kernel. On desktop the portal window runs
+as your own user on the host, and the helper that sets the compartment up runs
+as root. On Android it is a network binding of one app process, not an isolated
+container. A WebView exploit is not contained by any of this.
 
-- **Android:** a dedicated app whose portal traffic is bound to the Wi-Fi
-  network, checked per incident. If your VPN covers Gatepath, the system
-  won't let it bind, so Gatepath refuses to load the portal and tells you why.
-  The fix is to exclude Gatepath in your VPN app's split-tunnelling. That
-  puts Gatepath's own connectivity probe outside the VPN, and strict Private
-  DNS can still block portals reached by hostname.
-- **Linux desktop, native helper:** the Wi-Fi radio is moved into its own
-  network namespace and the sign-in window runs inside it. This is proven on
-  virtual radios only; a run on a physical Wi-Fi card is still pending.
-- **Linux desktop, Flatpak:** it cannot bind portal traffic to the Wi-Fi
-  interface. It warns you when a VPN is active and, under a full-tunnel VPN,
-  the portal may not load. Use the native helper if you need the guarantee.
+How far each platform gets:
+
+- **Android:** portal traffic is bound to the Wi-Fi network, re-verified each time
+  a portal is detected. If your VPN covers Gatepath, the system won't let it
+  bind, so Gatepath refuses to load the portal and tells you why. The fix is to
+  exclude Gatepath in your VPN app's split-tunnelling. That puts Gatepath's own
+  connectivity probe outside the VPN, and strict Private DNS can still block
+  portals reached by hostname. While a portal is open, everything the Gatepath
+  process sends goes over the Wi-Fi network.
+- **Linux desktop, native helper:** the Wi-Fi radio is moved into its own network
+  namespace and the sign-in window runs inside it. This is proven on virtual
+  radios only; a run on a physical Wi-Fi card is still pending. The radio is
+  taken from the host, so it is meant for the first sign-in and not for a
+  network a live tunnel is already using. If the helper fails, Gatepath can fall
+  back to unconfined browsing. Diagnostic requests use the normal route.
+- **Linux desktop, Flatpak:** this path does **not** keep the guard up. It cannot
+  bind portal traffic to the Wi-Fi interface, under a full-tunnel VPN the portal
+  may not load, and the documented advice is to pause the VPN, which is the
+  trade-off this project exists to avoid. Install the native helper instead if
+  you want the compartment.
 - The portal page can still run its own trackers and navigate off-domain.
   Gatepath logs both and does not block them.
 - Secured (WPA2/WPA3) captive Wi-Fi is not supported on the desktop.
