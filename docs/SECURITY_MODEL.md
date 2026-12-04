@@ -736,7 +736,8 @@ it does not fix a `random` profile; set `stable` instead (see
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
 2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
-radios) that showed the MAC carried through for all five policies. That run
+radios) that showed the MAC carried through for all five policies on virtual
+radios only. That run
 did **not** exercise the app's own NetworkManager policy read (the harness has
 since been changed to record it and must be re-run), no physical card has been
 checked, and only NM 1.58.1 was used ([`BLOCKERS.md`](BLOCKERS.md)). The

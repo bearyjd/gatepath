@@ -101,6 +101,24 @@ def take_snapshot(source: DeviceMacSource, interface: str) -> MacSnapshot:
     return MacSnapshot(address=address, policy=policy)
 
 
+def take_snapshot_if_activated(
+    source: DeviceMacSource, interface: str
+) -> Optional[MacSnapshot]:
+    """Like :py:func:`take_snapshot`, but None unless NM reports the device
+    activated. While NM is mid re-activation (e.g. right after a previous
+    handoff) the address can be the permanent one, so a snapshot then would
+    make the next session's comparison unreliable; skipping it just skips the
+    check. Never raises."""
+    try:
+        if not source.is_activated(interface):
+            logger.debug("MAC snapshot skipped: device not activated")
+            return None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("MAC snapshot skipped: state unreadable (%s)", type(exc).__name__)
+        return None
+    return take_snapshot(source, interface)
+
+
 def evaluate_handoff(before: MacSnapshot, after: MacSnapshot) -> HandoffOutcome:
     """Compare the snapshots. The policy is the one read BEFORE setup."""
     if before.address is None or after.address is None:

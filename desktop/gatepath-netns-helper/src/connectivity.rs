@@ -994,6 +994,10 @@ mod tests {
                    n=$(cat '{d}/n' 2>/dev/null || echo 0)\n\
                    [ \"$n\" -gt {last} ] && n={last}\n\
                    cat \"{d}/show$n\"; echo $((n+1)) > '{d}/n';;\n\
+                 *wpa_supplicant*)\n\
+                   echo $$ > '{d}/wpa.pid'; exec sleep 30;;\n\
+                 *dhclient*)\n\
+                   i=0; while [ ! -s '{d}/wpa.pid' ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done;;\n\
                  esac\n\
                  exit 0\n",
                 d = dir.display(),
@@ -1004,15 +1008,23 @@ mod tests {
             // Another test thread may fork while our write fd is open, which
             // makes the first exec fail with ETXTBSY ("Text file busy").
             // Warm up until an exec succeeds, then discard what it logged.
+            let mut warmed = false;
             for _ in 0..200 {
                 match Command::new(&bin).arg("warmup").output() {
-                    Ok(_) => break,
+                    Ok(_) => {
+                        warmed = true;
+                        break;
+                    }
                     Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(e) => panic!("cannot exec scripted ip: {e}"),
                 }
             }
+            assert!(
+                warmed,
+                "scripted ip never became executable (ETXTBSY for 2s)"
+            );
             let _ = std::fs::remove_file(dir.join("calls"));
             Self { dir }
         }
@@ -1034,8 +1046,29 @@ mod tests {
         }
     }
 
+    impl ScriptedIp {
+        /// PID of the fake long-lived wpa_supplicant, once it has started.
+        fn wpa_pid(&self) -> Option<i32> {
+            std::fs::read_to_string(self.dir.join("wpa.pid"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+        }
+    }
+
+    fn pid_alive(pid: i32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
     impl Drop for ScriptedIp {
         fn drop(&mut self) {
+            // Never leak the fake supplicant, even if a test (or a mutation of
+            // the production Drop) left it running.
+            if let Some(pid) = self.wpa_pid() {
+                let _ = Command::new("kill")
+                    .arg("-KILL")
+                    .arg(pid.to_string())
+                    .status();
+            }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
@@ -1111,6 +1144,13 @@ mod tests {
                 .skip(reread + 1)
                 .any(|c| c.starts_with("netns pids gatepath")),
             "no cleanup sweep after the post-DHCP re-read: {calls:?}"
+        );
+        // The fake supplicant is `exec sleep 30`; it outlives the call unless
+        // the session's Drop kills AND reaps it.
+        let pid = ip.wpa_pid().expect("the fake wpa_supplicant started");
+        assert!(
+            !pid_alive(pid),
+            "wpa_supplicant child must be killed and reaped by the failed bring_up"
         );
         assert!(
             !ip.dir.join("run/wpa-gatepath.conf").exists(),

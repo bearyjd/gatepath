@@ -369,3 +369,26 @@ def test_result_from_an_older_session_is_stale() -> None:
     assert is_current_session(captured=3, current=3) is True
     assert is_current_session(captured=3, current=4) is False
     assert is_current_session(captured=4, current=3) is False
+
+
+# ── a mid-re-activation device must not yield a (transient-MAC) snapshot ───
+
+
+def test_snapshot_is_taken_only_for_an_activated_device() -> None:
+    from gatepath.mac_handoff import take_snapshot_if_activated  # noqa: PLC0415
+
+    live = FakeSource(address=A, policy="random")
+    assert take_snapshot_if_activated(live, "wlan0") == MacSnapshot(A, "random")
+    # Mid re-activation NM can report the permanent address; skip the check.
+    down = FakeSource(address=B, script=[(False, B)])
+    assert take_snapshot_if_activated(down, "wlan0") is None
+
+
+def test_snapshot_if_activated_fails_soft_when_the_state_read_raises() -> None:
+    from gatepath.mac_handoff import take_snapshot_if_activated  # noqa: PLC0415
+
+    class Boom(FakeSource):
+        def is_activated(self, interface: str) -> bool:
+            raise RuntimeError("bus gone")
+
+    assert take_snapshot_if_activated(Boom(), "wlan0") is None

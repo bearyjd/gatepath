@@ -25,8 +25,8 @@ from gatepath.mac_handoff import (
     DeviceMacSource,
     MacSnapshot,
     is_current_session,
+    take_snapshot_if_activated,
     await_handoff_outcome,
-    take_snapshot,
 )
 from gatepath.portal_monitor import CaptiveInterfaceLookup
 from gatepath.portal_load_error import PortalLoadError
@@ -409,7 +409,7 @@ try:
             # moves the PHY, so the handoff can be compared afterwards.
             self._mac_interface = interface
             self._mac_before = (
-                take_snapshot(self._mac_source, interface)
+                take_snapshot_if_activated(self._mac_source, interface)
                 if self._mac_source is not None
                 else None
             )
@@ -494,6 +494,8 @@ try:
             if self._alive and is_current_session(session, self._mac_session):
                 self._mac_banner.set_title(GLib.markup_escape_text(MAC_CHANGED_WARNING))
                 self._mac_banner.set_revealed(True)
+            elif self._alive:
+                logger.info("dropping a stale MAC handoff result (a newer session opened)")
             return False
 
         def _collect_portal_observations(self) -> None:
