@@ -48,6 +48,7 @@ class NMTriggered:
 
     url: str
     offer_id: int
+    interface: str
 
 
 # A link is (interface, connection token, NMDeviceState) for one Wi-Fi device.
@@ -102,6 +103,9 @@ _BUDGET_WINDOW_SECONDS = 3600.0
 # An observe() whose open never reported back stops blocking after this long
 # (longer than the window's consent-prompt expiry).
 _IN_FLIGHT_EXPIRY_SECONDS = 300.0
+# Two FULL readings closer together than this count as one (a StateChanged
+# burst must not re-arm instantly).
+_REARM_GAP_SECONDS = 5.0
 _OFFER_MEMORY = 8
 
 
@@ -153,6 +157,7 @@ class NMRetriggerGate:
         budget_window: float = _BUDGET_WINDOW_SECONDS,
         in_flight_expiry: float = _IN_FLIGHT_EXPIRY_SECONDS,
         latch_expiry: float = _LATCH_EXPIRY_SECONDS,
+        rearm_gap: float = _REARM_GAP_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lock = threading.Lock()
@@ -164,17 +169,19 @@ class NMRetriggerGate:
         self._budget_window = budget_window
         self._in_flight_expiry = in_flight_expiry
         self._latch_expiry = latch_expiry
+        self._rearm_gap = rearm_gap
+        self._clear_last: dict[str, float] = {}
         self._clock = clock
         self._latched: dict[str, float] = {}
         self._tokens: dict[str, str] = {}
         self._saw_disconnect: frozenset[str] = frozenset()
         self._clear_streak: dict[str, int] = {}
-        self._strikes: tuple[tuple[str, float], ...] = ()
+        self._strikes: tuple[tuple[tuple[str, str], float], ...] = ()
         self._decline_until: Optional[float] = None
         self._attempts: tuple[float, ...] = ()
         self._budget_warned = False
         self._next_id = 1
-        self._offers: dict[int, str] = {}
+        self._offers: dict[int, tuple[str, str]] = {}
         self._in_flight: Optional[tuple[int, float]] = None
         self._last_active: Optional[float] = None
 
@@ -190,9 +197,9 @@ class NMRetriggerGate:
             self._apply_links(reading.links)
             if reading.state is CaptiveState.UNKNOWN:
                 self._clear_streak = {}
+                self._clear_last = {}
                 return None
-            streaks = {i: self._clear_streak.get(i, 0) + 1 for i in reading.clear}
-            self._clear_streak = streaks
+            streaks = self._count_clear(reading.clear, now)
             self._latched = {
                 i: t
                 for i, t in self._latched.items()
@@ -200,11 +207,12 @@ class NMRetriggerGate:
                 and now - t < self._latch_expiry
             }
             iface = reading.interface
+            key = (iface or "", _token_for(reading.links, iface))
             if (
                 reading.state is not CaptiveState.CAPTIVE
                 or iface is None
                 or iface in self._latched
-                or self._strike_count(iface, now) >= self._max_declines
+                or self._strike_count(key, now) >= self._max_declines
                 or self._in_flight_now(now)
                 or self._cooling_down(now)
             ):
@@ -221,7 +229,7 @@ class NMRetriggerGate:
             self._budget_warned = False
             offer_id = self._next_id
             self._next_id += 1
-            self._offers = {**self._offers, offer_id: iface}
+            self._offers = {**self._offers, offer_id: key}
             if len(self._offers) > _OFFER_MEMORY:
                 self._offers = dict(list(self._offers.items())[-_OFFER_MEMORY:])
             self._in_flight = (offer_id, now)
@@ -231,11 +239,11 @@ class NMRetriggerGate:
         """A window opened for the offer: spend its interface and a budget slot."""
         with self._lock:
             now = self._clock()
-            iface = self._resolve(offer_id)
+            key = self._resolve(offer_id)
             self._clear_in_flight(offer_id)
-            if iface is not None:
-                self._latched = {**self._latched, iface: now}
-                self._strikes = tuple(s for s in self._strikes if s[0] != iface)
+            if key is not None:
+                self._latched = {**self._latched, key[0]: now}
+                self._strikes = tuple(s for s in self._strikes if s[0] != key)
             self._spend(now)
             self._last_active = now
 
@@ -243,21 +251,21 @@ class NMRetriggerGate:
         """The offer produced no window (dismissed, refused, failed)."""
         with self._lock:
             now = self._clock()
-            iface = self._resolve(offer_id)
+            key = self._resolve(offer_id)
             self._clear_in_flight(offer_id)
             self._spend(now)
             self._decline_until = now + self._decline_cooldown
-            if iface is None:
+            if key is None:
                 return
             horizon = now - self._budget_window
             self._strikes = tuple(s for s in self._strikes if s[1] > horizon) + (
-                (iface, now),
+                (key, now),
             )
-            if self._strike_count(iface, now) == self._max_declines:
+            if self._strike_count(key, now) == self._max_declines:
                 logger.warning(
                     "NM portal trigger for %s stopped after %d declined offers "
                     "within the hour",
-                    iface,
+                    key[0],
                     self._max_declines,
                 )
 
@@ -273,6 +281,7 @@ class NMRetriggerGate:
         with self._lock:
             self._latched = {}
             self._clear_streak = {}
+            self._clear_last = {}
 
     def suppress(self, interface: str) -> None:
         """Spend *interface* without an offer (the probe found it)."""
@@ -282,6 +291,12 @@ class NMRetriggerGate:
     def note_session_active(self) -> None:
         with self._lock:
             self._last_active = self._clock()
+
+    def note_session_ended(self) -> None:
+        """A portal session just ended (teardown done). In event-driven mode
+        nothing observes the gate during a session, so without this the
+        post-teardown cooldown would start at the open, not at the end."""
+        self.note_session_active()
 
     def _apply_links(self, links: frozenset[Link]) -> None:
         released: set[str] = set()
@@ -303,7 +318,25 @@ class NMRetriggerGate:
         if released:
             self._latched = {i: t for i, t in self._latched.items() if i not in released}
 
-    def _resolve(self, offer_id: Optional[int]) -> Optional[str]:
+    def _count_clear(self, clear: frozenset[str], now: float) -> dict[str, int]:
+        """Streaks of FULL readings; a reading within ``rearm_gap`` of the last
+        counted one for that interface is part of the same burst and adds
+        nothing."""
+        streaks: dict[str, int] = {}
+        last: dict[str, float] = {}
+        for iface in clear:
+            previous = self._clear_last.get(iface)
+            if previous is not None and now - previous < self._rearm_gap:
+                streaks[iface] = self._clear_streak.get(iface, 0)
+                last[iface] = previous
+            else:
+                streaks[iface] = self._clear_streak.get(iface, 0) + 1
+                last[iface] = now
+        self._clear_streak = streaks
+        self._clear_last = last
+        return streaks
+
+    def _resolve(self, offer_id: Optional[int]) -> Optional[tuple[str, str]]:
         if offer_id is None:
             offer_id = self._in_flight[0] if self._in_flight else None
         return self._offers.get(offer_id) if offer_id is not None else None
@@ -322,9 +355,9 @@ class NMRetriggerGate:
         horizon = now - self._budget_window
         return sum(1 for t in self._attempts if t > horizon)
 
-    def _strike_count(self, iface: str, now: float) -> int:
+    def _strike_count(self, key: tuple[str, str], now: float) -> int:
         horizon = now - self._budget_window
-        return sum(1 for i, t in self._strikes if i == iface and t > horizon)
+        return sum(1 for k, t in self._strikes if k == key and t > horizon)
 
     def _in_flight_now(self, now: float) -> bool:
         return (
@@ -336,3 +369,7 @@ class NMRetriggerGate:
         return (
             self._last_active is not None and now - self._last_active < self._cooldown
         ) or (self._decline_until is not None and now < self._decline_until)
+
+
+def _token_for(links: frozenset[Link], iface: Optional[str]) -> str:
+    return next((token for i, token, _ in links if i == iface), "")

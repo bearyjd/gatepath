@@ -360,7 +360,7 @@ def with_nm_portal_fallback(
         if offer is None:
             return None
         logger.info("NM flags %s captive while the probe found no portal", offer[0])
-        return NMTriggered(fallback_url, offer[1])
+        return NMTriggered(fallback_url, offer[1], offer[0])
 
     return _probe
 

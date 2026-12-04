@@ -566,16 +566,32 @@ def test_strikes_are_per_connection_not_per_interface() -> None:
     assert gate.observe(_captive(_links("conn-B"))) is None  # the budget (4) caps
 
 
-def test_rearm_needs_the_two_full_readings_spaced_apart() -> None:
-    clock = _Clock()
+def _spent_default_gate(clock: _Clock) -> NMRetriggerGate:
     gate = NMRetriggerGate(clock=clock, cooldown=0.0)
     assert gate.observe(CAPTIVE) == "wlan0"
     gate.consume()
     clock.now += 10
+    return gate
+
+
+def test_a_statechanged_burst_of_full_readings_does_not_rearm() -> None:
+    clock = _Clock()
+    gate = _spent_default_gate(clock)
+
     gate.observe(CLEAR)
     clock.now += 1
-    gate.observe(CLEAR)  # a StateChanged burst: too close to count
+    gate.observe(CLEAR)  # the same burst: too close to count
     assert gate.observe(CAPTIVE) is None
-    clock.now += 6
-    gate.observe(CLEAR)  # now two counted readings, 5 s+ apart
+
+
+def test_two_full_readings_five_seconds_apart_rearm() -> None:
+    clock = _Clock()
+    gate = _spent_default_gate(clock)
+
+    gate.observe(CLEAR)
+    clock.now += 1
+    gate.observe(CLEAR)  # ignored (within the burst)
+    clock.now += 5
+    gate.observe(CLEAR)  # the second counted reading
+
     assert gate.observe(CAPTIVE) == "wlan0"
