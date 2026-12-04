@@ -21,6 +21,12 @@
 #
 # Flags:
 #   --dhcp static|real   DHCP client behaviour inside the netns (default: static)
+#   --mac-policy P       NetworkManager 802-11-wireless.cloned-mac-address for the
+#                        client profile: default (leave unset, the default),
+#                        preserve, stable, permanent or random. Asserts the
+#                        client MAC the AP sees is equal before the PHY move,
+#                        inside the netns and after handoff (random must change
+#                        and raise the app's warning). Matrix: run once per value.
 #   --webview            install the marker so the runner execs the real WebKit
 #                        WebView (needs a graphical session; default: headless)
 #   --keep               skip teardown on exit (leave radios/netns up to inspect)
@@ -34,6 +40,7 @@ set -u
 # ── Flags ────────────────────────────────────────────────────────────────
 DHCP_MODE="static"
 WEBVIEW=0
+MAC_POLICY="default"
 KEEP=0
 TEARDOWN_ONLY=0
 
@@ -57,6 +64,12 @@ while [ $# -gt 0 ]; do
       esac
       DHCP_MODE="$2"; shift 2 ;;
     --dhcp=*) DHCP_MODE="${1#*=}"; shift ;;
+    --mac-policy)
+      case "${2-}" in
+        ""|-*) die "--mac-policy needs a value (default|preserve|stable|permanent|random); use --mac-policy=stable to avoid line-wrap eating it" ;;
+      esac
+      MAC_POLICY="$2"; shift 2 ;;
+    --mac-policy=*) MAC_POLICY="${1#*=}"; shift ;;
     --webview) WEBVIEW=1; shift ;;
     --keep) KEEP=1; shift ;;
     --teardown-only) TEARDOWN_ONLY=1; shift ;;
@@ -67,6 +80,11 @@ done
 case "$DHCP_MODE" in
   static|real) ;;
   *) die "--dhcp must be 'static' or 'real', got '$DHCP_MODE'" ;;
+esac
+
+case "$MAC_POLICY" in
+  default|preserve|stable|permanent|random) ;;
+  *) die "--mac-policy must be default|preserve|stable|permanent|random, got '$MAC_POLICY'" ;;
 esac
 
 # This whole script runs as root, and several steps invoke python3 with the
@@ -88,6 +106,7 @@ LOADED_HWSIM=0          # did WE modprobe it? only then do we unload
 AP_WPA_PID=""
 DNSMASQ_PID=""
 MOCKPORTAL_PID=""
+MAC_POLL_PID=""
 SENTINEL_PID=""
 HELPER_PID=""
 NM_CONN_DROPIN="/etc/NetworkManager/conf.d/99-gatepath-hwsim-connectivity.conf"
@@ -127,6 +146,7 @@ cleanup() {
   pkill -f "$HELPER_BIN" 2>/dev/null || true
 
   # Stop AP-side services.
+  kill_pid "$MAC_POLL_PID" "AP station poller"
   kill_pid "$MOCKPORTAL_PID" "mockportal"
   kill_pid "$DNSMASQ_PID" "dnsmasq"
   kill_pid "$SENTINEL_PID" "sentinel"
@@ -244,6 +264,23 @@ bus_owner_pid() {
   out="$(busctl call org.freedesktop.DBus /org/freedesktop/DBus \
          org.freedesktop.DBus GetConnectionUnixProcessID s "$DBUS_NAME" 2>/dev/null)" || return 1
   printf '%s' "$out" | awk '{print $2}'
+}
+
+# MACs of the stations the AP currently has associated (one per line, lower
+# case). This is the gateway-side L2 view: HTTP at the mock portal carries no MAC.
+ap_stations() {
+  apx iw dev "$AP_IFACE" station dump 2>/dev/null | awk '/^Station /{print tolower($2)}'
+}
+
+# Snapshot the client netdev + AP view as JSON on stdout. Used before the PHY
+# move and after handoff; assert_mac.py reads these, run.sh does not judge them.
+mac_snapshot() {
+  local host nmhw stations
+  host="$(cat "/sys/class/net/$CL_IFACE/address" 2>/dev/null || true)"
+  nmhw="$(nmcli -g GENERAL.HWADDR device show "$CL_IFACE" 2>/dev/null | tr -d '\\' || true)"
+  stations="$(ap_stations | jq -R . | jq -s .)"
+  jq -n --arg h "$host" --arg n "$nmhw" --argjson s "${stations:-[]}" \
+    '{host_mac:$h, nm_hwaddr:$n, ap_stations:$s}'
 }
 
 nm_reload() {
@@ -589,7 +626,19 @@ fi
 
 # Drop any stale profile from a prior run so connect starts clean.
 nmcli connection delete "$SSID" >/dev/null 2>&1 || true
-if ! nmcli device wifi connect "$SSID" ifname "$CL_IFACE" >"$WORKDIR/nmcli-connect.log" 2>&1; then
+if [ "$MAC_POLICY" != "default" ]; then
+  # Pin the profile's MAC policy BEFORE it first activates, so the very first
+  # association already uses it. `device wifi connect` would activate first.
+  log "client profile cloned-mac-address=$MAC_POLICY"
+  { nmcli connection add type wifi ifname "$CL_IFACE" con-name "$SSID" ssid "$SSID" \
+      802-11-wireless.cloned-mac-address "$MAC_POLICY" \
+    && nmcli connection up "$SSID" ifname "$CL_IFACE"; } >"$WORKDIR/nmcli-connect.log" 2>&1
+  _connect_rc=$?
+else
+  nmcli device wifi connect "$SSID" ifname "$CL_IFACE" >"$WORKDIR/nmcli-connect.log" 2>&1
+  _connect_rc=$?
+fi
+if [ "$_connect_rc" -ne 0 ]; then
   warn "nmcli connect error:"; sed 's/^/      /' "$WORKDIR/nmcli-connect.log" >&2
   warn "BSS seen by NM (nmcli dev wifi list):"
   nmcli -f SSID,BSSID,CHAN,SIGNAL,SECURITY device wifi list ifname "$CL_IFACE" 2>/dev/null \
@@ -619,6 +668,12 @@ log "diag: bound curl $CL_IFACE (src ${cl_ip:-?}) → http://$AP_ADDR/generate_2
 curl --interface "$CL_IFACE" -m 5 -sS -o /dev/null \
   -w '      http_code=%{http_code} (302 ⇒ portal reachable over RF)\n' \
   "http://$AP_ADDR/generate_204" 2>&1 | sed 's/^/      /' >&2 || true
+
+# Evidence for the MAC carry-through pass (assert_mac.py): what the client
+# netdev and the AP see BEFORE the helper moves the PHY.
+mac_snapshot >"$WORKDIR/mac-before.json" 2>/dev/null \
+  && log "recorded pre-move MAC evidence (profile: $MAC_POLICY)" \
+  || warn "could not record pre-move MAC evidence; the MAC assertions will fail"
 
 # ═════════════════════════════════════════════════════════════════════════
 #  5. Install helper runtime artifacts
@@ -839,9 +894,14 @@ fi
 have python3 && python3 -c 'import dbus' 2>/dev/null \
   || die "drive.py needs python3 + python-dbus (import dbus failed)"
 rm -f "$RUNNER_VERDICT" "$RUNNER_LOG"
+# Sample the AP's station list for the whole session: any second client
+# identity appearing while the PHY is in the netns shows up here.
+( while :; do ap_stations; sleep 1; done ) >"$WORKDIR/mac-during.txt" 2>/dev/null &
+MAC_POLL_PID=$!
 log "driving SetupCaptive → LaunchPortal → TeardownCaptive (single connection)"
 drive_out="$(python3 "$HWSIM_DIR/drive.py" "$CL_IFACE" "$PORTAL_URL" "$RUNNER_VERDICT" 25 2>"$WORKDIR/drive.err")"
 [ -s "$WORKDIR/drive.err" ] && cat "$WORKDIR/drive.err" >&2
+sleep 1; kill_pid "$MAC_POLL_PID" "AP station poller"; MAC_POLL_PID=""
 
 # Connectivity override no longer needed (it gated is_captive during setup).
 if [ "$INSTALLED_NM_DROPIN" -eq 1 ]; then
@@ -1003,6 +1063,34 @@ if ip netns list 2>/dev/null | grep -q "^${NETNS}\b"; then
   note_fail "netns '$NETNS' still present after teardown"
 else
   ok "netns torn down"
+fi
+
+# --- MAC carry-through (separate assertion pass: assert_mac.py) ---
+# After TeardownCaptive the kernel returns the PHY and NetworkManager
+# re-associates by its saved profile. Wait for that BEFORE reading the host
+# MAC: while the device is down NM can show the permanent address.
+hdr "8. MAC carry-through (profile: $MAC_POLICY)"
+if ! wait_for 40 "NM to re-activate $CL_IFACE after handoff" \
+     bash -c "nmcli -g GENERAL.STATE device show '$CL_IFACE' 2>/dev/null | grep -q '^100'"; then
+  # Harness assist, logged: the real app never does this. It only matters if
+  # autoconnect did not fire; a failed assist is still caught by the assertions.
+  warn "NM did not re-activate $CL_IFACE on its own; trying 'nmcli connection up'"
+  nmcli connection up "$SSID" ifname "$CL_IFACE" >/dev/null 2>&1 || true
+  wait_for 30 "NM to re-activate $CL_IFACE (assisted)" \
+    bash -c "nmcli -g GENERAL.STATE device show '$CL_IFACE' 2>/dev/null | grep -q '^100'" || true
+fi
+# Give the AP a beat to list the (possibly new) station, then snapshot.
+sleep 2
+mac_snapshot >"$WORKDIR/mac-after.json" 2>/dev/null || echo '{}' >"$WORKDIR/mac-after.json"
+if python3 "$HWSIM_DIR/assert_mac.py" --profile "$MAC_POLICY" \
+     --before "$WORKDIR/mac-before.json" --verdict "$RUNNER_VERDICT" \
+     --during "$WORKDIR/mac-during.txt" --after "$WORKDIR/mac-after.json" \
+     >"$WORKDIR/mac-assert.log" 2>&1; then
+  ok "MAC carry-through holds for profile '$MAC_POLICY'"
+  sed 's/^/      /' "$WORKDIR/mac-assert.log" >&2
+else
+  note_fail "MAC carry-through FAILED for profile '$MAC_POLICY'"
+  sed 's/^/      /' "$WORKDIR/mac-assert.log" >&2
 fi
 
 # ═════════════════════════════════════════════════════════════════════════

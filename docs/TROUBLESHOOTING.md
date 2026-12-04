@@ -71,6 +71,7 @@ refusal, returned as a typed D-Bus error
 | `sender_mismatch` | A different bus client tried to use another client's session. | Single-session enforcement; only the owner can launch. |
 | `spawn_failed` | The portal-WebView transient `systemd-run` unit failed to launch. | Check the journal; ensure systemd ≥ 252 and WebKitGTK are present. |
 | `unsupported_security` | The captive network is **secured** (WPA/WPA2/WPA3/EAP). | Not a bug — open networks only today. See BLOCKERS.md. |
+| `mac_mismatch` | The Wi-Fi interface's MAC address changed when its PHY moved into the netns, so the portal would not recognise the client. The helper tore the session down (fail closed). | Likely a driver rewriting the address; report the driver. The app falls back to the in-process WebView. See SECURITY_MODEL.md. |
 
 ---
 

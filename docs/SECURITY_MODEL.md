@@ -692,6 +692,38 @@ hwsim-validated, not production-validated. Deployment of the helper on atomic
 distros (e.g. Bazzite) is analysed in
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md).
 
+### Native netns helper: the client MAC across the handoff
+
+What the code does, and nothing more:
+
+- **The helper never sets or changes a MAC address.** Before the PHY move it
+  reads the netdev's address from the kernel (`/sys/class/net/<if>/address`).
+  Inside the netns, before the link is brought up, it reads the address again
+  (`ip -n gatepath -o link show`, read-only). If the two differ it refuses the
+  session with `mac_mismatch` and tears the half-built netns down (fail
+  closed); an unreadable address is also a refusal.
+- It writes `mac_addr=0` as a global option in the in-netns `wpa_supplicant`
+  config, so a host-wide supplicant default cannot randomise the address inside
+  the netns.
+- The helper's own audit log (not the shared audit schema) records two
+  booleans on `setup_captive`: `mac_preserved` and `mac_locally_administered`
+  (the `0x02` bit of the first octet). The address itself is never logged.
+- After teardown the desktop app reads the Wi-Fi device's `HwAddress` and the
+  profile's `cloned-mac-address` policy from NetworkManager (read-only), once
+  NetworkManager has re-activated the device, and compares with the value read
+  before setup. If the profile policy is `random` and the address changed it
+  shows a warning that the portal may no longer recognise the client. Every
+  outcome goes to the redacted debug log as booleans only.
+
+What this does **not** do: it does not hide or randomise the address (the MAC
+NetworkManager chose is already visible to the network through association and
+DHCP before Gatepath is involved), it does not write NetworkManager state, and
+it does not fix a `random` profile; set `stable` instead (see
+[`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
+status: covered by unit tests with fakes; the `tests/e2e-hwsim/` MAC matrix is
+written but has not been run, and no physical card has been checked
+([`BLOCKERS.md`](BLOCKERS.md)).
+
 ### Decision: the Flatpak MAY reach the netns helper (#126)
 
 The Flatpak manifest grants

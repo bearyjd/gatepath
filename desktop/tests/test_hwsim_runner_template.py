@@ -213,6 +213,8 @@ def test_verdict_carries_every_field_run_sh_reads(tmp_path: Path) -> None:
         "portal_http_code",
         "portal_curl_rc",
         "webview_ok",
+        # assert_mac.py reads this one (MAC carry-through pass).
+        "netns_mac",
     ):
         assert field in verdict, f"run.sh reads .{field}; the runner stopped emitting it"
 
@@ -340,3 +342,19 @@ def test_unimportable_package_degrades_instead_of_claiming_success(
         "the failure was not recorded anywhere an operator would look — the "
         "runner log is the only surviving diagnostic for a broken --webview"
     )
+
+
+def test_netns_mac_is_the_link_ether_of_the_interface(tmp_path: Path) -> None:
+    """The runner records the in-netns MAC via `ip`, not host sysfs."""
+    import shutil  # noqa: PLC0415
+
+    ip = shutil.which("ip")
+    if ip is None:
+        pytest.skip("iproute2 not installed")
+    marker = tmp_path / "webview.enabled"
+    rendered = _render(tmp_path, marker=marker)
+    # `lo` has no link/ether, so the field must be present and empty (never
+    # absent, never a guess); a real MAC shape is covered by assert_mac tests.
+    _run(rendered)
+    verdict = json.loads((tmp_path / "verdict.json").read_text(encoding="utf-8"))
+    assert verdict["netns_mac"] == ""

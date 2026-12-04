@@ -132,6 +132,12 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
 - [ ] **DESK-004 display-env plumbing**: WebView connects to Wayland/X socket
       and renders from inside the netns on real hardware.
 - [ ] Teardown leaves no stray privileged processes on physical hardware.
+- [ ] **MAC carry-through** (unit-tested only; the `tests/e2e-hwsim/` `--mac-policy`
+      matrix is written but has not been run, and no physical card has been
+      checked): the netdev's MAC read inside the netns equals the pre-move MAC
+      on real drivers (some refuse or rewrite addresses around a PHY move), and
+      NetworkManager's `cloned-mac-address` policies behave as documented in
+      `DESKTOP_NETNS_DEPLOYMENT.md` on the oldest supported NM.
 - [x] `cargo audit` runs in CI — done.
 - [x] Detect captive network's security from NetworkManager — done.
 - [x] Move connectivity teardown out from under the `active` lock — done.
