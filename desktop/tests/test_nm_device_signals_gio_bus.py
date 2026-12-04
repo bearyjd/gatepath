@@ -10,6 +10,7 @@ Spoof rejection needs GLib >= 2.80.1 (CVE-2024-34397) or a distro backport.
 
 from __future__ import annotations
 
+import select
 import shutil
 import subprocess
 import time
@@ -105,24 +106,48 @@ _CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configura
 """
 
 
+def _stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _spawn_bus(argv: list[str], timeout: float = 5.0):  # type: ignore[no-untyped-def]
+    """Start *argv* and read the bus address it prints, waiting at most
+    *timeout* s. Returns ``(process, address)``; on no address the process is
+    already stopped and the address is None."""
+    proc = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+    )
+    try:
+        ready, _, _ = select.select([proc.stdout], [], [], timeout)
+        address = proc.stdout.readline().strip() if ready else ""  # type: ignore[union-attr]
+    except BaseException:
+        _stop(proc)
+        raise
+    if not address:
+        _stop(proc)
+        return proc, None
+    return proc, address
+
+
 @pytest.fixture()
 def private_bus(tmp_path):  # type: ignore[no-untyped-def]
     """A throwaway dbus-daemon for this test only; no env var is touched."""
     config = tmp_path / "bus.conf"
     config.write_text(_CONFIG.format(dir=tmp_path))
-    daemon = subprocess.Popen(
-        ["dbus-daemon", "--nofork", "--print-address=1", f"--config-file={config}"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
+    daemon, address = _spawn_bus(
+        ["dbus-daemon", "--nofork", "--print-address=1", f"--config-file={config}"]
     )
+    if address is None:
+        pytest.skip("dbus-daemon printed no address within 5 s")
     try:
-        address = daemon.stdout.readline().strip()  # type: ignore[union-attr]
-        assert address, "dbus-daemon printed no address"
         yield address
     finally:
-        daemon.terminate()
-        daemon.wait(timeout=5)
+        _stop(daemon)
 
 
 def test_only_the_name_owner_device_signal_is_delivered(private_bus, monkeypatch) -> None:
@@ -169,3 +194,13 @@ def test_only_the_name_owner_device_signal_is_delivered(private_bus, monkeypatch
         subscription.unsubscribe()
         for conn in (owner, spoofer, subscriber):
             conn.close_sync(None)
+
+
+def test_spawn_gives_up_and_kills_a_silent_daemon() -> None:
+    started = time.monotonic()
+
+    proc, address = _spawn_bus(["sleep", "30"], timeout=0.5)
+
+    assert address is None
+    assert time.monotonic() - started < 5
+    assert proc.poll() is not None  # killed, not left running
