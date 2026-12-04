@@ -299,7 +299,8 @@ not a fuzzy probe.
   `portal_launcher.PortalLauncher` → `window.open_portal`), so a detected
   captive portal opens automatically. Detection prefers the **event-driven
   NetworkManager D-Bus-signal path** (`portal_monitor.NMSignalMonitor` +
-  `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and
+  `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and to
+  per-device `Ip4Connectivity` changes, with a bounded 20 s re-read, and
   re-probing to confirm), falling back to the 30s **polling** `Monitor` when
   dasbus/NM is unavailable. The detection/debounce/fallback and open-wiring
   logic is unit-tested, but no automated harness exercises the real NM-signal
