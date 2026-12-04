@@ -1,0 +1,1 @@
+Metadata-only release: corrects the 1.2.0 release notes. No functional change from 1.2.0.

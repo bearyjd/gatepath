@@ -60,7 +60,7 @@ release notes.
    Keep desktop metadata aligned: `desktop/pyproject.toml`,
    `desktop/gatepath-netns-helper/Cargo.toml` (and lockfile), the RPM spec,
    `desktop/com.ventouxlabs.Gatepath.metainfo.xml`, and the desktop/store
-   manifests. Current app/helper metadata is `1.2.0`; that alone does not mean
+   manifests. Current app/helper metadata is `1.2.1`; that alone does not mean
    a new release has been published.
 2. Add a changelog for the new `versionCode` at
    `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`

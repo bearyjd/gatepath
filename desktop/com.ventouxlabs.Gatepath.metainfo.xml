@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.2.1" date="2026-12-04">
+      <description>
+        <p>Metadata-only re-release with no code changes since 1.2.0. It corrects the 1.2.0 release text, which wrongly said the desktop was unchanged: the desktop app and host helper did change in 1.2.0 (see that release's notes).</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-04">
       <description>
         <p>Android sign-in now detects a completed portal sign-in on its own and hands the network back to Android, with a step-by-step sign-in log you can export.</p>
