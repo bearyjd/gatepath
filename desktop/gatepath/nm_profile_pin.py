@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from gatepath.mac_handoff import normalise_mac
-from gatepath.mac_pin_policy import ProfileFacts, profile_facts
+from gatepath.mac_pin_policy import ProfileFacts, is_locally_administered_unicast, profile_facts
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,7 @@ PIN_UPDATE2_FLAGS = UPDATE2_FLAG_IN_MEMORY | UPDATE2_FLAG_NO_REAPPLY
 SETTINGS_FLAG_UNSAVED = 0x1
 _DEVICE_STATE_ACTIVATED = 100
 _DEVICE_TYPE_WIFI = 2
+_ACTIVE_CONNECTION_ACTIVATED = 2
 _NM = "org.freedesktop.NetworkManager"
 _WIRELESS = "802-11-wireless"
 _ASSIGNED = "assigned-mac-address"
@@ -74,6 +75,7 @@ class ReadOutcome(enum.Enum):
     NOT_ACTIVATED = "not_activated"
     ADDRESS_UNREADABLE = "address_unreadable"
     PROFILE_UNREADABLE = "profile_unreadable"
+    NOT_WIFI = "not_wifi"
 
 
 class PinOutcome(enum.Enum):
@@ -85,12 +87,14 @@ class PinOutcome(enum.Enum):
     #: Update2 was sent and raised (error reply, timeout, lost reply): NM may
     #: or may not have applied it. Keep the journal entry and compare-and-revert.
     AMBIGUOUS = "ambiguous"
+    NOT_WIFI = "not_wifi"
 
 
 class RevertOutcome(enum.Enum):
     REVERTED = "reverted"
     VALUE_CHANGED = "value_changed"
     NM_ERROR = "nm_error"
+    NOT_WIFI = "not_wifi"
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,13 @@ def _with_assigned(settings: Settings, value: Optional[object]) -> Settings:
     return {**settings, _WIRELESS: wireless}
 
 
+def _is_wifi_profile(plain: dict) -> bool:
+    return (
+        _WIRELESS in plain
+        and plain.get("connection", {}).get("type") == _WIRELESS
+    )
+
+
 class NMProfilePinner:
     def __init__(self, transport: NMTransport) -> None:
         self._t = transport
@@ -179,25 +190,59 @@ class NMProfilePinner:
             _log_nm_error("read", exc)
             return ReadResult(ReadOutcome.NM_ERROR)
 
+    def _active(self, device: str) -> str:
+        return str(self._t.get_property(device, f"{_NM}.Device", "ActiveConnection"))
+
+    def _stable_activation(self, device: str, active: str) -> bool:
+        """Still ACTIVATED on the same active connection, which is itself
+        ACTIVATED: the address read in between belongs to that profile."""
+        return (
+            self._activated(device)
+            and self._active(device) == active
+            and self._t.get_property(active, f"{_NM}.Connection.Active", "State")
+            == _ACTIVE_CONNECTION_ACTIVATED
+        )
+
     def _read_source(self, interface: str) -> ReadResult:
         device = self._t.device_path(interface)
+        if self._t.get_property(device, f"{_NM}.Device", "DeviceType") != _DEVICE_TYPE_WIFI:
+            return ReadResult(ReadOutcome.NOT_WIFI)
         if not self._activated(device):
             return ReadResult(ReadOutcome.NOT_ACTIVATED)
+        active = self._active(device)
         address = normalise_mac(self._t.get_property(device, f"{_NM}.Device", "HwAddress"))
-        # Re-check: an address read across a state change could be the permanent one.
-        if not self._activated(device):
+        # Re-check: an address read across a state change could be the
+        # permanent one, or belong to a different profile.
+        if not self._stable_activation(device, active):
             return ReadResult(ReadOutcome.NOT_ACTIVATED)
         if address is None:
             return ReadResult(ReadOutcome.ADDRESS_UNREADABLE)
-        active = str(self._t.get_property(device, f"{_NM}.Device", "ActiveConnection"))
         path = str(self._t.get_property(active, f"{_NM}.Connection.Active", "Connection"))
         plain = self._unpacked(self._t.get_settings(path))
+        if not _is_wifi_profile(plain):
+            return ReadResult(ReadOutcome.NOT_WIFI)
         uuid = plain.get("connection", {}).get("uuid")
         if not isinstance(uuid, str) or not uuid:
             return ReadResult(ReadOutcome.PROFILE_UNREADABLE)
         facts = profile_facts(plain)
         source = PinSource(path, uuid, address, facts.policy, facts, self._wifi_count())
         return ReadResult(ReadOutcome.OK, source)
+
+    def _pin_refusal(self, source: PinSource, current: Settings) -> Optional[PinOutcome]:
+        """Re-validate on the settings about to be replaced, not on the read
+        taken before setup: the profile may have been edited since."""
+        plain = self._unpacked(current)
+        if not _is_wifi_profile(plain):
+            return PinOutcome.NOT_WIFI
+        facts = profile_facts(plain)
+        unchanged = (
+            plain.get("connection", {}).get("uuid") == source.profile_uuid
+            and not facts.secured
+            and not facts.legacy_cloned_mac
+            and self._assigned(current) == source.original_policy
+            and is_locally_administered_unicast(source.address)
+        )
+        return None if unchanged else PinOutcome.PROFILE_CHANGED
 
     def pin(self, source: PinSource) -> PinResult:
         """Pin ``source.address`` in memory. Refuses if the profile's policy
@@ -207,9 +252,10 @@ class NMProfilePinner:
         except Exception as exc:  # noqa: BLE001
             _log_nm_error("pin (read)", exc)
             return PinResult(PinOutcome.NOT_APPLIED)
-        if self._assigned(current) != source.original_policy:
-            logger.warning("MAC pin: profile changed since it was read; not pinning")
-            return PinResult(PinOutcome.PROFILE_CHANGED)
+        refusal = self._pin_refusal(source, current)
+        if refusal is not None:
+            logger.warning("MAC pin: not pinning (%s)", refusal.value)
+            return PinResult(refusal)
         pinned = _with_assigned(current, self._t.pack_string(source.address))
         try:
             self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
@@ -230,6 +276,9 @@ class NMProfilePinner:
         no reapply, same flags as the pin."""
         try:
             current = self._t.get_settings(settings_path)
+            if _WIRELESS not in current:
+                logger.warning("MAC pin: profile has no Wi-Fi section; not reverting")
+                return RevertResult(RevertOutcome.NOT_WIFI)
             if not matches(self._assigned(current)):
                 logger.warning("MAC pin: value changed since the pin; leaving it alone")
                 return RevertResult(RevertOutcome.VALUE_CHANGED)

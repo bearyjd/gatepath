@@ -45,21 +45,28 @@ class FakeTransport:
         self,
         *,
         assigned: Optional[str] = "random",
-        state: int = 100,
+        state: object = 100,
         hw: object = MAC_NM,
+        active: object = "/active/1",
+        active_state: int = 2,
+        device_type: int = 2,
+        conn_type: str = "802-11-wireless",
         unsaved: bool = True,
         wifi_devices: int = 1,
         fail: frozenset = frozenset(),
     ) -> None:
-        wireless = {"ssid": Opaque(b"Cafe"), "cloned-mac-address": Opaque(b"\x02\x00")}
+        wireless = {"ssid": Opaque(b"Cafe")}
         if assigned is not None:
             wireless["assigned-mac-address"] = Opaque(assigned)
         self.settings = {
-            "connection": {"id": Opaque("Cafe"), "uuid": Opaque(UUID), "type": Opaque("802-11-wireless")},
+            "connection": {"id": Opaque("Cafe"), "uuid": Opaque(UUID), "type": Opaque(conn_type)},
             "802-11-wireless": wireless,
             "ipv4": {"method": Opaque("auto")},
         }
         self.state = state
+        self.active = active
+        self.active_state = active_state
+        self.device_type = device_type
         self.hw = hw
         self.unsaved = unsaved
         self.wifi_devices = wifi_devices
@@ -79,14 +86,26 @@ class FakeTransport:
         self._maybe_fail("device_paths")
         return [f"/dev/{i}" for i in range(1, self.wifi_devices + 1)] + ["/dev/eth"]
 
+    @staticmethod
+    def _next(value: object) -> object:
+        """A list is a sequence of successive reads; its last value repeats."""
+        if isinstance(value, list):
+            return value.pop(0) if len(value) > 1 else value[0]
+        return value
+
     def get_property(self, path: str, interface: str, name: str) -> object:
         self._maybe_fail(f"prop:{name}")
+        if (interface, name) == (f"{NM}.Device", "State"):
+            return self._next(self.state)
+        if (interface, name) == (f"{NM}.Device", "ActiveConnection"):
+            return self._next(self.active)
         table = {
-            (f"{NM}.Device", "State"): self.state,
             (f"{NM}.Device", "HwAddress"): self.hw,
-            (f"{NM}.Device", "ActiveConnection"): "/active/1",
-            (f"{NM}.Device", "DeviceType"): 1 if path == "/dev/eth" else 2,
+            (f"{NM}.Device", "DeviceType"): 1 if path == "/dev/eth" else (
+                self.device_type if path == "/dev/1" else 2
+            ),
             (f"{NM}.Connection.Active", "Connection"): "/settings/1",
+            (f"{NM}.Connection.Active", "State"): self.active_state,
             (f"{NM}.Settings.Connection", "Flags"): 0x1 if self.unsaved else 0x0,
         }
         return table[(interface, name)]
@@ -252,6 +271,8 @@ def _pinned() -> tuple[FakeTransport, NMProfilePinner]:
 
 def test_revert_restores_policy_in_memory_with_no_reapply() -> None:
     t, pinner = _pinned()
+    # NM mirrors an explicit assigned MAC into the legacy byte array.
+    t.settings["802-11-wireless"]["cloned-mac-address"] = Opaque(b"\x02\x00\x5e\x10\x00\x01")
     result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
     assert result.outcome is RevertOutcome.REVERTED
     _, sent, flags = t.updates[-1]
@@ -326,3 +347,69 @@ def test_read_source_never_reads_address_unless_activated() -> None:
     t = Recording()
     assert NMProfilePinner(t).read_source("wlan0").outcome is ReadOutcome.NOT_ACTIVATED
     assert "HwAddress" not in t.props
+
+
+# ── Wi-Fi only, atomic read, re-validation at pin time ─────────────────────
+
+
+def test_read_source_refuses_non_wifi_device() -> None:
+    assert _read(FakeTransport(device_type=1)).outcome is ReadOutcome.NOT_WIFI
+
+
+def test_read_source_refuses_non_wifi_profile() -> None:
+    assert _read(FakeTransport(conn_type="802-3-ethernet")).outcome is ReadOutcome.NOT_WIFI
+
+
+def test_read_source_rechecks_activated_after_address_read() -> None:
+    assert _read(FakeTransport(state=[100, 30])).outcome is ReadOutcome.NOT_ACTIVATED
+
+
+def test_read_source_refuses_if_active_connection_changed_during_read() -> None:
+    t = FakeTransport(active=["/active/1", "/active/2"])
+    assert _read(t).outcome is ReadOutcome.NOT_ACTIVATED
+
+
+def test_read_source_refuses_unless_active_connection_activated() -> None:
+    assert _read(FakeTransport(active_state=1)).outcome is ReadOutcome.NOT_ACTIVATED
+
+
+@pytest.mark.parametrize("method", ["pin", "revert"])
+def test_pin_and_revert_refuse_without_wireless_section(method: str) -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    del t.settings["802-11-wireless"]
+    if method == "pin":
+        assert pinner.pin(src).outcome is PinOutcome.NOT_WIFI
+    else:
+        assert pinner.revert("/settings/1", lambda v: True, "random").outcome is RevertOutcome.NOT_WIFI
+    assert t.updates == []
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s.__setitem__("802-11-wireless-security", {"key-mgmt": Opaque("wpa-psk")}),
+        lambda s: s.__setitem__("802-1x", {}),
+        lambda s: s["802-11-wireless"].__setitem__("cloned-mac-address", Opaque(b"\x02\x00\x5e\x10\x00\x01")),
+        lambda s: s["connection"].__setitem__("uuid", Opaque("3f2504e0-4f89-41d3-9a0c-0305e82c3399")),
+        lambda s: s["connection"].__setitem__("type", Opaque("802-3-ethernet")),
+    ],
+)
+def test_pin_revalidates_fresh_settings(mutate) -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    mutate(t.settings)
+    assert pinner.pin(src).outcome in (PinOutcome.PROFILE_CHANGED, PinOutcome.NOT_WIFI)
+    assert t.updates == []
+
+
+def test_pin_refuses_a_non_local_address() -> None:
+    import dataclasses
+
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = dataclasses.replace(pinner.read_source("wlan0").source, address="00:00:5e:00:53:01")
+    assert pinner.pin(src).outcome is PinOutcome.PROFILE_CHANGED
+    assert t.updates == []
