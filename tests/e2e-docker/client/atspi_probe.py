@@ -20,10 +20,9 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator
 
-import gi
-
-gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi  # noqa: E402
+# Imported in main(), so the pure helpers below (click_outcome) can be unit
+# tested on a host without the Atspi typelib.
+Atspi: Any = None
 
 _MAX_DEPTH = 60
 _MAX_NODES = 5000
@@ -79,6 +78,13 @@ def dump(out: Path) -> int:
     return 0
 
 
+def click_outcome(actions: list[str], done: object) -> dict[str, Any]:
+    """What a click attempt reports: ``clicked`` only if AT-SPI said the
+    action ran (``do_action`` returned true), never just because a matching
+    button was found."""
+    return {"actions": actions, "done": bool(done), "clicked": bool(done)}
+
+
 def click(label: str, out: Path) -> int:
     result: dict[str, Any] = {"label": label, "clicked": False}
     for node, desc in _nodes():
@@ -92,7 +98,7 @@ def click(label: str, out: Path) -> int:
             continue
         names = [action.get_action_name(i) for i in range(action.get_n_actions())]
         index = names.index("click") if "click" in names else 0
-        result.update(actions=names, done=bool(action.do_action(index)), clicked=True)
+        result.update(click_outcome(names, action.do_action(index)))
         break
     else:
         result.setdefault("error", f"no SHOWING button named {label!r}")
@@ -101,6 +107,13 @@ def click(label: str, out: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    global Atspi
+    import gi  # noqa: PLC0415
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi as _Atspi  # noqa: PLC0415
+
+    Atspi = _Atspi
     Atspi.init()
     if len(argv) == 3 and argv[1] == "dump":
         return dump(Path(argv[2]))

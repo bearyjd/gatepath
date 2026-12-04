@@ -42,13 +42,19 @@ VPN_DETECTED = "VPN interface detected: tun0"
 PROBE_FAILED = re.compile(r"Probe (URL|OS|protocol) error|Probe HTTP error")
 DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/0"
 NM_DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
-# The offer must follow the device signal within this many seconds. It is
-# well under the app's bounded safety re-read (RECHECK_INTERVAL_SECONDS = 20 in
-# desktop/gatepath/nm_recheck_timer.py; guarded by the driver tests), so only
-# the direct device-signal wake can meet it. Without the bound, an app that
-# dropped the direct wake still offered ~20 s later via the re-read, and
-# offer.shown stayed green (seen in a mutation run).
-OFFER_MAX_LATENCY_SECONDS = 8.0
+# The app's bounded safety re-read (desktop/gatepath/nm_recheck_timer.py;
+# mirrored here, test_vpn_trigger_assertions.py parses the source so the two
+# cannot drift). It ticks every RECHECK_INTERVAL_SECONDS, armed only by a
+# device property change, so the first tick after the trigger is at least
+# that long after the first device signal the app saw.
+RECHECK_INTERVAL_SECONDS = 20
+# The offer must follow the device signal within half that interval, and no
+# device signal may precede the trigger (offer.shown checks both). Together
+# they make a re-read tick land >= RECHECK_INTERVAL_SECONDS after the trigger,
+# i.e. after the bound: only the direct device-signal wake can satisfy it.
+# Without this an app that dropped the direct wake still offered ~20 s later
+# via the re-read and offer.shown stayed green (seen in a mutation run).
+OFFER_MAX_LATENCY_SECONDS = RECHECK_INTERVAL_SECONDS / 2
 # `ip -o link show` prints a veth as "N: tun0@vpnpeer0: …".
 VPN_IFACE_LINK = "tun0@"
 PORTAL_PROCESSES = re.compile(
@@ -108,6 +114,12 @@ def _helper_calls(entries: list[dict[str, Any]], action: str) -> list[dict[str, 
     return [e for e in entries if e.get("action") == action]
 
 
+def _missing(d: Path, *names: str) -> list[str]:
+    """Snapshot files that were never written. An absent file must not read as
+    an empty (clean) one, so every check that reads one requires it."""
+    return [n for n in names if not (d / n).is_file()]
+
+
 def _no_portal_state(tag: str, d: Path, nodes: list[dict[str, Any]] | None,
                      fail: Fail, ok: Ok, label: str) -> None:
     """No portal window or process exists at snapshot *tag*."""
@@ -115,6 +127,9 @@ def _no_portal_state(tag: str, d: Path, nodes: list[dict[str, Any]] | None,
     app_audit = _read(d / f"app-audit-{tag}.jsonl").strip()
     dismiss = nodes is not None and _showing(nodes, "Dismiss")
     problems = []
+    missing = _missing(d, f"ps-{tag}.txt", f"app-audit-{tag}.jsonl")
+    if missing:
+        problems.append(f"snapshot missing: {missing}")
     if procs:
         problems.append(f"portal/WebKit processes running: {procs}")
     if dismiss:
@@ -139,6 +154,35 @@ def _signals(text: str) -> list[dict[str, str]]:
         elif out:
             out[-1]["body"] += line + "\n"
     return out
+
+
+def _device_signals_before(sigs: list[dict[str, str]], epoch: object) -> list[dict[str, str]]:
+    """Device PropertiesChanged stamped before *epoch* (all of them if the
+    epoch is unknown: then nothing bounds when the re-read was armed)."""
+    device = [s for s in sigs
+              if s.get("member") == "PropertiesChanged" and s.get("path") == DEVICE_PATH]
+    if not isinstance(epoch, (int, float)):
+        return device
+    return [s for s in device if _float(s.get("time")) < epoch]
+
+
+def _float(value: object) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
+def _calls_after(mock_log: str, method: str, epoch: object) -> int:
+    """dbusmock call-log lines ("<epoch> <Method> …") for *method* at/after *epoch*."""
+    if not isinstance(epoch, (int, float)):
+        return 0
+    count = 0
+    for line in mock_log.splitlines():
+        stamp, _, rest = line.partition(" ")
+        if rest.split(" ", 1)[0] == method and _float(stamp) >= epoch:
+            count += 1
+    return count
 
 
 def check_trigger_shape(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
@@ -199,7 +243,10 @@ def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
     # app says so AND the banner is on screen.
     shown = pre_log.count(OFFER_SHOWN)
     latency = facts.get("offer_latency_s")
-    prompt = isinstance(latency, (int, float)) and latency <= OFFER_MAX_LATENCY_SECONDS
+    trigger_epoch = facts.get("trigger_epoch")
+    early = _device_signals_before(_signals(_read(d / "dbus-monitor.log")), trigger_epoch)
+    prompt = (isinstance(latency, (int, float)) and latency <= OFFER_MAX_LATENCY_SECONDS
+              and isinstance(trigger_epoch, (int, float)) and not early)
     if shown == 1 and prompt and pre_nodes is not None \
             and _showing(pre_nodes, NM_PROMPT_TEXT) and _showing(pre_nodes, "Open"):
         ok("offer.shown", f"one offer logged {latency}s after the device signal; "
@@ -207,7 +254,9 @@ def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
     else:
         fail("offer.shown", f"offer log lines={shown} (want 1); latency={latency!r} s "
              f"(want <= {OFFER_MAX_LATENCY_SECONDS} s, i.e. the direct device-signal "
-             f"wake, not the safety re-read); banner SHOWING="
+             f"wake, not the safety re-read); trigger_epoch={trigger_epoch!r}; "
+             f"device signals before the trigger (could arm the re-read early)="
+             f"{len(early)}; banner SHOWING="
              f"{pre_nodes is not None and _showing(pre_nodes, NM_PROMPT_TEXT)}; "
              f"Open SHOWING={pre_nodes is not None and _showing(pre_nodes, 'Open')}")
 
@@ -215,7 +264,10 @@ def check_offer(d: Path, facts: dict[str, Any], fail: Fail, ok: Ok) -> None:
     pre_audit = _jsonl(d / "helper-audit-preclick.jsonl", skip)
     pre_calls = [e for e in pre_audit if e.get("action") in ("setup_captive", "launch_portal")]
     engage_lines = [m for m in (OPENING_PORTAL, ENGAGE_REFUSED, ENGAGED) if m in pre_log]
-    if not pre_calls and not engage_lines:
+    absent = _missing(d, "helper-audit-preclick.jsonl", "app-preclick.log")
+    if absent:
+        fail("offer.no_helper_before_click", f"snapshot missing: {absent}")
+    elif not pre_calls and not engage_lines:
         ok("offer.no_helper_before_click", "no SetupCaptive/LaunchPortal audit entry, no open attempt logged")
     else:
         fail("offer.no_helper_before_click",
@@ -279,7 +331,17 @@ def _check_no_offer(name: str, d: Path, facts: dict[str, Any], fail: Fail, ok: O
     links = str(facts.get("links", ""))
     skip = int(facts.get("helper_audit_lines_before") or 0)
 
+    offset = facts.get("app_log_offset_at_trigger")
+    after = text[offset:] if isinstance(offset, int) and 0 <= offset <= len(text) else ""
+    trigger_epoch = facts.get("trigger_epoch")
+    lookups_after = _calls_after(mock, "GetDevices", trigger_epoch)
     premise = [
+        # The reading was set before start-up, so the start-up check alone
+        # could satisfy the rest: require that the app also handled the
+        # trigger (re-probed after it) and still declined.
+        ("the app re-probed after the trigger", bool(PROBE_FAILED.search(after))),
+        ("NM asked again after the trigger" if vpn else "NM not asked after the trigger",
+         (lookups_after > 0) == vpn),
         ("VPN link present" if vpn else "no VPN link", (VPN_IFACE_LINK in links) == vpn),
         (f"NM Ip4Connectivity={connectivity}", facts.get("ip4_connectivity") == connectivity),
         ("the app's probe ran and failed", bool(PROBE_FAILED.search(text))),
@@ -291,12 +353,17 @@ def _check_no_offer(name: str, d: Path, facts: dict[str, Any], fail: Fail, ok: O
     ]
     missing = [label for label, held in premise if not held]
     if missing:
-        fail(f"{name}.premise", f"not established: {missing} (GetDevices calls={lookups})")
+        fail(f"{name}.premise", f"not established: {missing} (GetDevices calls={lookups}, "
+             f"after trigger={lookups_after})")
     else:
         ok(f"{name}.premise", ", ".join(label for label, _ in premise))
 
     new_helper = _jsonl(d / "helper-audit-final.jsonl", skip)
     problems = []
+    absent = _missing(d, "app-final.log", "helper-audit-final.jsonl", "ps-final.txt",
+                      "app-audit-final.jsonl", "dbusmock-nm.log")
+    if absent:
+        problems.append(f"snapshot missing: {absent}")
     if OFFER_SHOWN in text or NM_FLAGS in text:
         problems.append("the app offered (log)")
     if nodes is None:
@@ -312,8 +379,23 @@ def _check_no_offer(name: str, d: Path, facts: dict[str, Any], fail: Fail, ok: O
 
 
 
+def check_cleanup(report: dict[str, Any], fail: Fail, ok: Ok) -> None:
+    """Nothing the scenario started as tester (session bus, accessibility
+    bus, app, AT-SPI probe) outlived it."""
+    cleanup = report.get("cleanup")
+    if not isinstance(cleanup, dict) or "tester_processes_after" not in cleanup:
+        fail("cleanup.no_strays", "the scenario recorded no cleanup result")
+    elif cleanup["tester_processes_after"] != 0:
+        fail("cleanup.no_strays", f"{cleanup['tester_processes_after']} tester process(es) "
+             "survived (see ps-tester-after-cleanup.txt)")
+    else:
+        ok("cleanup.no_strays", f"stopped {cleanup.get('tester_processes_before')} tester "
+           "process(es) (session bus, a11y bus, …); none left")
+
+
 def check(root: Path, report: dict[str, Any], fail: Fail, ok: Ok) -> None:
     base = root / "vpn-trigger"
+    check_cleanup(report, fail, ok)
     steps = {s.get("name"): s for s in report.get("steps", [])}
     for name in ("substrate", "offer", "no-vpn", "full-under-vpn"):
         step = steps.get(name)

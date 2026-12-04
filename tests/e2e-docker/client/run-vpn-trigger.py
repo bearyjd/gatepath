@@ -154,6 +154,26 @@ def start_session_bus() -> str:
     return out.strip().splitlines()[0]
 
 
+def stop_tester_processes() -> dict[str, Any]:
+    """Stop everything this scenario started as tester: the session bus, the
+    accessibility bus and registry it activated, any app or AT-SPI probe a
+    harness error left behind. Records what was running and what survived."""
+    before = sh("ps", "-u", "tester", "-o", "pid=,args=", check=False).stdout
+    sh("pkill", "-TERM", "-u", "tester", check=False)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and sh("pgrep", "-u", "tester", check=False).stdout:
+        time.sleep(0.2)
+    sh("pkill", "-KILL", "-u", "tester", check=False)
+    time.sleep(0.3)
+    after = sh("ps", "-u", "tester", "-o", "pid=,args=", check=False).stdout
+    (ART / "ps-tester-before-cleanup.txt").write_text(before)
+    (ART / "ps-tester-after-cleanup.txt").write_text(after)
+    return {
+        "tester_processes_before": len(before.splitlines()),
+        "tester_processes_after": len(after.splitlines()),
+    }
+
+
 def as_tester(env: dict[str, str], *argv: str) -> list[str]:
     return ["runuser", "-u", "tester", "--", "env", *(f"{k}={v}" for k, v in env.items()), *argv]
 
@@ -203,8 +223,10 @@ def snapshot(phase_dir: Path, tag: str, env: dict[str, str], app: App) -> None:
         shutil.copyfile(HELPER_AUDIT, phase_dir / f"helper-audit-{tag}.jsonl")
     else:
         (phase_dir / f"helper-audit-{tag}.jsonl").write_text("")
-    if APP_AUDIT.exists():
-        shutil.copyfile(APP_AUDIT, phase_dir / f"app-audit-{tag}.jsonl")
+    # Always written (empty when the app has no audit file), so the
+    # assertions can tell "no session audited" from "snapshot never taken".
+    (phase_dir / f"app-audit-{tag}.jsonl").write_text(
+        APP_AUDIT.read_text() if APP_AUDIT.exists() else "")
     (phase_dir / f"ps-{tag}.txt").write_text(sh("ps", "-eo", "pid,user,args", check=False).stdout)
     shutil.copyfile(app.log_path, phase_dir / f"app-{tag}.log")
     out = phase_dir / f"atspi-{tag}.json"
@@ -257,6 +279,11 @@ def run_phase(name: str, *, vpn: bool, connectivity: int, click: bool,
     facts["startup_probe_ran"] = app.wait_for(PROBE_RAN, 10.0)
     time.sleep(2.0)
     facts["offer_before_trigger"] = OFFER_SHOWN in app.text()
+    # Raw facts at the trigger moment, judged host-side: what the app logged
+    # before it (byte offset into app.log) and the wall-clock time, which
+    # dbusmock's call log and dbus-monitor also stamp (same container clock).
+    facts["app_log_offset_at_trigger"] = app.log_path.stat().st_size
+    facts["trigger_epoch"] = time.time()
     t_trigger = time.monotonic()
     trigger_nm(connectivity, signals)
     facts["triggered"] = True
@@ -338,11 +365,20 @@ def main() -> int:
     finally:
         sh("ip", "route", "del", "blackhole", f"{GATEWAY}/32", check=False)
         set_vpn(False)
+        cleanup = stop_tester_processes()
     REPORT_PATH.write_text(json.dumps(
-        {"scenario": "vpn-trigger", "rc": rc, "steps": steps}, indent=2, default=str))
+        {"scenario": "vpn-trigger", "rc": rc, "steps": steps, "cleanup": cleanup},
+        indent=2, default=str))
     log(f"report → {REPORT_PATH} (rc={rc})")
     return rc
 
 
+def _exit_on_term(signum: int, _frame: object) -> None:
+    # podman stop / compose teardown sends SIGTERM: unwind through main()'s
+    # finally so the cleanup above still runs.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _exit_on_term)
     sys.exit(main())

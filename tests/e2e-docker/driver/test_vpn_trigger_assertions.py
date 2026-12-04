@@ -86,6 +86,8 @@ def _good_tree(root: Path) -> dict:
     _write(offer, "helper-audit-postclick.jsonl", json.dumps(REFUSED) + "\n")
     _write(offer, "ps-preclick.txt", PS_CLEAN)
     _write(offer, "ps-postclick.txt", PS_CLEAN)
+    _write(offer, "app-audit-preclick.jsonl", "")
+    _write(offer, "app-audit-postclick.jsonl", "")
     pre_nodes = _nodes(vta.NM_PROMPT_TEXT) + [
         {"role": "button", "name": "Open", "showing": True, "visible": True}]
     _write(offer, "atspi-preclick.json", {"nodes": pre_nodes})
@@ -93,13 +95,22 @@ def _good_tree(root: Path) -> dict:
     _write(offer, "atspi-click.json", {"clicked": True, "actions": ["click"]})
     _write(offer, "dbus-monitor.log", DEVICE_ONLY_MONITOR)
 
-    for name, log in (("no-vpn", MONITOR + PROBE_FAIL), ("full-under-vpn", MONITOR + PROBE_FAIL + VPN_SEEN)):
+    # Negative phases: the start-up check (before the trigger offset) and the
+    # app's handling of the trigger (after it) each leave their own lines.
+    offsets = {}
+    for name, startup in (("no-vpn", MONITOR + PROBE_FAIL),
+                          ("full-under-vpn", MONITOR + PROBE_FAIL + VPN_SEEN)):
         d = root / "vpn-trigger" / name
-        _write(d, "app-final.log", log)
+        offsets[name] = len(startup)
+        rewake = PROBE_FAIL + (VPN_SEEN if name == "full-under-vpn" else "")
+        _write(d, "app-final.log", startup + rewake)
         _write(d, "helper-audit-final.jsonl", json.dumps(REFUSED) + "\n")  # the offer phase's
         _write(d, "ps-final.txt", PS_CLEAN)
+        _write(d, "app-audit-final.jsonl", "")
         _write(d, "atspi-final.json", {"nodes": BASE_NODES})
-        _write(d, "dbusmock-nm.log", "" if name == "no-vpn" else "1.0 GetDevices\n2.0 GetDevices\n")
+        _write(d, "dbusmock-nm.log", "" if name == "no-vpn" else
+               "100.5 GetDevices\n100.6 Get /org/freedesktop/NetworkManager/Devices/0 x\n"
+               "105.2 GetDevices\n")
 
     report = {
         "scenario": "vpn-trigger",
@@ -111,14 +122,18 @@ def _good_tree(root: Path) -> dict:
                 "monitor_path": "event-driven", "helper_audit_lines_before": 0,
                 "initial_ip4_connectivity": 1, "signals": "device",
                 "offer_before_trigger": False, "nm_owner": ":1.4",
-                "offer_latency_s": 0.4}},
+                "offer_latency_s": 0.4, "trigger_epoch": 1.05}},
             {"name": "no-vpn", "ok": True, "data": {
                 "links": LINKS_NO_VPN, "ip4_connectivity": 2, "monitor_up": True,
-                "monitor_path": "event-driven", "helper_audit_lines_before": 1}},
+                "monitor_path": "event-driven", "helper_audit_lines_before": 1,
+                "app_log_offset_at_trigger": offsets["no-vpn"], "trigger_epoch": 105.0}},
             {"name": "full-under-vpn", "ok": True, "data": {
                 "links": LINKS_VPN, "ip4_connectivity": 4, "monitor_up": True,
-                "monitor_path": "event-driven", "helper_audit_lines_before": 1}},
+                "monitor_path": "event-driven", "helper_audit_lines_before": 1,
+                "app_log_offset_at_trigger": offsets["full-under-vpn"],
+                "trigger_epoch": 105.0}},
         ],
+        "cleanup": {"tester_processes_before": 6, "tester_processes_after": 0},
     }
     _write(root, "scenario-report.json", report)
     return report
@@ -287,6 +302,86 @@ def test_no_recorded_latency_fails_offer_shown(tmp_path):
     assert _failed_labels(tmp_path) == {"offer.shown"}
 
 
+def test_a_device_signal_before_the_trigger_fails_offer_shown(tmp_path):
+    """It could have armed the safety re-read early enough to tick inside the
+    latency bound, so a prompt offer would no longer prove the direct wake."""
+    _good_tree(tmp_path)
+    p = tmp_path / "vpn-trigger/offer/dbus-monitor.log"
+    p.write_text(_DEV_SIG.format(n=1, prop="State", value="uint32 100").replace(
+        "time=1.1 ", "time=0.5 ") + p.read_text())
+    assert _failed_labels(tmp_path) == {"offer.shown"}
+
+
+def test_an_unknown_trigger_time_fails_offer_shown(tmp_path):
+    report = _good_tree(tmp_path)
+    del report["steps"][1]["data"]["trigger_epoch"]
+    _write(tmp_path, "scenario-report.json", report)
+    assert "offer.shown" in _failed_labels(tmp_path)
+
+
+def test_a_negative_phase_decided_only_at_start_up_fails_its_premise(tmp_path):
+    """The app never handled the trigger: nothing after the offset."""
+    _good_tree(tmp_path)
+    for name in ("no-vpn", "full-under-vpn"):
+        p = tmp_path / f"vpn-trigger/{name}/app-final.log"
+        report = json.loads((tmp_path / "scenario-report.json").read_text())
+        offset = next(s for s in report["steps"] if s["name"] == name)["data"]["app_log_offset_at_trigger"]
+        p.write_text(p.read_text()[:offset])
+    assert _failed_labels(tmp_path) == {"no-vpn.premise", "full-under-vpn.premise"}
+
+
+def test_nm_asked_only_before_the_trigger_fails_the_full_premise(tmp_path):
+    _good_tree(tmp_path)
+    _write(tmp_path, "vpn-trigger/full-under-vpn/dbusmock-nm.log", "100.5 GetDevices\n")
+    assert _failed_labels(tmp_path) == {"full-under-vpn.premise"}
+
+
+def test_a_missing_ps_snapshot_fails_rather_than_reading_clean(tmp_path):
+    _good_tree(tmp_path)
+    (tmp_path / "vpn-trigger/offer/ps-preclick.txt").unlink()
+    assert _failed_labels(tmp_path) == {"offer.no_portal_before_click"}
+
+
+def test_a_missing_app_audit_snapshot_fails_rather_than_reading_clean(tmp_path):
+    _good_tree(tmp_path)
+    (tmp_path / "vpn-trigger/offer/app-audit-postclick.jsonl").unlink()
+    (tmp_path / "vpn-trigger/full-under-vpn/app-audit-final.jsonl").unlink()
+    assert _failed_labels(tmp_path) == {"click.no_in_process_fallback", "full-under-vpn.no_offer"}
+
+
+def test_a_missing_helper_audit_snapshot_fails_rather_than_reading_clean(tmp_path):
+    _good_tree(tmp_path)
+    (tmp_path / "vpn-trigger/offer/helper-audit-preclick.jsonl").unlink()
+    assert _failed_labels(tmp_path) == {"offer.no_helper_before_click"}
+
+
+def test_stray_tester_processes_fail_cleanup(tmp_path):
+    report = _good_tree(tmp_path)
+    report["cleanup"]["tester_processes_after"] = 2
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"cleanup.no_strays"}
+
+
+def test_no_cleanup_record_fails_cleanup(tmp_path):
+    report = _good_tree(tmp_path)
+    del report["cleanup"]
+    _write(tmp_path, "scenario-report.json", report)
+    assert _failed_labels(tmp_path) == {"cleanup.no_strays"}
+
+
+def test_click_outcome_reports_clicked_only_if_the_action_ran():
+    """atspi_probe: a found button whose do_action() returned false is not a
+    click (it used to report clicked=True regardless)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "atspi_probe", REPO / "tests/e2e-docker/client/atspi_probe.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)  # gi is imported only in main()
+    assert probe.click_outcome(["click"], False) == {"actions": ["click"], "done": False, "clicked": False}
+    assert probe.click_outcome(["click"], True)["clicked"] is True
+
+
 def test_polling_fallback_fails_the_harness(tmp_path):
     report = _good_tree(tmp_path)
     report["steps"][1]["data"]["monitor_path"] = "polling"
@@ -354,9 +449,20 @@ def test_log_lines_match_the_app():
     assert '"Dismiss"' in window
 
 
-def test_latency_bound_stays_below_the_safety_reread_interval():
-    """If the re-read got faster than the bound, it could satisfy offer.shown
-    without the direct device-signal wake."""
+def test_the_mirrored_reread_interval_matches_the_app():
+    """The latency bound is derived from this; if the app's re-read got faster
+    and the mirror did not follow, a re-read could satisfy offer.shown."""
     m = re.search(r"^RECHECK_INTERVAL_SECONDS = (\d+)", _src("nm_recheck_timer.py"), re.MULTILINE)
     assert m, "RECHECK_INTERVAL_SECONDS not found"
-    assert vta.OFFER_MAX_LATENCY_SECONDS < int(m.group(1)) / 2
+    assert vta.RECHECK_INTERVAL_SECONDS == int(m.group(1))
+    assert vta.OFFER_MAX_LATENCY_SECONDS == vta.RECHECK_INTERVAL_SECONDS / 2
+
+
+def test_the_reread_is_armed_only_by_a_device_property_change():
+    """offer.shown's argument (no device signal before the trigger, so no
+    re-read tick within RECHECK_INTERVAL_SECONDS of it) needs this to hold."""
+    src = _src("nm_recheck_timer.py")
+    arms = [m.start() for m in re.finditer(r"self\._arm_locked\(", src)]
+    defs = [m.start() for m in re.finditer(r"\n    def (\w+)", src)]
+    names = {re.match(r"\n    def (\w+)", src[max(d for d in defs if d < a):]).group(1) for a in arms}
+    assert names == {"note", "note_type"}, names
