@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
+from gatepath.log_redact import url_host
 from gatepath.no_follow_redirect import NoFollowRedirectHandler
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ def resolve_portal_url(location: str, base_url: str) -> Optional[str]:
 def _portal_result(location: str, base_url: str) -> ProbeResult:
     safe = resolve_portal_url(location, base_url)
     if safe is None:
-        logger.warning("Rejected unsafe portal redirect Location from %s", base_url)
+        logger.warning("Rejected unsafe portal redirect Location from %s", url_host(base_url))
         return ProbeResult(status="error", message="Unsafe or invalid portal redirect Location")
     logger.debug("Portal redirect detected: %s -> %s", base_url, safe)
     return ProbeResult(status="portal", portal_url=safe)
@@ -107,21 +108,21 @@ def probe(
             location = redirect_handler.redirect_location or exc.headers.get("Location")
             if location:
                 return _portal_result(location, url)
-        logger.warning("Probe HTTP error %s for %s", status_code, url)
+        logger.warning("Probe HTTP error %s for %s", status_code, url_host(url))
         return ProbeResult(
             status="error",
             message=f"HTTP {status_code}: {exc.reason}",
         )
     except urllib.error.URLError as exc:
-        logger.warning("Probe URL error for %s: %s", url, exc.reason)
+        logger.warning("Probe URL error for %s: %s", url_host(url), exc.reason)
         return ProbeResult(status="error", message=str(exc.reason))
     except OSError as exc:
-        logger.warning("Probe OS error for %s: %s", url, exc)
+        logger.warning("Probe OS error for %s: %s", url_host(url), exc)
         return ProbeResult(status="error", message=str(exc))
     except http.client.HTTPException as exc:
         # A garbled or truncated reply (BadStatusLine, IncompleteRead) is not an
         # OSError; a probe that raised would also skip the NM-trigger fallback.
-        logger.warning("Probe protocol error for %s: %s", url, exc)
+        logger.warning("Probe protocol error for %s: %s", url_host(url), exc)
         return ProbeResult(status="error", message=str(exc))
 
     # Check if the redirect handler caught a 302 without raising HTTPError.
@@ -136,5 +137,5 @@ def probe(
         logger.debug("Probe got 200 (may be portal intercept) for %s", url)
         return ProbeResult(status="portal", portal_url=url)
 
-    logger.warning("Unexpected probe status %s for %s", status_code, url)
+    logger.warning("Unexpected probe status %s for %s", status_code, url_host(url))
     return ProbeResult(status="error", message=f"Unexpected status {status_code}")

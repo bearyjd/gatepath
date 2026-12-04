@@ -71,15 +71,21 @@ def test_subscribe_builds_proxy_once_and_reuses_it() -> None:
 
 
 def test_adapter_drops_state_arg_and_calls_zero_arg_callback() -> None:
+    from tests.nm_device_fakes import FakeScheduler
+
     bus = FakeBus()
-    signals = DbusNMConnectivitySignals(bus=bus)
+    sched = FakeScheduler()
+    signals = DbusNMConnectivitySignals(bus=bus, scheduler=sched)
     calls: List[tuple] = []
 
     signals.subscribe(lambda: calls.append(()))
 
     # Fire the signal with an NMState int; the adapter must drop it and call
-    # the zero-arg callback.
+    # the zero-arg callback (on the next main-loop idle, which coalesces a
+    # burst of signals into one call).
     bus.proxy.StateChanged.fire(70)
+    assert calls == []
+    sched.run_idle()
     assert calls == [()]
 
 

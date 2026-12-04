@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 # Pure (stdlib-only) module — safe at top level, keeps the no-GTK import
 # contract above intact.
+from gatepath.log_redact import url_host
 from gatepath.portal_load_error import PortalLoadError
 from gatepath.portal_observations import (
     PortalObservations,
@@ -112,11 +113,13 @@ def run_window(portal_url: str) -> int:
 
     def on_blocked_nav(url: str) -> None:
         blocked_count["nav"] += 1
-        logger.info("blocked off-domain nav: %s", url)
+        logger.info("blocked off-domain nav: %s", url_host(url))
+        logger.debug("blocked off-domain nav URL: %s", url)
 
     def on_blocked_resource(url: str) -> None:
         blocked_count["resource"] += 1
-        logger.info("blocked tracker resource: %s", url)
+        logger.info("blocked tracker resource: %s", url_host(url))
+        logger.debug("blocked tracker resource URL: %s", url)
 
     def on_tls_cert_bypassed(host: str) -> None:
         # A trust grant, not an observation: the session is about to render a

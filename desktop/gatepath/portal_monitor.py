@@ -14,6 +14,12 @@ import logging
 import threading
 from typing import Callable, Optional, Protocol, runtime_checkable
 
+from gatepath.log_redact import url_host
+from gatepath.nm_device_signals import (  # noqa: F401 — re-exported
+    NM_BUS_NAME,
+    NM_OBJECT_PATH,
+    DbusNMConnectivitySignals,
+)
 from gatepath.nm_retrigger_gate import (
     CaptiveReading,
     CaptiveState,
@@ -94,7 +100,8 @@ class Monitor:
             try:
                 portal_url = self._probe_fn()
                 if portal_url is not None:
-                    logger.info("Portal detected via probe: %s", portal_url)
+                    logger.info("Portal detected via probe: host=%s", url_host(portal_url))
+                    logger.debug("Portal URL: %s", portal_url)
                     self._on_portal_detected(portal_url)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Monitor probe error: %s", exc)
@@ -118,15 +125,21 @@ class Subscription(Protocol):
 class NMConnectivitySignals(Protocol):
     """Surface for subscribing to NetworkManager connectivity-change signals.
 
-    Real impl (added in a later task) is a lazy-dasbus subscriber to NM's
-    manager ``StateChanged`` signal; tests inject a fake. The ``callback``
-    fires — on the GLib main loop in production — whenever NM's overall
-    connectivity state changes. It takes no arguments: the signal is only a
+    Real impl is :py:class:`DbusNMConnectivitySignals` (manager
+    ``StateChanged`` plus per-device connectivity changes); tests inject a
+    fake. The ``callback`` fires — on the GLib main loop in production — when
+    NM's global state or a device's ``Ip4Connectivity`` changes, and on a
+    bounded safety re-read. It takes no arguments: the signal is only a
     *trigger*; :py:class:`NMSignalMonitor` re-probes to confirm captivity.
     """
 
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
-        """Register a connectivity-change callback.
+    def subscribe(
+        self,
+        callback: Callable[[], None],
+        recheck: Optional[Callable[[], None]] = None,
+    ) -> Subscription:
+        """Register a connectivity-change callback, and optionally a *recheck*
+        for the bounded safety re-read (results may only become NM offers).
 
         Returns a :py:class:`Subscription` whose :py:meth:`unsubscribe` MUST
         be called to release the underlying handler.
@@ -160,35 +173,68 @@ class NMSignalMonitor:
         self._subscription: Optional[Subscription] = None
         self._lock = threading.Lock()
         self._probe_in_flight = False
+        # A signal that arrived while a probe was in flight: that probe may
+        # have read NM before the change, so one full probe follows it.
+        self._rerun_signal = False
+        self._stopped = False
         self._worker: Optional[threading.Thread] = None
 
     def start(self) -> None:
         """Subscribe to connectivity-change signals. Idempotent."""
         if self._subscription is not None:
             return
-        self._subscription = self._signals.subscribe(self._on_connectivity_change)
+        with self._lock:
+            self._stopped = False
+        self._subscription = self._signals.subscribe(
+            self._on_connectivity_change, recheck=self._on_recheck
+        )
         logger.info("NM-signal portal monitor started")
 
     def stop(self) -> None:
         """Unsubscribe from connectivity-change signals. Idempotent."""
+        with self._lock:
+            self._stopped = True
+            self._rerun_signal = False
         if self._subscription is not None:
             self._subscription.unsubscribe()
             self._subscription = None
         logger.info("NM-signal portal monitor stopped")
 
-    def _on_connectivity_change(self) -> None:
+    def _on_recheck(self) -> None:
+        """Bounded safety re-read: like a signal, but only an NM offer (which
+        the gate bounds) is reported. A plain probe URL is dropped, so a sign-in
+        window the user closed is not reopened every re-read."""
+        self._on_connectivity_change(nm_only=True)
+
+    def _on_connectivity_change(self, nm_only: bool = False) -> None:
         """Signal handler (runs on the GLib main loop in production).
 
         Must never raise (it fires from a signal handler) and must never
-        probe inline. Spawns a worker only if no probe is already in flight.
+        probe inline. Does nothing once stopped. Spawns a worker only if no
+        probe is already in flight; a signal (not a re-read) arriving meanwhile
+        queues one full probe for when it finishes, so the change it reports
+        is never lost.
         """
         try:
             with self._lock:
+                if self._stopped:
+                    return
                 if self._probe_in_flight:
+                    if not nm_only:
+                        self._rerun_signal = True
                     return
                 self._probe_in_flight = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NM-signal probe dispatch error: %s", exc)
+            return
+        self._spawn(nm_only)
+
+    def _spawn(self, nm_only: bool) -> None:
+        """Start a worker for a probe slot the caller has already claimed."""
+        try:
             worker = threading.Thread(
                 target=self._probe_worker,
+                args=(nm_only,),
                 name="gatepath-nm-probe",
                 daemon=True,
             )
@@ -196,89 +242,56 @@ class NMSignalMonitor:
             worker.start()
         except Exception as exc:  # noqa: BLE001
             # A failure spawning the worker must not escape into the signal
-            # dispatcher; clear the flag so a later signal can retry.
+            # dispatcher; release the slot so a later signal can retry.
             logger.warning("NM-signal probe dispatch error: %s", exc)
             with self._lock:
                 self._probe_in_flight = False
 
-    def _probe_worker(self) -> None:
-        """Run the probe off the main loop; report a detected portal URL."""
+    def _probe_worker(self, nm_only: bool = False) -> None:
+        """Run the probe off the main loop; report a detected portal URL
+        unless the monitor was stopped meanwhile."""
         try:
+            with self._lock:
+                stopped = self._stopped
+            if stopped:  # a slot claimed just before stop(): probe nothing
+                return
             portal_url = self._probe_fn()
+            if nm_only and portal_url is not None and not isinstance(portal_url, NMTriggered):
+                logger.debug("Safety re-read found a probe URL; left to NM signals")
+                return
             if portal_url is not None:
-                logger.info("Portal detected via NM-signal probe: %s", portal_url)
+                with self._lock:
+                    stopped = self._stopped
+                if stopped:
+                    logger.debug("Probe result after stop(); dropped")
+                    return
+                logger.info(
+                    "Portal detected via NM-signal probe: host=%s",
+                    url_host(getattr(portal_url, "url", portal_url)),
+                )
+                logger.debug("Portal URL: %s", portal_url)
                 self._on_portal_detected(portal_url)
         except Exception as exc:  # noqa: BLE001
             logger.warning("NM-signal probe error: %s", exc)
         finally:
+            # Decide AND claim the rerun in one locked section, so neither a
+            # stop() nor another signal can land between the two.
             with self._lock:
-                self._probe_in_flight = False
+                # stop() clears the flag and no signal sets it once stopped.
+                rerun = self._rerun_signal
+                self._rerun_signal = False
+                self._probe_in_flight = rerun
+            if rerun:
+                self._spawn(False)
 
 
-# ── Production NMConnectivitySignals impl (lazy dasbus import) ───────────
+# ── Production NMConnectivitySignals impl ─────────────────────────────────
 #
-# NM's manager emits ``StateChanged(state: u)`` whenever the overall NMState
-# changes. We deliberately IGNORE the ``state`` argument: NMState numeric
-# semantics vary and can't be exercised against real NM here, and the probe
-# (portal_probe.probe) is the authoritative captive check. The signal is only
-# a *trigger*; NMSignalMonitor re-probes on every transition to confirm.
-
-NM_BUS_NAME = "org.freedesktop.NetworkManager"
-NM_OBJECT_PATH = "/org/freedesktop/NetworkManager"
-
-
-class DbusNMConnectivitySignals:
-    """System-bus subscription to NM manager ``StateChanged``.
-
-    Lazy dasbus import (mirrors :py:class:`desktop_isolation.DbusIsolationSignals`):
-    constructing this with no injected bus raises ``RuntimeError`` if dasbus or
-    the bus is unavailable, so :py:func:`start_nm_monitor` can fall back to
-    polling. Not unit-tested against a real bus — same posture as
-    ``DbusIsolationSignals`` (only the integration harness exercises live
-    signal delivery); the subscribe/adapter/unsubscribe wiring IS unit-tested
-    with a fake bus.
-    """
-
-    def __init__(self, bus=None) -> None:  # type: ignore[no-untyped-def]
-        """Construct a signals subscriber.
-
-        ``bus`` is an optional dasbus message-bus instance; ``None`` (the
-        default) uses the system bus. Tests inject a fake bus to exercise the
-        signal-subscription path headless.
-        """
-        if bus is None:
-            try:
-                from dasbus.connection import SystemMessageBus  # noqa: PLC0415
-            except ImportError as exc:
-                raise RuntimeError(f"dasbus not available: {exc}") from exc
-            bus = SystemMessageBus()
-        self._bus = bus
-        self._proxy = None  # constructed on first subscribe
-
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
-        if self._proxy is None:
-            self._proxy = self._bus.get_proxy(NM_BUS_NAME, NM_OBJECT_PATH)
-
-        def adapter(state: int) -> None:
-            # Drop the NMState arg: the probe is authoritative (see note above).
-            callback()
-
-        # dasbus signals: the proxy exposes the signal as an attribute that
-        # supports `.connect(handler)` returning a handler ID; disconnect via
-        # `.disconnect(id)`. Matches DbusIsolationSignals.
-        signal = self._proxy.StateChanged
-        handler_id = signal.connect(adapter)
-
-        proxy = self._proxy
-
-        class _DbusSubscription:
-            def unsubscribe(self) -> None:
-                try:
-                    proxy.StateChanged.disconnect(handler_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("signal disconnect raised: %s", exc)
-
-        return _DbusSubscription()
+# Lives in ``nm_device_signals`` (re-exported here): the manager's
+# ``StateChanged`` plus per-device ``PropertiesChanged`` for ``Ip4Connectivity``
+# / ``State`` / ``ActiveConnection``, coalesced, with a bounded safety re-read.
+# Signal arguments are never trusted as a verdict; NMSignalMonitor re-probes
+# and the gate decides.
 
 
 class _SafeLookup:

@@ -103,7 +103,7 @@ _BUDGET_WINDOW_SECONDS = 3600.0
 # An observe() whose open never reported back stops blocking after this long
 # (longer than the window's consent-prompt expiry).
 _IN_FLIGHT_EXPIRY_SECONDS = 300.0
-# Two FULL readings closer together than this count as one (a StateChanged
+# Two FULL readings closer together than this count as one (an NM signal
 # burst must not re-arm instantly).
 _REARM_GAP_SECONDS = 5.0
 # After a skipped offer (NM flapped, the click-time check failed or timed out)
@@ -131,8 +131,8 @@ class NMRetriggerGate:
       NONE/LIMITED while re-activating, never count and reset the streak); its
       active connection changes (hashed UUID) or the device goes DISCONNECTED
       then ACTIVATED; the VPN goes away (:py:meth:`vpn_down`); or
-      ``latch_expiry`` seconds pass. Event-driven mode, which only checks on
-      global state changes, therefore cannot wedge an interface forever. None
+      ``latch_expiry`` seconds pass. Event-driven mode, which only checks when
+      NM signals a change, therefore cannot wedge an interface forever. None
       of these bypass the budget or the cooldowns below.
     - No offer within ``cooldown`` seconds of the last time a session was seen
       active or an open was consumed.

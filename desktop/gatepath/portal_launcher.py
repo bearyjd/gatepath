@@ -26,6 +26,7 @@ import threading
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from gatepath.log_redact import url_host
 from gatepath.nm_retrigger_gate import NMTriggered, Outcome, OutcomeReport
 from gatepath.portal_session import (
     PortalPhase,
@@ -168,7 +169,7 @@ class PortalLauncher:
                 return
             self._resolve_dispatch()(self._opener(portal_url, session, trigger, report))
         except Exception:  # noqa: BLE001 — must not escape the monitor thread.
-            logger.exception("portal_launcher: detection failed for %s", portal_url)
+            logger.exception("portal_launcher: detection failed for %s", url_host(portal_url))
             report(Outcome.DECLINED)
 
     def _reporter(self, trigger: Optional[NMTriggered]) -> OutcomeReport:
@@ -207,7 +208,10 @@ class PortalLauncher:
             vpn_labels = []
         session = build_detected_session(portal_url, vpn_labels=vpn_labels)
         if session is None:
-            logger.warning("portal_launcher: could not build session for %s", portal_url)
+            logger.warning(
+                "portal_launcher: could not build session for %s", url_host(portal_url)
+            )
+            logger.debug("portal_launcher: session URL was %s", portal_url)
         return session
 
     def _opener(
@@ -247,6 +251,6 @@ class PortalLauncher:
             )
         except Exception:  # noqa: BLE001 — never re-raise into GLib.
             logger.exception(
-                "portal_launcher: NM-triggered open failed for %s", portal_url
+                "portal_launcher: NM-triggered open failed for %s", url_host(portal_url)
             )
             report(Outcome.DECLINED)

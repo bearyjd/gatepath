@@ -684,8 +684,8 @@ only in debug builds and is stripped from release, like every other
   changes (a hash of the connection UUID is compared; neither the UUID nor the SSID
   is logged); the device goes `DISCONNECTED` then `ACTIVATED`; the VPN goes away
   (so a later captive network B on the same interface is offered); or 30 minutes
-  pass, so event-driven mode, which only checks on global state changes, cannot
-  latch an interface forever. None of this bypasses the limits below. No offer within
+  pass, so event-driven mode, which only checks when NM signals a change (or on the
+  bounded re-read below), cannot latch an interface forever. None of this bypasses the limits below. No offer within
   60 s after a session was last seen active or an open; a dismissed or refused offer
   starts a 300 s cooldown (global, because a refusal is usually systemic: helper or
   policy); 3 declines for one interface within the rolling hour stop that interface
@@ -721,8 +721,12 @@ only in debug builds and is stripped from release, like every other
     token's readability cannot evade them.
   - The session-end hook runs after the helper has been disengaged, so the 60 s
     cooldown starts when the radio is back.
-  - Re-arming needs two `FULL` readings at least 5 s apart, so a burst of
-    `StateChanged` signals cannot re-arm instantly.
+  - Re-arming needs two `FULL` readings at least 5 s apart, so a burst of manager
+    `StateChanged` or device `Ip4Connectivity` signals cannot re-arm instantly.
+    Device signals raise the number of checks, not the number of offers: every
+    limit above still applies to every check, and flood tests (a device signal
+    burst every 2 s for two simulated hours) assert the hourly cap, the cooldowns
+    and the re-arm spacing still hold.
   - Every outcome is reported against its own offer id. Any exception on the click
     path is logged, reported as a decline and shown as the VPN warning. The
     in-flight mark is cleared by the offer's report; only if no report ever arrives
@@ -736,15 +740,50 @@ only in debug builds and is stripped from release, like every other
   fact that the session was NM-triggered is not recorded in the audit entry.
   **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
   switch can still hide the portal from detection entirely.**
-- **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM
-  keeps reporting `PORTAL` on the Wi-Fi device while the VPN is up, and (2) a
-  signal arrives to run the check. The monitor subscribes only to the global
-  `StateChanged`, so if NM flips a device's `Ip4Connectivity` to `PORTAL` without a
-  global state change, nothing runs until the next poll (or never, in the
-  event-driven mode). Subscribing per device to `Ip4Connectivity` property changes
-  needs dynamic device add/remove tracking and a live NM to verify, so it is not
-  done. Neither half is verified on real hardware with a VPN client; if
-  NetworkManager itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
+- **What wakes the check:** the manager's `StateChanged` **and** `PropertiesChanged`
+  on any NM Device object (`/org/freedesktop/NetworkManager/Devices/<n>` only;
+  `Ip4Connectivity`, `State` becoming `ACTIVATED`, or `ActiveConnection`),
+  coalesced into one check per main-loop idle. A passive capture of real
+  NetworkManager showed why the manager signal alone is not enough: the Wi-Fi
+  device's `Ip4Connectivity` changed to `LIMITED` while the manager state stayed at
+  `CONNECTED_SITE` (60) and **no** manager `StateChanged` was emitted. Manager state
+  60 covers both `LIMITED` and `PORTAL`, so a device going `NONE` → `PORTAL` very
+  likely emits no manager `StateChanged` either; that is inferred from the capture,
+  not observed. One check also runs right after the monitor subscribes, so a network
+  that is already captive when the app starts (no signal will come) is evaluated
+  once; it goes through the same gate. If the device subscription cannot be made,
+  one WARNING is logged and only the manager signal is used.
+- **Bounded safety re-read:** as a backstop for a missed signal, the check re-runs
+  every 20 s while a **Wi-Fi** device (`DeviceType` 2, read once per device; an
+  unknown type never arms) is `ACTIVATED` and its last reported `Ip4Connectivity`
+  is not `FULL`, within **a 5-minute window per activation, with an hourly tick
+  cap**. The window opens only when the device goes from not activated to
+  `ACTIVATED` or moves to a different active connection; connectivity changes, a
+  repeated `ACTIVATED`, the same connection or `/` never extend it. Re-association
+  or VPN flapping does reopen it, so re-reads are capped at 30 per device and 60 in
+  total per rolling hour (measured on `CLOCK_BOOTTIME` where available, so time spent
+  suspended counts toward both the window and the caps). VPN and other non-Wi-Fi devices still wake a check but
+  never open a re-read window. At most 64 devices are tracked and a device at
+  `State` <= 30 (disconnected, unavailable, unmanaged) is dropped. A re-read can
+  only lead to an NM offer through the gate: if the HTTP probe finds a portal during
+  a re-read (no VPN), it is **not** opened, so a sign-in window the user closed
+  without signing in is not reopened every 20 s; only a real NM signal re-opens it.
+  A re-read with no offer spends no budget.
+- **Signal spoofing and the GLib floor:** the device subscription is pinned to
+  sender `org.freedesktop.NetworkManager` and arg0
+  `org.freedesktop.NetworkManager.Device`. GLib only enforces a well-known-name
+  sender pin against other local processes from **GLib 2.80.1**
+  (CVE-2024-34397) or a distro backport. With an older GLib any local process can
+  emit a matching signal and wake a check or a re-read; that is noise only: the
+  coalescing, the re-read caps above and the gate still bound every offer, each
+  check re-reads NM itself rather than trusting the signal's values, and an offer
+  still needs a click. The pin and arg0 match are tested against a private
+  `dbus-daemon` spawned by the test, not against a live NetworkManager.
+- **Unvalidated hypothesis H1:** this trigger works only if NM keeps reporting
+  `PORTAL` on the Wi-Fi device while a full-tunnel VPN is up. That is **still
+  unvalidated**: the capture above contained no `PORTAL` reading at all, and
+  nothing has been verified on real hardware with a VPN client. If NetworkManager
+  itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
 - **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
   Gatepath will remind you of this.
 
