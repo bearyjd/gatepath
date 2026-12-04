@@ -1,0 +1,141 @@
+"""The device subscription's match rule on a real D-Bus daemon.
+
+``Gio.TestDBus`` spawns a private ``dbus-daemon`` for this test only (no system
+bus, no NetworkManager, no polkit, no extra Python packages). One connection
+owns ``org.freedesktop.NetworkManager`` and emits; the subscriber must receive
+only a Device-interface ``PropertiesChanged`` sent by that owner: a spoofed
+sender (another connection) and another interface in arg0 must not reach it.
+Spoof rejection needs GLib >= 2.80.1 (CVE-2024-34397) or a distro backport.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from typing import List
+
+import pytest
+
+GLib = pytest.importorskip("gi.repository.GLib")
+Gio = pytest.importorskip("gi.repository.Gio")
+if shutil.which("dbus-daemon") is None:
+    pytest.skip("no dbus-daemon binary on PATH", allow_module_level=True)
+
+from gatepath.nm_device_signals import DbusNMConnectivitySignals  # noqa: E402
+from tests.nm_device_fakes import FakeScheduler, FakeSignal  # noqa: E402
+
+NM = "org.freedesktop.NetworkManager"
+DEVICE = "/org/freedesktop/NetworkManager/Devices/3"
+_ENV = ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DBUS_STARTER_ADDRESS")
+
+
+class _Proxy:
+    def __init__(self) -> None:
+        self.StateChanged = FakeSignal()
+
+
+class _Bus:
+    """dasbus-bus subset over a real Gio connection to the private daemon."""
+
+    def __init__(self, connection) -> None:  # type: ignore[no-untyped-def]
+        self.connection = connection
+        self.proxy = _Proxy()
+
+    def get_proxy(self, _name: str, _path: str) -> _Proxy:
+        return self.proxy
+
+
+def _connect(address: str):  # type: ignore[no-untyped-def]
+    flags = (
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    )
+    return Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+
+
+def _emit(conn, interface: str, value: int) -> None:  # type: ignore[no-untyped-def]
+    params = GLib.Variant(
+        "(sa{sv}as)", (interface, {"Ip4Connectivity": GLib.Variant("u", value)}, [])
+    )
+    conn.emit_signal(None, DEVICE, "org.freedesktop.DBus.Properties", "PropertiesChanged", params)
+    conn.flush_sync(None)
+
+
+def _pump(subscriber, until, timeout: float = 5.0) -> None:  # type: ignore[no-untyped-def]
+    """Round-trip the daemon (so earlier signals are queued first), then
+    dispatch the default main context until *until()* or the timeout."""
+    subscriber.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetId", None, None, Gio.DBusCallFlags.NONE, 5000, None,
+    )
+    context = GLib.MainContext.default()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        while context.iteration(False):
+            pass
+        if until():
+            return
+        time.sleep(0.01)
+
+
+@pytest.fixture()
+def private_bus():  # type: ignore[no-untyped-def]
+    saved = {key: os.environ.get(key) for key in _ENV}
+    bus = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)
+    bus.up()
+    try:
+        yield bus.get_bus_address()
+    finally:
+        bus.down()
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def test_only_the_name_owner_device_signal_is_delivered(private_bus, monkeypatch) -> None:
+    # Count raw deliveries to the handler, so the bus-side match rule (sender
+    # pin and arg0) is what is tested, not the handler's own interface check.
+    from gatepath import nm_device_signals
+
+    delivered: List[str] = []
+    real_parse = nm_device_signals.parse_device_change
+
+    def counting_parse(path, params):  # type: ignore[no-untyped-def]
+        delivered.append(params.unpack()[0])
+        return real_parse(path, params)
+
+    monkeypatch.setattr(nm_device_signals, "parse_device_change", counting_parse)
+    owner, spoofer, subscriber = (_connect(private_bus) for _ in range(3))
+    owner.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", GLib.Variant("(su)", (NM, 4)), None,
+        Gio.DBusCallFlags.NONE, 5000, None,
+    )
+    sched = FakeScheduler()
+    calls: List[int] = []
+    signals = DbusNMConnectivitySignals(
+        bus=_Bus(subscriber), scheduler=sched, clock=sched.clock,
+        device_type_reader=lambda path, done: done(2),
+    )
+    subscription = signals.subscribe(lambda: calls.append(1), recheck=lambda: None)
+    try:
+        sched.run_idle()  # the one-shot initial check
+        calls.clear()
+
+        _emit(spoofer, "org.freedesktop.NetworkManager.Device", 2)  # wrong sender
+        _emit(owner, "org.freedesktop.NetworkManager.Device.Wireless", 2)  # wrong arg0
+        _pump(subscriber, until=lambda: bool(sched.idles), timeout=0.5)
+        assert sched.idles == {} and delivered == []
+
+        _emit(owner, "org.freedesktop.NetworkManager.Device", 2)
+        _pump(subscriber, until=lambda: bool(sched.idles))
+        sched.run_idle()
+        assert calls == [1]
+        assert delivered == ["org.freedesktop.NetworkManager.Device"]
+    finally:
+        subscription.unsubscribe()
+        for conn in (owner, spoofer, subscriber):
+            conn.close_sync(None)
