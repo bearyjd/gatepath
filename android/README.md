@@ -11,7 +11,7 @@ DOM storage + cache on session close, and writes an append-only audit log.
 | Dependency | Version | Notes |
 |---|---|---|
 | JDK | 21+ | Set `JAVA_HOME` |
-| Android SDK | API 37 (compileSdk), target API 35 | Set `ANDROID_HOME` |
+| Android SDK | API 37.1 (compileSdk), target API 35 | Set `ANDROID_HOME` |
 | Android Build Tools | Selected by AGP | Installed via SDK Manager |
 | Gradle | 9.8.0 | Managed by the wrapper (`./gradlew`) |
 | Kotlin compiler plugins | 2.4.20 | AGP 9.4.1 provides built-in Kotlin |
@@ -63,7 +63,7 @@ android/
 ├── gradlew / gradlew.bat     Wrapper scripts
 ├── run-jvm-tests.sh          JVM-only test driver
 └── app/
-    ├── build.gradle.kts      App 1.2.0: minSdk 29, targetSdk 35, compileSdk 37, R8 on release
+    ├── build.gradle.kts      App 1.2.0: minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
     ├── proguard-rules.pro
     └── src/
         ├── main/
