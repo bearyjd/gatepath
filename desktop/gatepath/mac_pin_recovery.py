@@ -6,8 +6,13 @@ reverting those would overwrite someone else's change. For each entry:
 
 * boot_id differs from this boot: in-memory state cannot have survived a
   reboot, so the entry is just dropped (NetworkManager is not touched);
-* the profile's current value does not hash to the journaled value: someone
-  else changed it; leave it alone and drop the entry;
+* the profile's current value does not hash to the journaled value:
+  - the entry is unconfirmed (NM never acknowledged the pin) and younger than
+    :py:data:`PENDING_WINDOW_SECONDS`: a queued Update2 may still land, so
+    KEEP it and re-run recovery later (the window bounds this);
+  - otherwise someone else changed it (or the pin never landed): leave it
+    alone and drop the entry. This matches the session, where only a
+    confirmed pin lets a non-pin value clear the entry;
 * it matches and the profile is NOT unsaved: the pinned value was saved to
   disk since; only WARN (Gatepath never edits disk) and drop the entry;
 * it matches and the profile is unsaved: compare-and-revert in memory;
@@ -46,6 +51,7 @@ class ProfilePinner(Protocol):
 
 class RecoveryStatus(enum.Enum):
     REVERTED = "reverted"
+    KEPT_PENDING = "kept_pending"
     DROPPED_OTHER_BOOT = "dropped_other_boot"
     DROPPED_PROFILE_GONE = "dropped_profile_gone"
     LEFT_ALONE_CHANGED = "left_alone_changed"
@@ -55,7 +61,21 @@ class RecoveryStatus(enum.Enum):
     BOOT_UNKNOWN = "boot_unknown"
 
 
-_KEEP = frozenset({RecoveryStatus.READ_FAILED, RecoveryStatus.REVERT_FAILED, RecoveryStatus.BOOT_UNKNOWN})
+_KEEP = frozenset({
+    RecoveryStatus.READ_FAILED,
+    RecoveryStatus.REVERT_FAILED,
+    RecoveryStatus.BOOT_UNKNOWN,
+    RecoveryStatus.KEPT_PENDING,
+})
+
+#: How long an unconfirmed entry is kept while its value does not show the
+#: pin (a queued Update2 may still land). Wall-clock seconds since creation.
+PENDING_WINDOW_SECONDS = 10 * 60.0
+
+
+def _may_still_land(entry: JournalEntry, now: float) -> bool:
+    age = now - entry.created_at
+    return not entry.confirmed and 0 <= age < PENDING_WINDOW_SECONDS
 
 
 @dataclass(frozen=True)
@@ -72,7 +92,9 @@ class RecoveryReport:
     saved: bool = False
 
 
-def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> RecoveryStatus:
+def _recover_entry(
+    entry: JournalEntry, boot_id: str, pinner: ProfilePinner, now: float
+) -> RecoveryStatus:
     if entry.boot_id != boot_id:
         return RecoveryStatus.DROPPED_OTHER_BOOT
     state = pinner.read_state(entry.profile_uuid)
@@ -82,6 +104,8 @@ def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> 
         return RecoveryStatus.READ_FAILED
     matches = lambda value: value_matches(entry, value)  # noqa: E731
     if not matches(state.current_value):
+        if _may_still_land(entry, now):
+            return RecoveryStatus.KEPT_PENDING
         return RecoveryStatus.LEFT_ALONE_CHANGED
     if not state.unsaved:
         logger.warning(
@@ -98,9 +122,10 @@ def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> 
 
 
 def recover(
-    journal: Journal, boot_id: Optional[str], pinner: ProfilePinner, *, now: float = 0.0
+    journal: Journal, boot_id: Optional[str], pinner: ProfilePinner, *, now: float
 ) -> RecoveryReport:
-    """Process every entry; return the journal to persist and per-entry results."""
+    """Process every entry; return the journal to persist and per-entry results.
+    ``now`` is the wall clock (``time.time()``), comparable with ``created_at``."""
     if boot_id is None:
         logger.warning("MAC pin recovery skipped: current boot id unreadable")
         results = tuple(EntryResult(e.profile_uuid, RecoveryStatus.BOOT_UNKNOWN) for e in journal.entries)
@@ -108,7 +133,7 @@ def recover(
     remaining = journal
     results = []
     for entry in journal.entries:
-        status = _recover_entry(entry, boot_id, pinner)
+        status = _recover_entry(entry, boot_id, pinner, now)
         logger.info("MAC pin recovery: %s", status.value)
         results.append(EntryResult(entry.profile_uuid, status))
         if status not in _KEEP:

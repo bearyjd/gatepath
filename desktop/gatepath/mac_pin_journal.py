@@ -20,6 +20,7 @@ mode 0600. :py:class:`Journal` is immutable; updates return a new object.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -55,6 +56,9 @@ class JournalEntry:
     value_hash: str = field(repr=False)
     original_policy: Optional[str]
     created_at: float
+    #: NM acknowledged the pin's Update2 (PIN_OK). Until then a queued Update2
+    #: may still land, so recovery must not drop the entry too early.
+    confirmed: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,13 @@ class Journal:
     @property
     def is_full(self) -> bool:
         return len(self.entries) >= MAX_ENTRIES
+
+    def confirm(self, profile_uuid: str) -> "Journal":
+        """New journal with that profile's entry marked confirmed."""
+        return Journal(entries=tuple(
+            dataclasses.replace(e, confirmed=True) if e.profile_uuid == profile_uuid else e
+            for e in self.entries
+        ))
 
     def without(self, profile_uuid: str) -> "Journal":
         return Journal(entries=tuple(e for e in self.entries if e.profile_uuid != profile_uuid))
@@ -132,6 +143,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         isinstance(raw.get("value_hash"), str) and _HASH_RE.fullmatch(raw["value_hash"]) is not None,
         _valid_policy(raw.get("original_policy")),
         isinstance(created, (int, float)) and not isinstance(created, bool),
+        isinstance(raw.get("confirmed", False), bool),
     )
     if not all(checks):
         return None
@@ -142,6 +154,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         value_hash=raw["value_hash"],
         original_policy=raw.get("original_policy"),
         created_at=float(created),
+        confirmed=raw.get("confirmed", False),
     )
 
 
@@ -234,6 +247,7 @@ def save_journal(journal: Journal, path: Path) -> None:
                 "value_hash": e.value_hash,
                 "original_policy": e.original_policy,
                 "created_at": e.created_at,
+                "confirmed": e.confirmed,
             }
             for e in journal.entries
         ],

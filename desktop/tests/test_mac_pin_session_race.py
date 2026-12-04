@@ -72,6 +72,8 @@ class Driver:
             return revert_event(self.pinner.revert(self.source.settings_path, lambda v: v == MAC, "random"))
         if action is Action.LAUNCH:
             return Event.LAUNCH_OK
+        if action is Action.CONFIRM_JOURNAL:
+            return None
         if action is Action.CLEAR_JOURNAL:
             self.journal = False
         return None

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+import pytest
+
 from gatepath.mac_pin_journal import Journal, new_entry
 from gatepath.mac_pin_recovery import RecoveryStatus, recover
 from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
@@ -14,6 +16,7 @@ UUID_A = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
 UUID_B = "3f2504e0-4f89-41d3-9a0c-0305e82c3302"
 BOOT = "c0ffee00-1111-4222-8333-444455556666"
 OLD_BOOT = "c0ffee00-1111-4222-8333-000000000000"
+LATER = 1_000_000.0  # far past any pending window
 
 
 class FakePinner:
@@ -60,7 +63,7 @@ def _only(report) -> RecoveryStatus:
 
 def test_matching_unsaved_pin_is_reverted_and_dropped() -> None:
     pinner = FakePinner()
-    report = recover(_journal(), BOOT, pinner)
+    report = recover(_journal(), BOOT, pinner, now=LATER)
     assert _only(report) is RecoveryStatus.REVERTED
     assert pinner.reverts == [("/settings/1", "random")]
     assert report.journal == Journal()
@@ -68,13 +71,13 @@ def test_matching_unsaved_pin_is_reverted_and_dropped() -> None:
 
 def test_revert_restores_unset_policy() -> None:
     pinner = FakePinner()
-    recover(_journal(policy=None), BOOT, pinner)
+    recover(_journal(policy=None), BOOT, pinner, now=LATER)
     assert pinner.reverts == [("/settings/1", None)]
 
 
 def test_mismatched_hash_is_left_alone_even_when_unsaved() -> None:
     pinner = FakePinner(value=OTHER_MAC, unsaved=True)
-    report = recover(_journal(), BOOT, pinner)
+    report = recover(_journal(), BOOT, pinner, now=LATER)
     assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
     assert pinner.reverts == []
     assert report.journal == Journal()
@@ -82,13 +85,13 @@ def test_mismatched_hash_is_left_alone_even_when_unsaved() -> None:
 
 def test_policy_word_now_is_left_alone() -> None:
     pinner = FakePinner(value="random")
-    assert _only(recover(_journal(), BOOT, pinner)) is RecoveryStatus.LEFT_ALONE_CHANGED
+    assert _only(recover(_journal(), BOOT, pinner, now=LATER)) is RecoveryStatus.LEFT_ALONE_CHANGED
     assert pinner.reverts == []
 
 
 def test_saved_to_disk_with_pinned_value_only_warns(caplog) -> None:
     pinner = FakePinner(unsaved=False)
-    report = recover(_journal(), BOOT, pinner)
+    report = recover(_journal(), BOOT, pinner, now=LATER)
     assert _only(report) is RecoveryStatus.WARN_SAVED_TO_DISK
     assert pinner.reverts == []
     assert caplog.records
@@ -97,7 +100,7 @@ def test_saved_to_disk_with_pinned_value_only_warns(caplog) -> None:
 
 def test_other_boot_is_dropped_without_touching_nm() -> None:
     pinner = FakePinner()
-    report = recover(_journal(boot=OLD_BOOT), BOOT, pinner)
+    report = recover(_journal(boot=OLD_BOOT), BOOT, pinner, now=LATER)
     assert _only(report) is RecoveryStatus.DROPPED_OTHER_BOOT
     assert pinner.reads == [] and pinner.reverts == []
     assert report.journal == Journal()
@@ -106,7 +109,7 @@ def test_other_boot_is_dropped_without_touching_nm() -> None:
 def test_unknown_current_boot_keeps_everything_and_touches_nothing() -> None:
     pinner = FakePinner()
     journal = _journal()
-    report = recover(journal, None, pinner)
+    report = recover(journal, None, pinner, now=LATER)
     assert _only(report) is RecoveryStatus.BOOT_UNKNOWN
     assert report.journal == journal
     assert pinner.reads == []
@@ -114,27 +117,27 @@ def test_unknown_current_boot_keeps_everything_and_touches_nothing() -> None:
 
 def test_read_failure_keeps_entry() -> None:
     journal = _journal()
-    report = recover(journal, BOOT, FakePinner(read_outcome=ReadOutcome.NM_ERROR))
+    report = recover(journal, BOOT, FakePinner(read_outcome=ReadOutcome.NM_ERROR), now=LATER)
     assert _only(report) is RecoveryStatus.READ_FAILED
     assert report.journal == journal
 
 
 def test_revert_failure_keeps_entry() -> None:
     journal = _journal()
-    report = recover(journal, BOOT, FakePinner(revert_outcome=RevertOutcome.NM_ERROR))
+    report = recover(journal, BOOT, FakePinner(revert_outcome=RevertOutcome.NM_ERROR), now=LATER)
     assert _only(report) is RecoveryStatus.REVERT_FAILED
     assert report.journal == journal
 
 
 def test_race_value_changed_during_revert_is_left_alone() -> None:
-    report = recover(_journal(), BOOT, FakePinner(revert_outcome=RevertOutcome.VALUE_CHANGED))
+    report = recover(_journal(), BOOT, FakePinner(revert_outcome=RevertOutcome.VALUE_CHANGED), now=LATER)
     assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
     assert report.journal == Journal()
 
 
 def test_mixed_entries() -> None:
     journal = _journal().with_entry(new_entry(UUID_B, OLD_BOOT, MAC, "random", now=1.0))
-    report = recover(journal, BOOT, FakePinner())
+    report = recover(journal, BOOT, FakePinner(), now=LATER)
     statuses = {r.profile_uuid: r.status for r in report.results}
     assert statuses == {UUID_A: RecoveryStatus.REVERTED, UUID_B: RecoveryStatus.DROPPED_OTHER_BOOT}
     assert report.journal == Journal()
@@ -142,17 +145,17 @@ def test_mixed_entries() -> None:
 
 def test_input_journal_not_mutated() -> None:
     journal = _journal()
-    recover(journal, BOOT, FakePinner())
+    recover(journal, BOOT, FakePinner(), now=LATER)
     assert len(journal.entries) == 1
 
 
 def test_mismatch_on_saved_profile_is_left_alone_not_warned() -> None:
     pinner = FakePinner(value=OTHER_MAC, unsaved=False)
-    assert _only(recover(_journal(), BOOT, pinner)) is RecoveryStatus.LEFT_ALONE_CHANGED
+    assert _only(recover(_journal(), BOOT, pinner, now=LATER)) is RecoveryStatus.LEFT_ALONE_CHANGED
 
 
 def test_deleted_profile_entry_is_dropped() -> None:
-    report = recover(_journal(), BOOT, FakePinner(read_outcome=ReadOutcome.PROFILE_GONE))
+    report = recover(_journal(), BOOT, FakePinner(read_outcome=ReadOutcome.PROFILE_GONE), now=LATER)
     assert _only(report) is RecoveryStatus.DROPPED_PROFILE_GONE
     assert report.journal == Journal()
 
@@ -188,3 +191,44 @@ def test_recover_from_file_never_overwrites_a_problem_journal(tmp_path) -> None:
     report = recover_from_file(path, BOOT, FakePinner(), now=2.0)
     assert report.saved is False
     assert path.read_bytes() == before
+
+
+
+# ── unconfirmed pins may still be pending in NM ────────────────────────────
+
+from gatepath.mac_pin_recovery import PENDING_WINDOW_SECONDS  # noqa: E402
+
+
+def _unconfirmed(created: float = 1.0) -> Journal:
+    return Journal().with_entry(new_entry(UUID_A, BOOT, MAC, "random", now=created))
+
+
+@pytest.mark.parametrize("value", ["random", "permanent"])
+def test_recent_unconfirmed_entry_not_showing_the_pin_is_kept(value: str) -> None:
+    pinner = FakePinner(value=value)
+    journal = _unconfirmed()
+    report = recover(journal, BOOT, pinner, now=1.0 + PENDING_WINDOW_SECONDS - 1)
+    assert _only(report) is RecoveryStatus.KEPT_PENDING
+    assert report.journal == journal
+    assert pinner.reverts == []
+
+
+def test_expired_unconfirmed_entry_is_dropped() -> None:
+    report = recover(_unconfirmed(), BOOT, FakePinner(value="random"), now=1.0 + PENDING_WINDOW_SECONDS)
+    assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
+    assert report.journal == Journal()
+
+
+def test_unconfirmed_entry_from_the_future_is_not_kept_forever() -> None:
+    report = recover(_unconfirmed(created=5_000.0), BOOT, FakePinner(value="random"), now=1.0)
+    assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
+
+
+def test_confirmed_recent_entry_showing_the_original_is_dropped() -> None:
+    journal = _unconfirmed().confirm(UUID_A)
+    report = recover(journal, BOOT, FakePinner(value="random"), now=2.0)
+    assert _only(report) is RecoveryStatus.LEFT_ALONE_CHANGED
+
+
+def test_pending_window_is_bounded() -> None:
+    assert 60 <= PENDING_WINDOW_SECONDS <= 3600

@@ -105,6 +105,7 @@ class Action(enum.Enum):
     SETUP = "setup"
     WRITE_JOURNAL = "write_journal"
     PIN = "pin"
+    CONFIRM_JOURNAL = "confirm_journal"  # mark the entry confirmed; no result event
     CLEAR_JOURNAL = "clear_journal"
     LAUNCH = "launch"
     REVERT = "revert"
@@ -175,7 +176,10 @@ def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Tr
     if session.pin is not PinState.IN_FLIGHT:
         return None
     if event is Event.PIN_OK:
-        result = _with(session, pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS, confirmed=True)
+        result = _with(
+            session, Action.CONFIRM_JOURNAL,
+            pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS, confirmed=True,
+        )
     elif event is Event.PIN_FAILED:
         result = _with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED)
     else:

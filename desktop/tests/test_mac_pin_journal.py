@@ -241,3 +241,28 @@ def test_load_for_update_refuses_a_journal_with_a_bad_entry(tmp_path: Path) -> N
     path.write_text(json.dumps({"version": 1, "entries": [_valid_raw(), {"profile_uuid": "x"}]}))
     with pytest.raises(JournalUnreadable):
         load_journal_for_update(path)
+
+
+
+def test_entries_start_unconfirmed_and_confirm_returns_a_new_journal(tmp_path: Path) -> None:
+    journal = Journal().with_entry(_entry())
+    assert journal.entries[0].confirmed is False
+    confirmed = journal.confirm(UUID_A)
+    assert confirmed.entries[0].confirmed is True
+    assert journal.entries[0].confirmed is False
+    assert confirmed.confirm(UUID_B) == confirmed
+    save_journal(confirmed, tmp_path / "j.json")
+    assert load_journal(tmp_path / "j.json") == confirmed
+
+
+def test_entry_without_confirmed_key_reads_unconfirmed(tmp_path: Path) -> None:
+    raw = _valid_raw()
+    raw.pop("confirmed", None)
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
+    assert load_journal(tmp_path / "j.json").entries[0].confirmed is False
+
+
+def test_entry_with_non_bool_confirmed_is_dropped(tmp_path: Path) -> None:
+    raw = dict(_valid_raw(), confirmed="yes")
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
+    assert load_journal(tmp_path / "j.json") == Journal()

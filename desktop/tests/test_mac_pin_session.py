@@ -58,7 +58,9 @@ def test_setup_refusal_needs_no_revert_or_teardown() -> None:
 
 def test_happy_path_order_is_journal_then_pin_then_launch() -> None:
     session, actions = _run(_LIVE)
-    assert actions == [Action.SETUP, Action.WRITE_JOURNAL, Action.PIN, Action.LAUNCH]
+    assert actions == [
+        Action.SETUP, Action.WRITE_JOURNAL, Action.PIN, Action.CONFIRM_JOURNAL, Action.LAUNCH,
+    ]
     assert session.phase is Phase.LIVE
     assert session.pin is PinState.OWED
 
@@ -304,3 +306,8 @@ def test_shutdown_while_pin_in_flight_then_other_is_inconclusive() -> None:
     session, _ = _run([Event.SETUP_OK, Event.JOURNAL_OK, Event.APP_SHUTDOWN])
     _, actions = step(session, Event.REVERT_SAW_OTHER, T0)
     assert Action.CLEAR_JOURNAL not in actions
+
+
+def test_only_a_confirmed_pin_marks_the_journal_entry_confirmed() -> None:
+    _, actions = _run(_AMBIG + [Event.REVERT_SAW_ORIGINAL])
+    assert Action.CONFIRM_JOURNAL not in actions
