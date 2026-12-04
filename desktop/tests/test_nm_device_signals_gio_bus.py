@@ -1,7 +1,7 @@
 """The device subscription's match rule on a real D-Bus daemon.
 
-``Gio.TestDBus`` spawns a private ``dbus-daemon`` for this test only (no system
-bus, no NetworkManager, no polkit, no extra Python packages). One connection
+A private ``dbus-daemon`` is spawned for this test only, with a minimal config
+(no system bus, no NetworkManager, no polkit, no extra Python packages). One connection
 owns ``org.freedesktop.NetworkManager`` and emits; the subscriber must receive
 only a Device-interface ``PropertiesChanged`` sent by that owner: a spoofed
 sender (another connection) and another interface in arg0 must not reach it.
@@ -10,8 +10,8 @@ Spoof rejection needs GLib >= 2.80.1 (CVE-2024-34397) or a distro backport.
 
 from __future__ import annotations
 
-import os
 import shutil
+import subprocess
 import time
 from typing import List
 
@@ -27,7 +27,6 @@ from tests.nm_device_fakes import FakeScheduler, FakeSignal  # noqa: E402
 
 NM = "org.freedesktop.NetworkManager"
 DEVICE = "/org/freedesktop/NetworkManager/Devices/3"
-_ENV = ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DBUS_STARTER_ADDRESS")
 
 
 class _Proxy:
@@ -79,20 +78,39 @@ def _pump(subscriber, until, timeout: float = 5.0) -> None:  # type: ignore[no-u
         time.sleep(0.01)
 
 
+_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir={dir}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
 @pytest.fixture()
-def private_bus():  # type: ignore[no-untyped-def]
-    saved = {key: os.environ.get(key) for key in _ENV}
-    bus = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)
-    bus.up()
+def private_bus(tmp_path):  # type: ignore[no-untyped-def]
+    """A throwaway dbus-daemon for this test only; no env var is touched."""
+    config = tmp_path / "bus.conf"
+    config.write_text(_CONFIG.format(dir=tmp_path))
+    daemon = subprocess.Popen(
+        ["dbus-daemon", "--nofork", "--print-address=1", f"--config-file={config}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
     try:
-        yield bus.get_bus_address()
+        address = daemon.stdout.readline().strip()  # type: ignore[union-attr]
+        assert address, "dbus-daemon printed no address"
+        yield address
     finally:
-        bus.down()
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        daemon.terminate()
+        daemon.wait(timeout=5)
 
 
 def test_only_the_name_owner_device_signal_is_delivered(private_bus, monkeypatch) -> None:
