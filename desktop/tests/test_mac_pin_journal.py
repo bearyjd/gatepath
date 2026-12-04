@@ -54,9 +54,7 @@ def test_journal_is_immutable_and_updates_return_new_objects() -> None:
     one = empty.with_entry(_entry())
     assert empty.entries == ()
     assert len(one.entries) == 1
-    replaced = one.with_entry(_entry())
-    assert len(replaced.entries) == 1
-    two = replaced.with_entry(_entry(UUID_B))
+    two = one.with_entry(_entry(UUID_B))
     assert len(two.entries) == 2
     assert two.without(UUID_A).entries[0].profile_uuid == UUID_B
     assert len(two.entries) == 2
@@ -271,3 +269,117 @@ def test_entry_with_non_bool_confirmed_is_dropped(tmp_path: Path) -> None:
 def test_entry_repr_has_no_uuid_or_boot_id() -> None:
     text = repr(_entry())
     assert UUID_A not in text and BOOT not in text
+
+
+# ── one unresolved entry per profile; the pin path's journal write ─────────
+
+
+def test_with_entry_refuses_to_replace_an_entry_for_the_same_profile() -> None:
+    from gatepath.mac_pin_journal import ProfileAlreadyJournaled
+
+    journal = Journal().with_entry(_entry())
+    with pytest.raises(ProfileAlreadyJournaled):
+        journal.with_entry(_entry(mac="02:00:5e:10:00:02"))
+    assert journal.with_entry(_entry(uuid=UUID_B)).entries[0] == journal.entries[0]
+
+
+def test_duplicate_profile_in_file_keeps_the_first_and_reports_a_problem(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import read_journal
+
+    first, second = _valid_raw(), dict(_valid_raw(), created_at=5.0)
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [first, second]}))
+    journal, problem = read_journal(tmp_path / "j.json")
+    assert [e.created_at for e in journal.entries] == [first["created_at"]]
+    assert problem is not None
+
+
+def test_record_pin_writes_a_new_entry(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import JournalWrite, record_pin
+
+    path = tmp_path / "j.json"
+    result = record_pin(path, _entry())
+    assert result.status is JournalWrite.OK and result.path is None
+    assert load_journal(path).entries == (_entry_like(load_journal(path)),)
+
+
+def _entry_like(journal: Journal) -> JournalEntry:
+    return journal.entries[0]
+
+
+def test_record_pin_refuses_a_profile_that_already_has_an_entry(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import JournalWrite, record_pin
+
+    path = tmp_path / "j.json"
+    record_pin(path, _entry())
+    before = path.read_bytes()
+    assert record_pin(path, _entry(mac="02:00:5e:10:00:02")).status is JournalWrite.PROFILE_HAS_ENTRY
+    assert path.read_bytes() == before
+
+
+def test_record_pin_refuses_a_full_journal(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import MAX_ENTRIES, JournalWrite, record_pin
+
+    path = tmp_path / "j.json"
+    for i in range(MAX_ENTRIES):
+        assert record_pin(path, _entry(uuid=f"3f2504e0-4f89-41d3-9a0c-{i:012x}")).status is JournalWrite.OK
+    before = path.read_bytes()
+    result = record_pin(path, _entry(uuid=UUID_B.replace("3302", "ffff")))
+    assert result.status is JournalWrite.FULL and result.path == path
+    assert path.read_bytes() == before
+
+
+def test_record_pin_reports_an_unreadable_journal_with_its_path(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import JournalWrite, record_pin
+
+    path = tmp_path / "j.json"
+    path.write_text("{not json")
+    result = record_pin(path, _entry())
+    assert result.status is JournalWrite.UNREADABLE and result.path == path
+    assert path.read_text() == "{not json"
+
+
+def test_record_pin_reports_a_write_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gatepath import mac_pin_journal as mj
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mj, "write_private_atomic", boom)
+    assert mj.record_pin(tmp_path / "j.json", _entry()).status is mj.JournalWrite.FAILED
+
+
+def test_reset_moves_the_journal_aside_and_never_deletes(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import JournalWrite, record_pin, reset_journal
+
+    path = tmp_path / "j.json"
+    path.write_text("{not json")
+    moved = reset_journal(path, stamp="20261204T000000")
+    assert moved == tmp_path / "j.json.bad-20261204T000000"
+    assert moved.read_text() == "{not json" and not path.exists()
+    assert record_pin(path, _entry()).status is JournalWrite.OK
+
+
+def test_reset_never_overwrites_an_earlier_reset(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import reset_journal
+
+    path = tmp_path / "j.json"
+    path.write_text("second")
+    (tmp_path / "j.json.bad-S").write_text("first")
+    with pytest.raises(FileExistsError):
+        reset_journal(path, stamp="S")
+    assert (tmp_path / "j.json.bad-S").read_text() == "first" and path.read_text() == "second"
+
+
+def test_reset_of_a_missing_journal_is_none(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import reset_journal
+
+    assert reset_journal(tmp_path / "j.json", stamp="S") is None
+
+
+@pytest.mark.parametrize("stamp", ["", "../x", "a/b", ".", "x y"])
+def test_reset_rejects_a_stamp_that_is_not_a_plain_token(tmp_path: Path, stamp: str) -> None:
+    from gatepath.mac_pin_journal import reset_journal
+
+    (tmp_path / "j.json").write_text("x")
+    with pytest.raises(ValueError):
+        reset_journal(tmp_path / "j.json", stamp=stamp)

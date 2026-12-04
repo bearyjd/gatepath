@@ -54,6 +54,7 @@ import enum
 from dataclasses import dataclass
 from typing import Optional
 
+from gatepath.mac_pin_journal import JournalWrite
 from gatepath.nm_profile_pin import Observed, PinOutcome, PinResult, RevertOutcome, RevertResult
 
 #: Upper bound on how long a pin may stay in place, counted from the pin: the
@@ -90,6 +91,8 @@ class Event(enum.Enum):
     SETUP_REFUSED = "setup_refused"
     JOURNAL_OK = "journal_ok"
     JOURNAL_FAILED = "journal_failed"
+    JOURNAL_HAS_ENTRY = "journal_has_entry"  # profile already journaled: never pin again
+    JOURNAL_BLOCKED = "journal_blocked"  # unreadable or full: warn, never pin
     PIN_OK = "pin_ok"
     PIN_FAILED = "pin_failed"
     PIN_AMBIGUOUS = "pin_ambiguous"
@@ -116,6 +119,7 @@ class Action(enum.Enum):
     LAUNCH = "launch"
     REVERT = "revert"
     WARN_PIN_PERSISTED = "warn_pin_persisted"  # surface to the user; no MAC
+    WARN_JOURNAL = "warn_journal"  # unreadable/full: show the path and the reset
     DISENGAGE = "disengage"
 
 
@@ -158,6 +162,20 @@ def pin_event(result: PinResult) -> Event:
     if result.outcome is PinOutcome.AMBIGUOUS:
         return Event.PIN_AMBIGUOUS
     return Event.PIN_FAILED  # NOT_APPLIED, PROFILE_CHANGED, NOT_WIFI: never sent
+
+
+_JOURNAL_EVENTS = {
+    JournalWrite.OK: Event.JOURNAL_OK,
+    JournalWrite.PROFILE_HAS_ENTRY: Event.JOURNAL_HAS_ENTRY,
+    JournalWrite.UNREADABLE: Event.JOURNAL_BLOCKED,
+    JournalWrite.FULL: Event.JOURNAL_BLOCKED,
+    JournalWrite.FAILED: Event.JOURNAL_FAILED,
+}
+
+
+def journal_event(status: JournalWrite) -> Event:
+    """Map :py:func:`gatepath.mac_pin_journal.record_pin` to the next event."""
+    return _JOURNAL_EVENTS[status]
 
 
 def revert_event(result: RevertResult) -> Event:
@@ -254,8 +272,10 @@ def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
         return _with(session, phase=Phase.ENDED)
     if key == (Phase.JOURNALING, Event.JOURNAL_OK):
         return _with(session, Action.PIN, phase=Phase.PINNING, pin=PinState.IN_FLIGHT)
-    if key == (Phase.JOURNALING, Event.JOURNAL_FAILED):
+    if key in ((Phase.JOURNALING, Event.JOURNAL_FAILED), (Phase.JOURNALING, Event.JOURNAL_HAS_ENTRY)):
         return _with(session, Action.LAUNCH, phase=Phase.LAUNCHING)
+    if key == (Phase.JOURNALING, Event.JOURNAL_BLOCKED):
+        return _with(session, Action.WARN_JOURNAL, Action.LAUNCH, phase=Phase.LAUNCHING)
     return None
 
 

@@ -31,6 +31,7 @@ def _ok(**overrides: object) -> PinSnapshot:
         address=LA,
         facts=ProfileFacts(policy="random", stable_id=None, secured=False, bound_to_device=False),
         wifi_device_count=1,
+        profile_journaled=False,
     )
     return dataclasses.replace(base, **overrides)
 
@@ -51,6 +52,7 @@ _REFUSAL_CASES = {
     PinReason.ADDRESS_UNREADABLE: _ok(address=None),
     PinReason.ADDRESS_NOT_LOCAL_UNICAST: _ok(address=UNIVERSAL),
     PinReason.UNBOUND_WITH_MULTIPLE_WIFI_DEVICES: _ok(wifi_device_count=2),
+    PinReason.PROFILE_ALREADY_JOURNALED: _ok(profile_journaled=True),
 }
 
 
@@ -209,3 +211,14 @@ def test_facts_legacy_cloned_mac_absent(value: object) -> None:
 def test_legacy_cloned_mac_refused_before_policy() -> None:
     snap = _ok(facts=_facts(legacy_cloned_mac=True, policy="random"))
     assert decide_pin(snap).reason is PinReason.LEGACY_CLONED_MAC_SET
+
+
+def test_a_profile_with_a_journal_entry_is_never_pinned_again() -> None:
+    decision = decide_pin(_ok(profile_journaled=True))
+    assert not decision.allowed
+    assert decision.reason is PinReason.PROFILE_ALREADY_JOURNALED
+
+
+def test_profile_journaled_has_no_default() -> None:
+    fields = {f.name: f for f in dataclasses.fields(PinSnapshot)}
+    assert fields["profile_journaled"].default is dataclasses.MISSING

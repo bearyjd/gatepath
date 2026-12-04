@@ -50,6 +50,7 @@ class PinReason(enum.Enum):
     ADDRESS_UNREADABLE = "address_unreadable"
     ADDRESS_NOT_LOCAL_UNICAST = "address_not_local_unicast"
     UNBOUND_WITH_MULTIPLE_WIFI_DEVICES = "unbound_with_multiple_wifi_devices"
+    PROFILE_ALREADY_JOURNALED = "profile_already_journaled"
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,10 @@ class PinSnapshot:
     address: Optional[str] = field(repr=False)
     facts: ProfileFacts
     wifi_device_count: int
+    #: The journal already holds an entry for this profile: an earlier pin may
+    #: still be queued in NM, so pinning again would lose its record. No
+    #: default, so the wiring has to supply it.
+    profile_journaled: bool
 
 
 @dataclass(frozen=True)
@@ -141,6 +146,8 @@ def _policy_refusal(facts: ProfileFacts, allow_unset: bool) -> Optional[PinReaso
 def _refusal(snapshot: PinSnapshot) -> Optional[PinReason]:
     if not snapshot.setting_enabled:
         return PinReason.SETTING_OFF
+    if snapshot.profile_journaled:
+        return PinReason.PROFILE_ALREADY_JOURNALED
     if not snapshot.helper_available:
         return PinReason.HELPER_UNAVAILABLE
     if not snapshot.device_activated:

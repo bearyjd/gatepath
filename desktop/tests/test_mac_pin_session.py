@@ -331,3 +331,29 @@ def test_setup_ok_arriving_after_shutdown_disengages_exactly_once() -> None:
     assert actions == (Action.DISENGAGE,)
     assert step(session, Event.SETUP_OK, T0)[1] == ()
     assert step(session, Event.APP_SHUTDOWN, T0)[1] == ()
+
+
+# ── journal write results on the pin path ──────────────────────────────────
+
+
+def test_profile_with_an_existing_entry_launches_without_pinning() -> None:
+    session, actions = _run([Event.SETUP_OK, Event.JOURNAL_HAS_ENTRY])
+    assert actions == [Action.SETUP, Action.WRITE_JOURNAL, Action.LAUNCH]
+    assert session.pin is PinState.NONE
+
+
+def test_unreadable_or_full_journal_warns_the_user_and_does_not_pin() -> None:
+    session, actions = _run([Event.SETUP_OK, Event.JOURNAL_BLOCKED])
+    assert actions == [Action.SETUP, Action.WRITE_JOURNAL, Action.WARN_JOURNAL, Action.LAUNCH]
+    assert session.pin is PinState.NONE
+
+
+def test_journal_event_maps_every_write_status() -> None:
+    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_session import journal_event
+
+    assert journal_event(JournalWrite.OK) is Event.JOURNAL_OK
+    assert journal_event(JournalWrite.PROFILE_HAS_ENTRY) is Event.JOURNAL_HAS_ENTRY
+    assert journal_event(JournalWrite.UNREADABLE) is Event.JOURNAL_BLOCKED
+    assert journal_event(JournalWrite.FULL) is Event.JOURNAL_BLOCKED
+    assert journal_event(JournalWrite.FAILED) is Event.JOURNAL_FAILED

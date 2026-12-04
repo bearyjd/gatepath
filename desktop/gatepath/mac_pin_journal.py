@@ -24,7 +24,9 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import enum
 import logging
+import os
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -67,9 +69,15 @@ class Journal:
     entries: tuple[JournalEntry, ...] = ()
 
     def with_entry(self, entry: JournalEntry) -> "Journal":
-        """New journal with ``entry`` replacing any for the same profile."""
-        kept = tuple(e for e in self.entries if e.profile_uuid != entry.profile_uuid)
-        return Journal(entries=kept + (entry,))
+        """New journal with ``entry`` added. Raises
+        :py:class:`ProfileAlreadyJournaled` if the profile already has one:
+        replacing it would lose the record of a pin that may still land."""
+        if self.has_profile(entry.profile_uuid):
+            raise ProfileAlreadyJournaled("profile already has a journal entry")
+        return Journal(entries=self.entries + (entry,))
+
+    def has_profile(self, profile_uuid: str) -> bool:
+        return any(e.profile_uuid == profile_uuid for e in self.entries)
 
     @property
     def is_full(self) -> bool:
@@ -159,6 +167,11 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
     )
 
 
+class ProfileAlreadyJournaled(ValueError):
+    """The profile already has an unresolved entry; it must not be pinned
+    again until that entry is resolved (reverted, dropped or reset)."""
+
+
 class JournalUnreadable(Exception):
     """The journal exists but could not be read or validated in full."""
 
@@ -184,6 +197,9 @@ def _parse(raw: object) -> tuple[Journal, Optional[str]]:
         entry = _parse_entry(item)
         if entry is None:
             problem = "malformed entry dropped"
+            continue
+        if journal.has_profile(entry.profile_uuid):
+            problem = "duplicate profile entry dropped"
             continue
         journal = journal.with_entry(entry)
     return journal, problem
@@ -254,6 +270,63 @@ def save_journal(journal: Journal, path: Path) -> None:
         ],
     }
     write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"))
+
+
+class JournalWrite(enum.Enum):
+    """Result of :py:func:`record_pin`. Only ``OK`` allows the pin."""
+
+    OK = "ok"
+    PROFILE_HAS_ENTRY = "profile_has_entry"  # refuse: an older pin is unresolved
+    FULL = "full"  # refuse; tell the user, with the reset path
+    UNREADABLE = "unreadable"  # refuse; tell the user, with the reset path
+    FAILED = "failed"  # the write itself failed
+
+
+@dataclass(frozen=True)
+class JournalWriteResult:
+    status: JournalWrite
+    #: The journal file, for FULL and UNREADABLE: shown to the user with the
+    #: reset path (:py:func:`reset_journal`).
+    path: Optional[Path] = None
+
+
+def record_pin(path: Path, entry: JournalEntry) -> JournalWriteResult:
+    """The pin path's journal write. Never overwrites an unreadable journal,
+    never replaces an entry for the same profile, never exceeds the cap."""
+    try:
+        journal = load_journal_for_update(path)
+    except JournalUnreadable as exc:
+        logger.warning("MAC pin journal unreadable (%s); not pinning", exc)
+        return JournalWriteResult(JournalWrite.UNREADABLE, path)
+    if journal.has_profile(entry.profile_uuid):
+        return JournalWriteResult(JournalWrite.PROFILE_HAS_ENTRY)
+    if journal.is_full:
+        return JournalWriteResult(JournalWrite.FULL, path)
+    try:
+        save_journal(journal.with_entry(entry), path)
+    except OSError as exc:
+        logger.warning("MAC pin journal write failed (%s); not pinning", type(exc).__name__)
+        return JournalWriteResult(JournalWrite.FAILED)
+    return JournalWriteResult(JournalWrite.OK)
+
+
+_STAMP_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def reset_journal(path: Path, *, stamp: str) -> Optional[Path]:
+    """The user's reset for an unreadable or full journal: move the file
+    aside to ``<name>.bad-<stamp>`` (never delete it; it may be the only
+    record of a leftover pin). Returns the new path, or None if there was no
+    journal. Raises FileExistsError rather than replace an earlier reset."""
+    if not _STAMP_RE.fullmatch(stamp):
+        raise ValueError("reset stamp must be a plain token")
+    target = path.with_name(f"{path.name}.bad-{stamp}")
+    try:
+        os.link(path, target, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    os.unlink(path)
+    return target
 
 
 def read_boot_id(path: Path = BOOT_ID_PATH) -> Optional[str]:
