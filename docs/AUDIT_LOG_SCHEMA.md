@@ -51,7 +51,7 @@ because lines written before the field existed are still valid `v1` (with
 | `gateway_ip` | `string \| null` | IPv4 of the gateway, if known. |
 | `portal_domain` | `string` | Host of the captive portal URL. |
 | `vpn_interfaces_detected` | `string[]` | Each entry: `"<iface> (<mode>)"`, mode is `full_tunnel`, `split_tunnel`, or `unknown`. |
-| `vpn_warning_shown` | `bool` | `true` only if the VPN warning banner was actually shown for this session (desktop: not on the netns-helper path). |
+| `vpn_warning_shown` | `bool` | Per platform. Desktop: `true` only if the VPN warning banner was actually shown (not on the netns-helper path). Android: `true` when VPN interfaces were detected for the session. |
 | `session_opened_utc` | `string` (ISO 8601) | When the portal window was opened. |
 | `session_closed_utc` | `string \| null` (ISO 8601) | `null` only if the entry is for a session that never closed (should not happen for normal exit). |
 | `close_reason` | `"portal_completed" \| "user_dismissed" \| "timeout" \| "error" \| "aborted_pre_active"` | Non-null required. See enum below. |

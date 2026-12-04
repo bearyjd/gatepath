@@ -660,13 +660,19 @@ only in debug builds and is stripped from release, like every other
   rather than through an active full-tunnel VPN.
 - If TorGuard, Mullvad, or a Tailscale exit-node is active, the portal page may not load
   at all (the VPN's far end probably can't reach the portal's local-network gateway).
-- **Mitigation:** Gatepath detects active VPN interfaces and warns the user before
-  opening the portal window.
+- **Mitigation:** Gatepath detects active VPN interfaces. When the portal opens in the
+  in-process WebView it shows a warning banner at that point; on the netns-helper path
+  the portal window is route-confined and no banner is shown.
 - **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
-  therefore also used as a trigger; it needs NetworkManager to classify the device as
-  captive. Not yet verified on real hardware with a VPN client; if NetworkManager
+  therefore also used as a trigger, but only when the netns helper is available
+  (otherwise the portal would open in-process on a URL the VPN still routes). It fires
+  once per captive episode of an interface and re-arms when NetworkManager stops
+  reporting it captive, so closing the window without signing in does not reopen it
+  until then. It needs NetworkManager to classify the device as captive. **Without the
+  helper (including Flatpak-only installs) a full-tunnel VPN or kill switch can still
+  hide the portal from detection entirely.** Not yet verified on real hardware with a VPN client; if NetworkManager
   itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
 - **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
   Gatepath will remind you of this.

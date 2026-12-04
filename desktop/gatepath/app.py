@@ -55,6 +55,23 @@ def _try_build_isolation():
     return isolation, lookup
 
 
+def _monitor_starter(captive_lookup):
+    """``start_nm_monitor`` bound to the helper's captive-interface lookup.
+
+    The NM-``PORTAL`` trigger is enabled only when the netns helper exists
+    (``captive_lookup`` is not None); without it the portal would open in-process
+    on a URL a host VPN still routes.
+    """
+    from gatepath import portal_monitor  # noqa: PLC0415
+
+    def start(on_detected, **kwargs):
+        return portal_monitor.start_nm_monitor(
+            on_detected, captive_lookup=captive_lookup, **kwargs
+        )
+
+    return start
+
+
 def _start_portal_monitoring(
     win,
     probe_url: Optional[str],
@@ -141,7 +158,9 @@ def run_app(*, probe_url: Optional[str] = None) -> None:
                 # first created — do_activate can fire repeatedly. The handle is
                 # retained on the app so the daemon-thread poller isn't GC'd.
                 if self._monitor is None:
-                    self._monitor = _start_portal_monitoring(win, self._probe_url)
+                    self._monitor = _start_portal_monitoring(
+                        win, self._probe_url, start=_monitor_starter(captive_lookup)
+                    )
             win.present()
 
     app = GatepathApp()

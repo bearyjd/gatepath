@@ -37,12 +37,12 @@ class _Lookup(CaptiveInterfaceLookup):
         return self._interface
 
 
-def test_probe_url_wins_and_nm_is_not_consulted() -> None:
-    lookup = _Lookup("wlan0")
-    fn = with_nm_portal_fallback(lambda: "http://portal.example/login", lookup, CHECK_URL)
+def test_probe_url_wins_over_the_nm_fallback() -> None:
+    fn = with_nm_portal_fallback(
+        lambda: "http://portal.example/login", _Lookup("wlan0"), CHECK_URL
+    )
 
     assert fn() == "http://portal.example/login"
-    assert lookup.calls == 0
 
 
 def test_probe_none_and_nm_portal_returns_check_url() -> None:
@@ -110,5 +110,24 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
         signals.callback()
         assert done.wait(10)
         assert detected == ["http://127.0.0.1:1/"]
+    finally:
+        monitor.stop()
+
+
+def test_start_nm_monitor_without_lookup_has_no_nm_trigger() -> None:
+    """No lookup (Flatpak, no helper): the NM trigger would open a WebView the
+    VPN still routes, so only the probe may trigger."""
+    signals = _Signals()
+    detected: list[str] = []
+    monitor = start_nm_monitor(
+        detected.append,
+        probe_url="http://127.0.0.1:1/",
+        signals_factory=lambda: signals,
+    )
+    try:
+        assert signals.callback is not None
+        signals.callback()
+        monitor._worker.join(10)  # noqa: SLF001
+        assert detected == []
     finally:
         monitor.stop()

@@ -268,35 +268,65 @@ class DbusNMConnectivitySignals:
         return _DbusSubscription()
 
 
+class NMRetriggerGate:
+    """Rising-edge detector for NM's per-device ``PORTAL`` verdict.
+
+    NM keeps reporting PORTAL after the user signs in or dismisses the window,
+    until its own re-probe, while Gatepath's probe already says 204. Firing on
+    every observation would reopen a window on every signal or poll tick. The
+    gate fires once per PORTAL episode of an interface and re-arms when NM
+    reports no captive interface. Consequence: closing the window without
+    signing in does not reopen it until NM leaves PORTAL (reconnect); the
+    probe path is unaffected and still opens it whenever the probe sees a
+    portal. Thread-safe: workers of both monitors may call it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latched: Optional[str] = None
+
+    def observe(self, interface: Optional[str]) -> bool:
+        """Record NM's current captive interface; True iff newly captive."""
+        with self._lock:
+            fresh = interface is not None and interface != self._latched
+            self._latched = interface
+            return fresh
+
+
 def with_nm_portal_fallback(
     probe_fn: Callable[[], Optional[str]],
     lookup: "CaptiveInterfaceLookup",
     fallback_url: str,
+    gate: Optional[NMRetriggerGate] = None,
 ) -> Callable[[], Optional[str]]:
     """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict also triggers.
 
     The HTTP probe runs in the host netns and follows the host's routes: behind
     a full-tunnel VPN or kill switch it errors or reaches the internet (204),
     so it reports no portal. NM's ``Ip4Connectivity`` for the Wi-Fi device is
-    unaffected. When the probe finds nothing but *lookup* names a captive
-    interface, report *fallback_url* (the plain check URL; in helper mode the
-    netns WebView opens it inside the netns, where the portal intercepts it).
-    A lookup failure is treated as "not captive". A probe URL always wins.
+    unaffected. When the probe finds nothing but *lookup* names a newly captive
+    interface (see :py:class:`NMRetriggerGate`), report *fallback_url* (the
+    plain check URL; in helper mode the netns WebView opens it inside the
+    netns, where the portal intercepts it). A lookup failure is treated as
+    unknown: it neither triggers nor re-arms. A probe URL always wins, and
+    latches the interface so NM's stale PORTAL does not retrigger afterwards.
     """
+    gate = gate or NMRetriggerGate()
 
     def _probe() -> Optional[str]:
         url = probe_fn()
-        if url is not None:
-            return url
         try:
             iface = lookup.get_captive_interface()
         except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
             logger.debug("NM captive lookup failed: %s", exc)
-            return None
-        if iface is None:
-            return None
-        logger.info("NM flags %s captive while the probe found no portal", iface)
-        return fallback_url
+            return url
+        fresh = gate.observe(iface)
+        if url is not None:
+            return url
+        if fresh:
+            logger.info("NM flags %s captive while the probe found no portal", iface)
+            return fallback_url
+        return None
 
     return _probe
 
@@ -440,11 +470,11 @@ def start_nm_monitor(
     factory = signals_factory or DbusNMConnectivitySignals
     from gatepath.portal_probe import CONNECTIVITY_CHECK_URL  # noqa: PLC0415
 
-    probe_fn = with_nm_portal_fallback(
-        _make_probe_fn(probe_url),
-        captive_lookup or NMCaptiveInterfaceLookup(),
-        probe_url or CONNECTIVITY_CHECK_URL,
-    )
+    probe_fn = _make_probe_fn(probe_url)
+    if captive_lookup is not None:
+        probe_fn = with_nm_portal_fallback(
+            probe_fn, captive_lookup, probe_url or CONNECTIVITY_CHECK_URL
+        )
 
     try:
         signals = factory()

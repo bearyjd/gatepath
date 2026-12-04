@@ -133,3 +133,28 @@ class TestProbeRejectsBadLocation:
         result = probe(url=PROBE_URL)
         assert result.status == "portal"
         assert result.portal_url == "http://connectivity-check.ubuntu.com/login"
+
+
+class TestProbeNeverRaisesOnNetworkFailure:
+    """A probe that raises would skip the NM fallback; failures must be errors."""
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            urllib.error.URLError(__import__("socket").gaierror(-2, "Name or service not known")),
+            urllib.error.URLError(__import__("socket").timeout("timed out")),
+            __import__("socket").timeout("timed out"),
+            ConnectionResetError("reset"),
+            __import__("http.client").client.RemoteDisconnected("closed"),
+            __import__("http.client").client.BadStatusLine("junk"),
+        ],
+        ids=["dns", "urlerror-timeout", "timeout", "reset", "remote-disconnected", "bad-status"],
+    )
+    def test_failure_is_error_status(self, monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
+        class _Opener:
+            def open(self, url: str, timeout: int = 5):  # noqa: ANN202
+                raise exc
+
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _Opener())
+
+        assert probe(url="http://x.example/").status == "error"
