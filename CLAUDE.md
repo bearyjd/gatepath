@@ -215,7 +215,9 @@ Scale the review to the change, but never skip it:
 
 - **Code** (any language): `code-reviewer` **and** `critic`.
 - **Security boundary** — the Rust helper, VPN/confinement/lease logic, the
-  audit schema, anything handling secrets or user data: add `security-reviewer`.
+  audit schema, anything handling secrets or user data, and CI workflows and
+  `.claude/` agent config (they decide what gets checked): add
+  `security-reviewer`.
 - **Dependency, version and checksum bumps**: the critic pass checks provenance
   (every new checksum re-derived by downloading the artifact from its repository
   and hashing it, plus a cold-cache build) and that nothing beyond the stated
@@ -224,7 +226,7 @@ Scale the review to the change, but never skip it:
   a recorded test run, and checks screenshots for personal data (network names,
   notification icons, device identifiers, the time).
 - **Changes to this section, `.claude/` agent config, or CI workflows** get the
-  full code pass, judged against the version of these rules **on `main`**, not
+  full code pass including `security-reviewer`, judged against the version of these rules **on `main`**, not
   the version the PR proposes, since they change what gets checked.
 - A PR that mixes kinds gets the strictest tier among them. The security-boundary
   tier also covers the desktop D-Bus and netns client and the Android manifest
@@ -239,10 +241,16 @@ reviewer re-runs on the fixed diff. Only the owner can accept one unfixed, in
 writing, in the PR. Fixing a finding that changed behaviour
 also re-runs the relevant tests and checks.
 
-**Evidence.** The PR body records the reviewer's verdict (verbatim or linked),
-its severity ranking, and what was fixed or answered, so the review is checkable
-after the fact. This repo rule overrides any looser step in the global
-`~/.claude/CLAUDE.md` (for example skipping steps on single-file fixes).
+**Evidence.** The PR body records **every** review run, including ones whose
+result was discarded, each with the reviewer's verdict (verbatim or linked), its
+severity ranking, and what was fixed or answered, so the review is checkable
+after the fact and a reviewer cannot be re-rolled until it agrees. The reviewer
+assigns each finding's final severity; the author may not downgrade it. An
+owner's acceptance of an unfixed CRITICAL or HIGH is a link to the owner's own
+comment in the PR. This repo rule overrides any looser step in the global
+`~/.claude/CLAUDE.md` (for example skipping steps on single-file fixes). The model choice for
+reviewers is the exception: use the `critic` agent as defined (Opus) here even
+though the global file prefers cheaper models for sub-agents.
 
 **Merging.** Agents do not merge on their own initiative: the owner says
 "merge". Even then, wait for the PR's checks (docs-only PRs included) and for a
