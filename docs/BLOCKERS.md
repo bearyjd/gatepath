@@ -64,9 +64,15 @@ Gates before any code path may call it:
      set it, every revert would look like "saved to disk". The code no longer
      claims that: `pin()` records whether the flag was seen after our own
      pin, and without that a revert returns `UNSAVED_FLAG_UNRELIABLE`
-     (no write, entry kept) instead of `PIN_PERSISTED`. But on such an NM no
-     pin would ever be reverted in memory, so Stage 2 must stay unwired
-     until this is confirmed.
+     (no write, entry kept) instead of `PIN_PERSISTED`. `pin()` compares
+     Unsaved before and after its own write, and re-reads once after a short
+     pause. **This is the verification gate.** If real NM never sets Unsaved
+     on an `IN_MEMORY` update, EVERY pin ends the same way: each revert
+     reports `UNSAVED_FLAG_UNRELIABLE`, the session stops after two in a row
+     and emits `WARN_PIN_MAY_PERSIST` ("pin possibly still active until
+     reboot"), recovery keeps the entry (`FLAG_UNRELIABLE`) until the next
+     boot, and the profile cannot be pinned again until then. Stage 2 must
+     stay unwired until this is confirmed.
 5. Before wiring, the portal's transient unit must not be able to write
    `~/.config/gatepath` or `~/.local/state/gatepath` (for example
    `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
@@ -102,8 +108,17 @@ BEFORE-WIRING checklist (all required before any code path may call Stage 2):
   `record_pin`'s path) to the user, with the reset: `reset_journal` moves
   the file aside to `<name>.bad-<stamp>` and never deletes it. The pin path
   keeps refusing until the reset.
+- Show `WARN_DIRECTORY_NOT_PRIVATE` (the directory and its mode, from
+  `record_pin` or `recover_from_file`'s `blocked`) WITHOUT the reset advice:
+  the fix is the directory mode. Group write is accepted only for the
+  user's own private group (Debian/Ubuntu umask 002); a shared group or
+  world write is refused.
+- Show `WARN_PROFILE_HAS_ENTRY` and `WARN_PIN_MAY_PERSIST` to the user;
+  neither is silent.
 - Re-run recovery after the 10-minute `KEPT_PENDING` window and for
-  entries the session ABANDONED, not only at app start.
+  entries the session ABANDONED, not only at app start. Today recovery runs
+  only at app start; until this is wired, a pending or abandoned entry waits
+  for the next start (or is dropped at the next boot).
 - Pass the same `PinClock` (`SYSTEM_CLOCK`, `CLOCK_BOOTTIME`) to the
   session (`step_at`) and to recovery.
 - Keep `Gio.DBusCallFlags.NONE` on every NM call; never

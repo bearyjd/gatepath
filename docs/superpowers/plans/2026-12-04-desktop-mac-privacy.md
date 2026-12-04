@@ -157,7 +157,10 @@ default False).
      sent back as a typed GLib variant. dasbus unpacking would lose the types.
 4. **Journal and compare-and-revert.**
    - The journal is `$XDG_STATE_HOME/gatepath/mac-pins.json`, mode 0600,
-     written atomically.
+     written atomically. Every directory up to `$XDG_STATE_HOME` must be the
+     user's own and not world-writable; group write is accepted only for
+     the user's private group (Debian/Ubuntu umask 002). Otherwise the pin
+     is refused with `DIRECTORY_NOT_PRIVATE` (directory and mode shown).
    - Each entry holds the profile UUID, the `boot_id`, a random salt, the
      salted SHA-256 of the pinned value, the original policy keyword (`random`,
      `stable` or unset; never an address), the creation time on
@@ -170,7 +173,9 @@ default False).
      the hash, so it can be brute-forced. This is not a security boundary.
    - The file is untrusted: on a schema failure it reads as empty and the
      failure is logged.
-   - At startup, recovery works from the journal only:
+   - Recovery runs only at app start today. Before wiring it must also run
+     after the `KEPT_PENDING` window and for abandoned entries (BLOCKERS,
+     BEFORE-WIRING checklist). It works from the journal only:
      - Another `boot_id`: drop the entry. First READ the profile: if it still
        holds the pinned value, another tool saved it to disk, so WARN once
        (never edit).
