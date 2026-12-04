@@ -59,11 +59,14 @@ def _macs(values: object) -> set[str]:
     return out
 
 
-def _handoff_warns(before: Optional[str], after: Optional[str], profile: str) -> bool:
-    """Ask the app's own decision function, not a re-implementation of it."""
+def _handoff_warns(
+    before: Optional[str], after: Optional[str], policy: Optional[str]
+) -> bool:
+    """Ask the app's own decision function, fed the policy the app's own NM
+    read RECORDED (never the --profile string, which would only prove
+    "random" == "random")."""
     from gatepath.mac_handoff import MacSnapshot, evaluate_handoff  # noqa: PLC0415
 
-    policy = None if profile == "default" else profile
     return evaluate_handoff(
         MacSnapshot(before, policy), MacSnapshot(after, policy)
     ).should_warn
@@ -79,10 +82,19 @@ def evaluate(
     n_mac = _mac(netns_mac)
     during_set = _macs(during)
     checks: list[Check] = []
+    recorded = before.get("policy")
+    expected_policy = None if profile == "default" else profile
 
     def add(name: str, ok: bool, detail: str) -> None:
         checks.append(Check(name, bool(ok), detail))
 
+    add(
+        "recorded_policy_matches_profile",
+        "policy" in before and recorded == expected_policy,
+        "the app's own NetworkManager policy read (recorded before SetupCaptive) "
+        f"returned the {'unset' if expected_policy is None else repr(expected_policy)} "
+        "policy this profile configures",
+    )
     add("before_mac_readable", b_mac is not None, "pre-move host MAC is a valid MAC")
     add(
         "gateway_saw_mac_before",
@@ -129,7 +141,7 @@ def evaluate(
         )
         add(
             "handoff_warning",
-            _handoff_warns(b_mac, a_mac, profile),
+            _handoff_warns(b_mac, a_mac, recorded),
             "random profile: the app's handoff check raises its UI warning",
         )
     else:
@@ -140,7 +152,7 @@ def evaluate(
         )
         add(
             "no_handoff_warning",
-            not _handoff_warns(b_mac, a_mac, profile),
+            not _handoff_warns(b_mac, a_mac, recorded),
             f"{profile} profile: the app raises no warning",
         )
     return checks

@@ -31,7 +31,13 @@ Y = "02:aa:bb:cc:dd:ee"
 
 
 def _run(profile: str, *, before=X, netns=X, during=(X,), after=X, **over):
-    b = {"host_mac": before, "ap_stations": [before]}
+    # `policy` is what the APP's own NM read (take_snapshot) recorded before
+    # SetupCaptive; None for the unset `default` profile.
+    b = {
+        "host_mac": before,
+        "ap_stations": [before],
+        "policy": None if profile == "default" else profile,
+    }
     a = {"host_mac": after, "nm_hwaddr": after, "ap_stations": [after]}
     b.update(over.get("before_extra", {}))
     a.update(over.get("after_extra", {}))
@@ -118,7 +124,7 @@ def test_cli_exit_code_follows_the_checks(tmp_path: Path) -> None:
         p.write_text(json.dumps(obj), encoding="utf-8")
         return str(p)
 
-    before = write("before.json", {"host_mac": X, "ap_stations": [X]})
+    before = write("before.json", {"host_mac": X, "ap_stations": [X], "policy": "stable"})
     after = write("after.json", {"host_mac": X, "nm_hwaddr": X, "ap_stations": [X]})
     verdict = write("verdict.json", {"netns_mac": X})
     during = tmp_path / "during.txt"
@@ -146,3 +152,57 @@ def test_harness_assisted_reconnect_is_flagged_not_passed() -> None:
 def test_unassisted_reconnect_passes_that_check(extra: dict) -> None:
     checks = _run("stable", after_extra=extra)
     assert any(c.name == "reconnect_was_autonomous" and c.ok for c in checks)
+
+
+# ── the app's own NM policy read must agree with the profile (adversarial #1) ──
+
+
+@pytest.mark.parametrize("recorded", ["stable", "preserve", None, "explicit"])
+def test_recorded_policy_disagreeing_with_the_random_profile_fails(recorded) -> None:
+    checks = _run("random", after=Y, before_extra={"policy": recorded})
+    assert "recorded_policy_matches_profile" in _failed(checks)
+
+
+@pytest.mark.parametrize("profile", ["stable", "preserve", "permanent"])
+def test_recorded_policy_disagreeing_with_a_non_random_profile_fails(profile: str) -> None:
+    checks = _run(profile, before_extra={"policy": "random"})
+    assert "recorded_policy_matches_profile" in _failed(checks)
+
+
+def test_default_profile_expects_no_recorded_policy() -> None:
+    assert "recorded_policy_matches_profile" in _failed(
+        _run("default", before_extra={"policy": "stable"})
+    )
+
+
+def test_missing_recorded_policy_is_a_failure_not_a_skip() -> None:
+    b = {"host_mac": X, "ap_stations": [X]}
+    a = {"host_mac": X, "nm_hwaddr": X, "ap_stations": [X]}
+    checks = assert_mac.evaluate("stable", b, X, [X], a)
+    assert "recorded_policy_matches_profile" in _failed(checks)
+
+
+def test_warning_is_decided_from_the_recorded_policy_not_the_profile_arg() -> None:
+    # Profile says random and the MAC changed, but the app's read saw "stable":
+    # feeding --profile into the decision would wrongly report a warning.
+    checks = _run("random", after=Y, before_extra={"policy": "stable"})
+    warn = next(c for c in checks if c.name == "handoff_warning")
+    assert not warn.ok, "must be driven by the recorded policy ('stable' -> no warning)"
+
+
+def test_matching_recorded_policy_passes() -> None:
+    for profile in ("preserve", "stable", "permanent", "default"):
+        assert "recorded_policy_matches_profile" not in _failed(_run(profile))
+    assert "recorded_policy_matches_profile" not in _failed(_run("random", after=Y))
+
+
+def test_record_policy_fails_closed_without_printing_when_the_read_fails() -> None:
+    """No NM / unknown device: non-zero exit and NO policy on stdout, so the
+    assertion pass sees a missing key rather than a false `null` (= unset)."""
+    script = REPO_ROOT / "tests" / "e2e-hwsim" / "record_policy.py"
+    proc = subprocess.run(
+        [sys.executable, "-I", str(script), "gp-no-such-if0"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode != 0
+    assert proc.stdout.strip() == ""

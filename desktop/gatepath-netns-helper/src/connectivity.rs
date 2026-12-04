@@ -144,13 +144,15 @@ pub trait NetnsConnectivity: Send + Sync {
 /// beacon) can never break out of the value into another config directive.
 /// `scan_ssid=1` lets us find hidden/edge-case captive SSIDs.
 ///
-/// The global `mac_addr=0` line selects wpa_supplicant's "use the permanent
-/// (hardware) MAC" mode. It does NOT mean "keep the current address": if the
-/// netdev currently carries a different one (NetworkManager `stable` or
-/// `random`), the supplicant may rewrite it. Whether it ever does on this
-/// path is unverified until the hwsim `random` run. `bring_up` therefore
-/// re-reads the MAC after DHCP and refuses on a change; that is a detector, not
-/// a guarantee, and the check before link-up does not cover the association.
+/// The global `mac_addr=0` line is explicit documentation of wpa_supplicant's
+/// default ("0 = use permanent MAC address"; the shipped sample config lists
+/// `#mac_addr=0` as the default, which is all that was checked). It is
+/// probably inert for a fresh supplicant. The line is not asserted to have
+/// any effect: the unit test pins the rendered text, not a behaviour, and
+/// whether the supplicant ever rewrites a non-permanent address on a real
+/// driver is unverified (a clean hwsim run says nothing about real drivers).
+/// `bring_up` re-reads the MAC after DHCP and refuses on a change, as a
+/// detector; the check before link-up does not cover the association.
 ///
 /// Returns `None` for [`WifiSecurity::Psk`] — secured networks aren't wired
 /// yet (callers map this to [`ConnectivityError::Unsupported`]).
@@ -712,16 +714,20 @@ impl NetnsConnectivity for FakeNetnsConnectivity {
         let in_netns = self.netns_mac.lock().unwrap().unwrap_or_else(|| {
             MacAddr::parse(crate::netns::DEFAULT_FAKE_MAC).expect("default fake MAC")
         });
+        // Mirror production: the first check runs before any session exists.
         check_mac(params, Ok(in_netns))?;
+        // By the time DHCP has finished the session exists, so a post-DHCP
+        // mismatch must drop it (and be counted), as the real bring_up does.
+        let session = FakeSession {
+            teardown_count: Arc::clone(&self.teardown_count),
+        };
         let after_dhcp = self
             .netns_mac_after_dhcp
             .lock()
             .unwrap()
             .unwrap_or(in_netns);
         check_mac(params, Ok(after_dhcp))?;
-        Ok(Box::new(FakeSession {
-            teardown_count: Arc::clone(&self.teardown_count),
-        }))
+        Ok(Box::new(session))
     }
 }
 
@@ -1073,11 +1079,24 @@ mod tests {
             matches!(err, ConnectivityError::MacMismatch { .. }),
             "{err}"
         );
+        let calls = ip.calls();
+        let wpa = calls
+            .iter()
+            .position(|c| c.contains("wpa_supplicant"))
+            .expect("wpa_supplicant was spawned before the post-DHCP check");
+        // `netns pids` is issued ONLY by LinuxConnectivitySession::drop
+        // (kill_netns_stragglers), so seeing it after the spawn proves the
+        // failed bring_up dropped the session and swept the netns.
         assert!(
-            ip.calls()
+            calls
                 .iter()
-                .any(|c| c.contains("pkill") || c.contains("netns")),
-            "the dropped session must have run its straggler cleanup"
+                .skip(wpa + 1)
+                .any(|c| c.starts_with("netns pids gatepath")),
+            "no cleanup sweep after the wpa spawn: {calls:?}"
+        );
+        assert!(
+            !ip.dir.join("run/wpa-gatepath.conf").exists(),
+            "the session's wpa config must be removed by its Drop"
         );
     }
 
@@ -1089,8 +1108,8 @@ mod tests {
         assert!(matches!(err, ConnectivityError::MacMismatch { .. }));
         assert_eq!(
             conn.teardown_count(),
-            0,
-            "no session may survive a mismatch"
+            1,
+            "the session built before the post-DHCP check must be torn down"
         );
     }
 
@@ -1099,12 +1118,11 @@ mod tests {
         let conn = FakeNetnsConnectivity::new();
         conn.set_netns_mac("02:aa:bb:cc:dd:ee");
         let err = conn.bring_up(&params(WifiSecurity::Open)).unwrap_err();
+        // Only the error is asserted: production has built no session yet at
+        // this point, so a zero teardown count would be vacuous. Ordering is
+        // proven by `mac_is_checked_before_the_link_is_brought_up`, teardown by
+        // the post-DHCP tests.
         assert!(matches!(err, ConnectivityError::MacMismatch { .. }));
-        assert_eq!(
-            conn.teardown_count(),
-            0,
-            "no session may survive a mismatch"
-        );
     }
 
     // ── Fake behaviour ──────────────────────────────────────────────────────

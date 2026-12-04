@@ -1107,6 +1107,11 @@ mod tests {
         assert!(!svc.is_active());
         assert!(svc.ops.netns().is_empty(), "netns must be destroyed");
         assert_eq!(audit.entries()[0].mac_preserved, Some(false));
+        assert_eq!(
+            connectivity.teardown_count(),
+            1,
+            "the in-netns supplicant/DHCP session must be dropped"
+        );
     }
 
     #[test]

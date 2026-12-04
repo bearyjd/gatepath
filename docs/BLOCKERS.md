@@ -140,19 +140,23 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
       pre-move MAC, the AP saw one identity for the whole session, NM
       re-activated the device without the harness's `nmcli connection up`
       assist, no warning); `random` passed too (the post-handoff reconnect
-      picked a new MAC and the app raised its warning, so the
-      `assigned-mac-address` policy read works against a real NM). **Still
-      open:** no physical Wi-Fi card has been checked. hwsim is a virtual
+      picked a new MAC). **That run did not exercise the app's own NM policy
+      read:** the assertion pass derived the policy from its own `--profile`
+      argument, so the "warning" check only compared `random` with `random`.
+      The harness now records the policy returned by the app's real read
+      (`record_policy.py`) and fails if it disagrees with the profile; that has
+      NOT been re-run, so the `assigned-mac-address` read remains unproven
+      against a real NM. **Still open:** no physical Wi-Fi card has been checked. hwsim is a virtual
       driver, so it cannot show real drivers that refuse or rewrite an address
       around a PHY move (iwlwifi, Atheros, MediaTek/Realtek), and only NM
       1.58.1 was exercised, not the oldest supported NM.
-- [ ] **`mac_addr=0` in the in-netns supplicant config** means "permanent
-      hardware MAC" in wpa_supplicant, not "keep the current address". In the
-      2026-12-04 hwsim runs with `stable` and `random` profiles, the post-DHCP
-      re-read found no rewrite (the helper did not refuse and the MAC stayed
-      equal), so the supplicant did not change a non-permanent address on
-      association there. That is evidence from one virtual driver, not proof
-      for real cards; confirm on physical hardware.
+- [ ] **`mac_addr=0` in the in-netns supplicant config** is explicit
+      documentation of wpa_supplicant's default ("0 = use permanent MAC
+      address"; confirmed only from the shipped sample config) and probably
+      inert; no behaviour is claimed for it. In the 2026-12-04 hwsim runs with
+      `stable` and `random` profiles the post-DHCP re-read found no rewrite,
+      which is the expected result on a virtual driver and says nothing about
+      real drivers. Confirm on physical hardware.
 - [x] `cargo audit` runs in CI — done.
 - [x] Detect captive network's security from NetworkManager — done.
 - [x] Move connectivity teardown out from under the `active` lock — done.

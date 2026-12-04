@@ -703,11 +703,12 @@ What the code does, and nothing more:
   session with `mac_mismatch` and tears the half-built netns down (fail
   closed); an unreadable address is also a refusal.
 - It writes `mac_addr=0` as a global option in the in-netns `wpa_supplicant`
-  config. In wpa_supplicant that value means "use the permanent hardware MAC",
-  **not** "keep the current address", so it may rewrite a `stable`/`random`
-  address. Whether the supplicant ever does on this path is **unverified**
-  until the hwsim `random` run. The check before link-up does not cover the
-  later association, so the helper reads the address a second time after DHCP
+  config. That is explicit documentation of wpa_supplicant's default ("use
+  permanent MAC address", per its sample config) and is probably inert; no
+  behaviour is claimed for it, and the unit test pins only the rendered line.
+  Seeing no rewrite on the hwsim virtual radios is the expected result and says
+  nothing about real drivers. The check before link-up does not cover the later
+  association, so the helper reads the address a second time after DHCP
   succeeds and refuses (`mac_mismatch`, full teardown) if it changed. That is
   a detector for a rewrite, not a guarantee against one.
 - The helper's own audit log (not the shared audit schema) records two
@@ -733,10 +734,14 @@ NetworkManager chose is already visible to the network through association and
 DHCP before Gatepath is involved), it does not write NetworkManager state, and
 it does not fix a `random` profile; set `stable` instead (see
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
-status: covered by unit tests with fakes; the `tests/e2e-hwsim/` MAC matrix is
-written but has not been run (its `nmcli connection up` reconnect assist is
-harness-only help, flagged in the artifacts), and no physical card has been
-checked ([`BLOCKERS.md`](BLOCKERS.md)).
+status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
+2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
+radios) that showed the MAC carried through for all five policies. That run
+did **not** exercise the app's own NetworkManager policy read (the harness has
+since been changed to record it and must be re-run), no physical card has been
+checked, and only NM 1.58.1 was used ([`BLOCKERS.md`](BLOCKERS.md)). The
+harness's `nmcli connection up` reconnect assist is harness-only help, flagged
+in the artifacts.
 
 ### Decision: the Flatpak MAY reach the netns helper (#126)
 

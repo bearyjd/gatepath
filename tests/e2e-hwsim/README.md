@@ -67,7 +67,7 @@ Flags:
 | `--teardown-only` | — | Run only cleanup for a previous (possibly crashed) run. |
 | `--help` | — | Usage. |
 
-**MAC matrix (written, not yet run):**
+**MAC matrix (ran once on 2026-12-04, before it recorded the app's policy read; re-run needed):**
 
 ```bash
 for p in preserve stable permanent random; do sudo bash tests/e2e-hwsim/run.sh --mac-policy "$p"; done
@@ -85,7 +85,11 @@ re-activate the device after teardown, `run.sh` runs `nmcli connection up` as a
 harness-only help (the real app never does), records `assisted=1` in
 `mac-after.json`, and `assert_mac.py` fails `reconnect_was_autonomous` for it. The decision logic is unit-tested
 in `desktop/tests/test_hwsim_mac_assertions.py`; the privileged run itself needs
-root bare metal and has not been executed.
+root bare metal; the owner ran it once (see `docs/BLOCKERS.md`). `record_policy.py`
+is run by `run.sh` before SetupCaptive and stores the policy the app's own
+`gatepath.mac_handoff` NetworkManager read returns; `assert_mac.py` requires it
+to match the profile and feeds it (not `--mac-policy`) to the warning decision.
+That addition has not been run on hardware.
 
 **Why static DHCP is the default:** the helper *waits on* the DHCP client and
 fails `SetupCaptive` if it returns non-zero, so a flaky real-DHCP provision

@@ -360,6 +360,8 @@ try:
             degrade to the in-process path (the existing default).
             """
             logger.info("Opening portal: %s", portal_url)
+            # A warning from a previous session must not linger into this one.
+            self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
                 return
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this

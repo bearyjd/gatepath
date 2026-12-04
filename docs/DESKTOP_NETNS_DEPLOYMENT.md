@@ -304,9 +304,10 @@ nmcli connection modify "<profile>" 802-11-wireless.cloned-mac-address stable
 #   wifi.cloned-mac-address=stable
 ```
 
-Expected behaviour per policy (NetworkManager semantics from its documentation,
-**not yet confirmed on a real NetworkManager or card by this project**; see
-`BLOCKERS.md`): `preserve`, `stable` and `permanent` keep the same MAC across
+Expected behaviour per policy (NetworkManager's documented semantics; the
+2026-12-04 hwsim run on NetworkManager 1.58.1 with virtual radios showed these
+outcomes for all five policies, but **no physical card and no other NetworkManager
+version has been checked**; see `BLOCKERS.md`): `preserve`, `stable` and `permanent` keep the same MAC across
 the handoff; `random` changes it. Gatepath never writes NetworkManager settings.
 When the profile's own policy is `random` and the address changes, it shows a
 warning after the session (see `SECURITY_MODEL.md`); a global

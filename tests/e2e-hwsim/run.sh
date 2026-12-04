@@ -671,9 +671,21 @@ curl --interface "$CL_IFACE" -m 5 -sS -o /dev/null \
 
 # Evidence for the MAC carry-through pass (assert_mac.py): what the client
 # netdev and the AP see BEFORE the helper moves the PHY.
+# `policy` comes from the APP's own NM read (gatepath.mac_handoff via
+# record_policy.py), so assert_mac.py checks the real code path against the
+# profile configured above rather than echoing --mac-policy back at itself.
+# If the read fails no `policy` key is written and the assertion fails.
 mac_snapshot >"$WORKDIR/mac-before.json" 2>/dev/null \
   && log "recorded pre-move MAC evidence (profile: $MAC_POLICY)" \
   || warn "could not record pre-move MAC evidence; the MAC assertions will fail"
+if pol_json="$(python3 -I "$HWSIM_DIR/record_policy.py" "$CL_IFACE" 2>"$WORKDIR/record-policy.err")"; then
+  jq -s '.[0] + .[1]' "$WORKDIR/mac-before.json" <(printf '%s' "$pol_json") \
+    >"$WORKDIR/mac-before.merged" 2>/dev/null \
+    && mv "$WORKDIR/mac-before.merged" "$WORKDIR/mac-before.json" \
+    && log "app's NM policy read recorded"
+else
+  warn "app's NM policy read failed ($(head -c 200 "$WORKDIR/record-policy.err" 2>/dev/null)); recorded_policy check will fail"
+fi
 
 # ═════════════════════════════════════════════════════════════════════════
 #  5. Install helper runtime artifacts
