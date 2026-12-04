@@ -50,3 +50,29 @@ def test_polling_monitor_logs_only_the_host_at_info(caplog) -> None:
 
     assert detected == [URL]
     _assert_private(caplog)
+
+
+def test_nm_offer_is_logged_by_host_and_still_delivered(caplog) -> None:
+    from gatepath.portal_monitor import NMTriggered
+
+    offer = NMTriggered(URL, 1, "wlp-synth0")
+
+    class _Signals:
+        def subscribe(self, callback, recheck=None):  # type: ignore[no-untyped-def]
+            self.callback = callback
+
+            class _Sub:
+                def unsubscribe(self) -> None:
+                    pass
+
+            return _Sub()
+
+    signals, delivered = _Signals(), []
+    monitor = NMSignalMonitor(signals, lambda: offer, delivered.append)
+    with caplog.at_level(logging.DEBUG, logger="gatepath.portal_monitor"):
+        monitor.start()
+        signals.callback()
+        monitor._worker.join(timeout=5)  # noqa: SLF001
+
+    assert delivered == [offer]
+    assert not any("probe error" in r.getMessage() for r in caplog.records)

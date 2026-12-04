@@ -225,7 +225,8 @@ class NMSignalMonitor:
             portal_url = self._probe_fn()
             if portal_url is not None:
                 logger.info(
-                    "Portal detected via NM-signal probe: host=%s", _url_host(portal_url)
+                    "Portal detected via NM-signal probe: host=%s",
+                    _url_host(getattr(portal_url, "url", portal_url)),
                 )
                 logger.debug("Portal URL: %s", portal_url)
                 self._on_portal_detected(portal_url)
