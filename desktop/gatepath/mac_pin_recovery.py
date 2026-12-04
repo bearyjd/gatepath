@@ -11,6 +11,7 @@ reverting those would overwrite someone else's change. For each entry:
 * it matches and the profile is NOT unsaved: the pinned value was saved to
   disk since; only WARN (Gatepath never edits disk) and drop the entry;
 * it matches and the profile is unsaved: compare-and-revert in memory;
+* the profile was deleted: nothing to revert; drop the entry;
 * NM read or revert failed: keep the entry for the next start.
 
 The current boot_id unreadable: do nothing, keep the journal as is.
@@ -43,6 +44,7 @@ class ProfilePinner(Protocol):
 class RecoveryStatus(enum.Enum):
     REVERTED = "reverted"
     DROPPED_OTHER_BOOT = "dropped_other_boot"
+    DROPPED_PROFILE_GONE = "dropped_profile_gone"
     LEFT_ALONE_CHANGED = "left_alone_changed"
     WARN_SAVED_TO_DISK = "warn_saved_to_disk"
     READ_FAILED = "read_failed"
@@ -69,6 +71,8 @@ def _recover_entry(entry: JournalEntry, boot_id: str, pinner: ProfilePinner) -> 
     if entry.boot_id != boot_id:
         return RecoveryStatus.DROPPED_OTHER_BOOT
     state = pinner.read_state(entry.profile_uuid)
+    if state.outcome is ReadOutcome.PROFILE_GONE:
+        return RecoveryStatus.DROPPED_PROFILE_GONE
     if state.outcome is not ReadOutcome.OK:
         return RecoveryStatus.READ_FAILED
     matches = lambda value: value_matches(entry, value)  # noqa: E731

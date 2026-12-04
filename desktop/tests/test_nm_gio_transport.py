@@ -65,3 +65,36 @@ def test_unpack_and_pack() -> None:
     assert t.unpack(V("s", "x")) == "x"
     assert t.unpack("plain") == "plain"
     assert t.pack_string("random").get_type_string() == "s"
+
+
+class _RaisingConnection:
+    def __init__(self, error: object) -> None:
+        self.error = error
+
+    def call_sync(self, *args: object) -> object:
+        raise self.error
+
+
+def test_invalid_connection_maps_to_connection_not_found() -> None:
+    from gi.repository import Gio
+
+    from gatepath.nm_profile_pin import ConnectionNotFound
+
+    err = Gio.DBusError.new_for_dbus_error(
+        "org.freedesktop.NetworkManager.Settings.InvalidConnection", "No connection with the UUID was found."
+    )
+    with pytest.raises(ConnectionNotFound):
+        GioNMTransport(connection=_RaisingConnection(err)).connection_path_by_uuid("u")
+
+
+def test_other_dbus_errors_map_to_nm_call_error_with_name_only() -> None:
+    from gi.repository import Gio
+
+    from gatepath.nm_profile_pin import ConnectionNotFound, NMCallError
+
+    err = Gio.DBusError.new_for_dbus_error("org.freedesktop.NetworkManager.PermissionDenied", "secret detail")
+    with pytest.raises(NMCallError) as info:
+        GioNMTransport(connection=_RaisingConnection(err)).device_path("wlan0")
+    assert not isinstance(info.value, ConnectionNotFound)
+    assert info.value.dbus_name == "org.freedesktop.NetworkManager.PermissionDenied"
+    assert "secret" not in str(info.value)

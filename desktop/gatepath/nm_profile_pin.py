@@ -18,8 +18,9 @@ exactly as ``GetSettings`` returned it (opaque to this module; the transport
 keeps the D-Bus types). The pin value comes only from ``Device.HwAddress``
 read while the device state is ACTIVATED (100), never from a file.
 
-Every NetworkManager error becomes a typed result and is logged with any
-MAC-shaped text redacted. Use with :py:mod:`gatepath.mac_pin_journal`: the
+Every NetworkManager error becomes a typed result. Only the exception type
+and D-Bus error name are logged, never the message (it can carry the SSID,
+property values or control characters). Use with :py:mod:`gatepath.mac_pin_journal`: the
 journal entry must be written BEFORE :py:meth:`NMProfilePinner.pin`.
 """
 
@@ -27,7 +28,6 @@ from __future__ import annotations
 
 import enum
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
@@ -50,7 +50,6 @@ _NM = "org.freedesktop.NetworkManager"
 _WIRELESS = "802-11-wireless"
 _ASSIGNED = "assigned-mac-address"
 _CLONED = "cloned-mac-address"
-_MAC_TEXT = re.compile(r"[0-9a-fA-F]{2}([:-][0-9a-fA-F]{2}){5}")
 
 Settings = dict  # {section: {key: opaque D-Bus value}}
 
@@ -69,6 +68,19 @@ class NMTransport(Protocol):
     def update2(self, path: str, settings: Settings, flags: int) -> None: ...
 
 
+class NMCallError(Exception):
+    """A NetworkManager D-Bus call failed. Carries only the D-Bus error name,
+    never the message text."""
+
+    def __init__(self, dbus_name: str) -> None:
+        super().__init__(dbus_name)
+        self.dbus_name = dbus_name
+
+
+class ConnectionNotFound(NMCallError):
+    """``GetConnectionByUuid``: no such profile (it was deleted)."""
+
+
 class ReadOutcome(enum.Enum):
     OK = "ok"
     NM_ERROR = "nm_error"
@@ -76,6 +88,7 @@ class ReadOutcome(enum.Enum):
     ADDRESS_UNREADABLE = "address_unreadable"
     PROFILE_UNREADABLE = "profile_unreadable"
     NOT_WIFI = "not_wifi"
+    PROFILE_GONE = "profile_gone"
 
 
 class PinOutcome(enum.Enum):
@@ -135,8 +148,8 @@ class ProfileState:
 
 
 def _log_nm_error(action: str, exc: Exception) -> None:
-    detail = _MAC_TEXT.sub("<mac>", str(exc))
-    logger.warning("MAC pin: %s failed: %s: %s", action, type(exc).__name__, detail)
+    name = exc.dbus_name if isinstance(exc, NMCallError) else ""
+    logger.warning("MAC pin: %s failed: %s %s", action, type(exc).__name__, name)
 
 
 def _with_assigned(settings: Settings, value: Optional[object]) -> Settings:
@@ -294,6 +307,13 @@ class NMProfilePinner:
         """Current assigned value and the Unsaved flag, for startup recovery."""
         try:
             path = self._t.connection_path_by_uuid(profile_uuid)
+        except ConnectionNotFound:
+            logger.info("MAC pin: journaled profile no longer exists")
+            return ProfileState(ReadOutcome.PROFILE_GONE)
+        except Exception as exc:  # noqa: BLE001
+            _log_nm_error("read profile", exc)
+            return ProfileState(ReadOutcome.NM_ERROR)
+        try:
             value = self._assigned(self._t.get_settings(path))
             flags = self._t.get_property(path, f"{_NM}.Settings.Connection", "Flags")
         except Exception as exc:  # noqa: BLE001

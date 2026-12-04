@@ -18,11 +18,14 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from gatepath.nm_profile_pin import ConnectionNotFound, NMCallError
+
 _NM = "org.freedesktop.NetworkManager"
 _NM_PATH = "/org/freedesktop/NetworkManager"
 _SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
 _PROPS = "org.freedesktop.DBus.Properties"
 _TIMEOUT_MS = 5000
+_INVALID_CONNECTION = "org.freedesktop.NetworkManager.Settings.InvalidConnection"
 
 
 def _glib() -> Any:
@@ -51,6 +54,16 @@ def update2_args(settings: dict, flags: int) -> Any:
     return _glib().Variant("(a{sa{sv}}ua{sv})", (settings, flags, {}))
 
 
+def _typed_error(exc: Any) -> NMCallError:
+    """Map a GLib error to a typed error carrying only its name (no message)."""
+    from gi.repository import Gio  # noqa: PLC0415
+
+    name = Gio.DBusError.get_remote_error(exc) or f"{exc.domain}:{exc.code}"
+    if name == _INVALID_CONNECTION:
+        return ConnectionNotFound(name)
+    return NMCallError(name)
+
+
 class GioNMTransport:
     def __init__(self, connection: Optional[Any] = None) -> None:
         self._connection = connection
@@ -65,10 +78,13 @@ class GioNMTransport:
     def _call(self, path: str, iface: str, method: str, args: Any, reply: str) -> Any:
         from gi.repository import Gio  # noqa: PLC0415
 
-        return self._bus().call_sync(
-            _NM, path, iface, method, args, _glib().VariantType.new(reply),
-            Gio.DBusCallFlags.NONE, _TIMEOUT_MS, None,
-        )
+        try:
+            return self._bus().call_sync(
+                _NM, path, iface, method, args, _glib().VariantType.new(reply),
+                Gio.DBusCallFlags.NONE, _TIMEOUT_MS, None,
+            )
+        except _glib().Error as exc:
+            raise _typed_error(exc) from None
 
     def device_path(self, interface: str) -> str:
         args = _glib().Variant("(s)", (interface,))

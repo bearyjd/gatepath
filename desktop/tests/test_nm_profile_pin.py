@@ -413,3 +413,38 @@ def test_pin_refuses_a_non_local_address() -> None:
     src = dataclasses.replace(pinner.read_source("wlan0").source, address="00:00:5e:00:53:01")
     assert pinner.pin(src).outcome is PinOutcome.PROFILE_CHANGED
     assert t.updates == []
+
+
+# ── error logging and a deleted profile ────────────────────────────────────
+
+
+def test_error_message_text_is_never_logged(caplog: pytest.LogCaptureFixture) -> None:
+    class Chatty(FakeTransport):
+        def get_settings(self, path: str) -> dict:
+            raise RuntimeError("connection 'Evil SSID\nFORGED LOG LINE' 02.00.5e.10.00.01")
+
+    NMProfilePinner(Chatty()).read_source("wlan0")
+    assert caplog.records
+    assert "Evil" not in caplog.text and "FORGED" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_nm_call_error_logs_only_its_dbus_name(caplog: pytest.LogCaptureFixture) -> None:
+    from gatepath.nm_profile_pin import NMCallError
+
+    class Denied(FakeTransport):
+        def get_settings(self, path: str) -> dict:
+            raise NMCallError("org.freedesktop.NetworkManager.PermissionDenied")
+
+    NMProfilePinner(Denied()).read_source("wlan0")
+    assert "org.freedesktop.NetworkManager.PermissionDenied" in caplog.text
+
+
+def test_read_state_deleted_profile_is_gone_not_an_error() -> None:
+    from gatepath.nm_profile_pin import ConnectionNotFound
+
+    class Gone(FakeTransport):
+        def connection_path_by_uuid(self, uuid: str) -> str:
+            raise ConnectionNotFound("org.freedesktop.NetworkManager.Settings.InvalidConnection")
+
+    assert NMProfilePinner(Gone()).read_state(UUID).outcome is ReadOutcome.PROFILE_GONE
