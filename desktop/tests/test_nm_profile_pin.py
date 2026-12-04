@@ -578,3 +578,26 @@ def test_every_revert_rereads_before_its_update2() -> None:
 
 def test_pin_source_repr_has_no_uuid() -> None:
     assert UUID not in repr(_read(FakeTransport()).source)
+
+
+_UNKNOWN_OUTCOME_NAMES = [
+    "org.freedesktop.DBus.Error.NoReply",
+    "org.freedesktop.DBus.Error.Timeout",
+    "org.freedesktop.DBus.Error.TimedOut",
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.Disconnected",
+    "org.freedesktop.NetworkManager.Settings.Failed",
+    "",
+]
+
+
+@pytest.mark.parametrize("name", _UNKNOWN_OUTCOME_NAMES)
+def test_update2_nm_call_error_without_a_rejection_is_ambiguous(name: str) -> None:
+    from gatepath.nm_profile_pin import NMCallError
+
+    class Lost(FakeTransport):
+        def update2(self, path: str, settings: dict, flags: int) -> None:
+            raise NMCallError(name)
+
+    pinner = NMProfilePinner(Lost())
+    assert pinner.pin(pinner.read_source("wlan0").source).outcome is PinOutcome.AMBIGUOUS

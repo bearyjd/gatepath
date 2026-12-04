@@ -129,3 +129,27 @@ def test_timeout_is_not_a_rejection() -> None:
     with pytest.raises(NMCallError) as info:
         GioNMTransport(connection=_RaisingConnection(err)).update2("/s/1", {}, 0x42)
     assert not isinstance(info.value, NMRejected)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "org.freedesktop.DBus.Error.NoReply",
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "org.freedesktop.DBus.Error.Disconnected",
+        "org.freedesktop.DBus.Error.TimedOut",
+        "org.freedesktop.DBus.Error.Timeout",
+        "org.freedesktop.NetworkManager.Settings.Failed",
+        "org.freedesktop.DBus.Error.Failed",
+    ],
+)
+def test_lost_or_unknown_outcomes_never_map_to_nm_rejected(name: str) -> None:
+    from gi.repository import Gio
+
+    from gatepath.nm_profile_pin import NMCallError, NMRejected
+
+    err = Gio.DBusError.new_for_dbus_error(name, "lost")
+    with pytest.raises(NMCallError) as info:
+        GioNMTransport(connection=_RaisingConnection(err)).update2("/s/1", {}, 0x42)
+    assert not isinstance(info.value, NMRejected)
+    assert info.value.dbus_name == name
