@@ -13,13 +13,18 @@ import os
 import secrets
 from pathlib import Path
 
+_MODE = 0o600
+
 
 def write_private_atomic(path: Path, data: bytes) -> None:
     """Replace ``path`` with ``data`` atomically, mode 0600. Raises OSError."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _MODE)
     try:
+        # The open() mode is filtered by the umask and ACLs; set it explicitly
+        # before any data is written so the result never depends on either.
+        os.fchmod(fd, _MODE)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
