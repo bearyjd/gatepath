@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.2.0" date="2026-12-04">
+      <description>
+        <p>Android sign-in now detects a completed portal sign-in on its own and hands the network back to Android, with a step-by-step sign-in log you can export. Desktop is unchanged in this release.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-10-01">
       <description>
         <p>Adds optional kernel-enforced network-namespace isolation through the host helper, plus refined session diagnostics and audit logging.</p>

@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -22,11 +23,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.ventouxlabs.gatepath.diag.LogRedaction
 import com.ventouxlabs.gatepath.diag.SignInTimeline
 import com.ventouxlabs.gatepath.diag.SignInTimelineStore
@@ -39,10 +46,12 @@ import com.ventouxlabs.gatepath.network.ConfinementState
 import com.ventouxlabs.gatepath.network.Lease
 import com.ventouxlabs.gatepath.network.PortalProbe
 import com.ventouxlabs.gatepath.network.ProbeResult
+import com.ventouxlabs.gatepath.network.SignInWatcher
 import com.ventouxlabs.gatepath.network.VpnDetector
 import com.ventouxlabs.gatepath.network.VpnKind
 import com.ventouxlabs.gatepath.network.androidPortalVerdict
 import com.ventouxlabs.gatepath.network.classify
+import com.ventouxlabs.gatepath.network.handoffNetwork
 import com.ventouxlabs.gatepath.share.DiagnosticsSharer
 import com.ventouxlabs.gatepath.ui.ConfinementAction
 import com.ventouxlabs.gatepath.ui.ConfinementCard
@@ -53,6 +62,8 @@ import com.ventouxlabs.gatepath.ui.theme.GatepathTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -86,11 +97,33 @@ import javax.inject.Inject
  * gesture, swiping the task away), which makes Android re-check the network:
  * signed in, it validates; still captive, the sign-in notification comes back.
  * A fold, unfold or rotation does not rebuild this screen (the manifest's
- * `configChanges`), so the lease, the classification and the page all stay. Backgrounding the
- * app suspends the bind but keeps the lease, and foregrounding re-applies it.
+ * `configChanges`), so the lease, the classification and the page all stay.
+ * Backgrounding the whole app (a fold that locks the phone, a screen timeout,
+ * a switch to another app) suspends the bind but keeps [lease] on the owner
+ * stack, and foregrounding re-applies it; a re-bind refused then drops it.
+ * This activity's lease only feeds classification, read through [leaseBound]
+ * so a suspended, dropped or unbound lease is not counted as held. The page's
+ * own lease is what matters: `GatepathWebView` requests a blank of its page
+ * when this screen stops, refuses requests while its lease is not bound, and
+ * reloads once it is bound again, or fails closed (issue #189).
  * A configuration change it does not handle in place (a language or font-size
  * switch) still rebuilds it; that rebuild answers nothing and leaves it to the
  * rebuilt screen.
+ *
+ * While the login page is showing for a venue whose first probe was a real
+ * portal redirect (and only while this screen is STARTED, so never in the
+ * background) a [SignInWatcher] re-probes the network every ~2 s (every 5 s
+ * after the first minute, at most 10 minutes of watching in total) with the same probe
+ * `onCreate` uses. Once it has seen the portal, two 204s in a row mean the
+ * portal let the user through (a sign-in that clears while the screen is
+ * stopped is still detected on return): the screen reports
+ * [CaptivePortal.reportCaptivePortalDismissed] once (Dismiss, back and
+ * `onDestroy` then see it as already answered), shows a short "Signed in"
+ * confirmation and finishes. Android does not re-check on its own for minutes,
+ * so without this the user had to tap Dismiss. A venue that answers the probe
+ * with 204 before login (a walled garden allowlisting the probe host) is never
+ * handed off by this watcher, and neither is the Unknown "try signing in
+ * anyway" page, whose own probe already saw a 204; the user taps Dismiss there.
  * If the process dies before `onDestroy` runs, nothing is answered and Android
  * re-checks on its own schedule. This activity never sends
  * [CaptivePortal.ignoreNetwork] ("the user rejects this network" — Android drops
@@ -121,14 +154,30 @@ class CaptivePortalActivity : ComponentActivity() {
 
     private var captivePortal: CaptivePortal? = null
     private var reported = false
+    private var signedIn by mutableStateOf(false)
+    private var watchJob: Job? = null
+    private var signInWatcher: SignInWatcher? = null
 
     /**
      * The lease this activity acquired in [onCreate], so [onDestroy] can
      * release exactly that lease — see [ProcessBinding] for the owner-stack
      * model this participates in. Null until acquired (or if acquisition was
-     * refused).
+     * refused). Non-null does not mean still pinned once the app has been in
+     * the background: see the class KDoc and [ProcessBinding.isLive].
      */
     private var lease: Lease<Network>? = null
+
+    /**
+     * Whether [lease] is on the owner stack **and** the process is bound to
+     * its network right now ([ProcessBinding.isBound]), not merely granted
+     * once or still listed. Classification can take tens of seconds and
+     * [render] can run after the app has been in the background, by which
+     * time the watchdog may have suspended the bind or a refused resume may
+     * have dropped it (issue #189), or a borrow may pin another network;
+     * `lease != null` or `isLive` would then
+     * still claim the pin is held.
+     */
+    private fun leaseBound(): Boolean = lease?.let(processBinding::isBound) == true
 
     /**
      * This sign-in's log, exported by the "Log" button. Shared through
@@ -143,6 +192,13 @@ class CaptivePortalActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // Android was already told this sign-in is done, then a configuration
+        // change rebuilt the screen inside the "Signed in" window: just close.
+        if (savedInstanceState?.getBoolean(STATE_REPORTED) == true) {
+            finish()
+            return
+        }
+
         captivePortal = readCaptivePortalExtra(intent)
         // Nullable on purpose. Substituting the constant here would make the
         // system's absent URL indistinguishable from a real one, and the
@@ -156,18 +212,28 @@ class CaptivePortalActivity : ComponentActivity() {
             return
         }
 
-        // The captive portal Network is delivered via EXTRA_NETWORK on newer
-        // API levels. Fall back to the currently-bound or active network if
-        // the extra is missing.
-        val network: Network? = readNetworkExtra(intent)
-            ?: processBinding.current()
-            ?: connectivityManager.activeNetwork
+        // The captive portal Network is delivered via EXTRA_NETWORK; without
+        // it, the currently-bound or active network is considered. Either is
+        // adopted only while it is a Wi-Fi, not a VPN, that Android itself
+        // flags captive (see handoffNetwork): never cellular or a VPN taken
+        // for the captive Wi-Fi, even when the intent names one.
+        val network: Network? = handoffNetwork(
+            fromIntent = readNetworkExtra(intent),
+            fallback = runCatching { processBinding.current() }.getOrNull() ?: connectivityManager.activeNetwork,
+            isCaptiveWifi = { candidate ->
+                val caps = connectivityManager.getNetworkCapabilities(candidate)
+                caps != null &&
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            },
+        )
 
         if (network == null) {
             // Not "the user rejects this network": onDestroy answers
             // DISMISSED, so Android re-checks and re-posts its sign-in
             // notification instead of dropping the Wi-Fi.
-            Log.w(TAG, "No Network found for captive portal; finishing")
+            Log.w(TAG, "No captive Wi-Fi found (the intent's network, or the fallback without one, is not a Wi-Fi Android flags captive); finishing")
             finish()
             return
         }
@@ -186,12 +252,17 @@ class CaptivePortalActivity : ComponentActivity() {
         // routes via that interface. A refused acquire (e.g. EPERM under a
         // secure VPN — the Tunnelled/Blocked path) returns null and claims
         // nothing; classification below still runs and explains why.
+        // Opened from the notification while the app was in the background,
+        // the binding may still be suspended: the lease is then granted but
+        // its bind is deferred to the resume, so it is not logged as bound.
         lease = processBinding.acquire(network)
         if (lease == null) {
             Log.w(TAG, "processBinding.acquire($network) refused; not claiming the binding")
             signInLog.record("Wi-Fi pin refused (a VPN covering Gatepath refuses it)")
-        } else {
+        } else if (leaseBound()) {
             signInLog.record("Wi-Fi pin granted: Gatepath's traffic is bound to this network")
+        } else {
+            signInLog.record("Wi-Fi pin requested: the bind waits until Gatepath is back in the foreground")
         }
 
         Log.i(
@@ -220,7 +291,7 @@ class CaptivePortalActivity : ComponentActivity() {
             // URL when our probe got a 204 (a venue walled garden; see classify).
             // Skip the lookup when classify could not take that branch anyway.
             val urlToResolve = (bound as? ProbeResult.Portal)?.locationUrl
-                ?: androidPortalUrl?.takeIf { bound is ProbeResult.Validated && lease != null }
+                ?: androidPortalUrl?.takeIf { bound is ProbeResult.Validated && leaseBound() }
             val resolved = urlToResolve?.let { url ->
                 val host = runCatching { URI(url).host }.getOrNull()
                 if (host == null || host.all { it.isDigit() || it == '.' } || host.contains(':')) null
@@ -231,14 +302,14 @@ class CaptivePortalActivity : ComponentActivity() {
                     bound, null, vpn.interfaces, strict, resolved,
                     systemPortalUrl = intentPortalUrl,
                     systemFlagsCaptive = systemFlagsCaptive,
-                    processBindHeld = lease != null,
+                    processBindHeld = leaseBound(),
                 ),
             )
             Log.i(
                 TAG,
                 "System handoff confinement: ${state.schemaName} " +
                     "(probe=${probeLabel(bound)}, androidSaysPortal=${androidPortalUrl != null}, " +
-                    "bindHeld=${lease != null}, vpn=${vpn.interfaces})",
+                    "bindHeld=${leaseBound()}, vpn=${vpn.interfaces})",
             )
             signInLog.record("Probe of ${LogRedaction.origin(monitor.probeUrl)} over the Wi-Fi: ${probeDetail(bound)}")
             signInLog.record(
@@ -260,7 +331,15 @@ class CaptivePortalActivity : ComponentActivity() {
                 ?: (state as? ConfinementState.Confined)?.portalUrl
                 ?: CONNECTIVITY_CHECK_URL
             val vpnKind = VpnKind.fromInterfaces(vpn.interfaces)
-            render(state, if (state is ConfinementState.Confined) handoffUrl else null, network, handoffUrl, vpnKind)
+            render(
+                state,
+                if (state is ConfinementState.Confined) handoffUrl else null,
+                network,
+                handoffUrl,
+                vpnKind,
+                // Only a probe that was itself redirected proves the venue intercepts it.
+                watchSignIn = state is ConfinementState.Confined && bound is ProbeResult.Portal,
+            )
         }
     }
 
@@ -294,7 +373,7 @@ class CaptivePortalActivity : ComponentActivity() {
      *   the state, but that alone only proves the probe's own socket routed
      *   correctly — not that [lease] (the process-wide bind the WebView
      *   actually depends on) was granted. The sign-in offer under a VPN is
-     *   kept only when [lease] is also non-null; see
+     *   kept only when [lease] is also still bound ([leaseBound]); see
      *   [ConfinementStateText.handoffUnknown].
      *
      * [ConfinementState.Tunnelled], [ConfinementState.Blocked] and
@@ -302,11 +381,21 @@ class CaptivePortalActivity : ComponentActivity() {
      * the WebView: for those we know *why* the page cannot load, and opening
      * it would reproduce the blank screen this flow exists to prevent.
      */
-    private fun render(state: ConfinementState, url: String?, network: Network, handoffUrl: String, vpnKind: VpnKind) {
+    private fun render(
+        state: ConfinementState,
+        url: String?,
+        network: Network,
+        handoffUrl: String,
+        vpnKind: VpnKind,
+        watchSignIn: Boolean = false,
+    ) {
         timeline?.record(if (url != null) "Showing the login page: ${LogRedaction.origin(url)}" else "Showing the '${state.schemaName}' card")
+        if (url != null && watchSignIn) watchForSignIn(network)
         setContent {
             GatepathTheme {
-                if (url != null) {
+                if (signedIn) {
+                    SignedInConfirmation()
+                } else if (url != null) {
                     PortalScreen(
                         portalUrl = url,
                         network = network,
@@ -335,7 +424,7 @@ class CaptivePortalActivity : ComponentActivity() {
                     // Unknown gets this entry point's own sentence and action;
                     // see this function's KDoc. Null for every other state.
                     val handoffUnknown = (state as? ConfinementState.Unknown)
-                        ?.let { ConfinementStateText.handoffUnknown(it.reason, vpnKind, label, processBindHeld = lease != null) }
+                        ?.let { ConfinementStateText.handoffUnknown(it.reason, vpnKind, label, processBindHeld = leaseBound()) }
                     // Scaffold, not a bare card: enableEdgeToEdge() is active,
                     // so without innerPadding the card draws under the status
                     // and navigation bars.
@@ -355,7 +444,7 @@ class CaptivePortalActivity : ComponentActivity() {
                                     ConfinementAction.OPEN_NETWORK_SETTINGS ->
                                         startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
                                     ConfinementAction.SIGN_IN_HERE ->
-                                        render(state, handoffUrl, network, handoffUrl, vpnKind)
+                                        render(state, handoffUrl, network, handoffUrl, vpnKind, watchSignIn = false)
                                     // Unreachable here: Unknown is the only
                                     // state whose default action is sharing,
                                     // and it is remapped above.
@@ -405,19 +494,95 @@ class CaptivePortalActivity : ComponentActivity() {
         }
     }
 
+    /** What the user sees for the moment between auto-detection and [finish]. */
+    @Composable
+    private fun SignedInConfirmation() {
+        Scaffold { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.signin_detected),
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+
+    /**
+     * Poll for sign-in while STARTED; [repeatOnLifecycle] cancels the probe loop
+     * when the screen stops and restarts it when it returns. The watcher keeps
+     * its progress (portal seen, time budget) across those restarts, so a
+     * sign-in that clears while the screen is stopped is still detected on
+     * return, and the 10-minute budget is total, not per stint. A second call
+     * while a watch is running, or after reporting, does nothing.
+     */
+    private fun watchForSignIn(network: Network) {
+        if (reported || watchJob?.isActive == true) return
+        val watcher = signInWatcher ?: SignInWatcher(
+            probe = { withContext(Dispatchers.IO) { probe.probe(network, testUrl = monitor.probeUrl) } },
+            clock = SystemClock::elapsedRealtime,
+        ).also { signInWatcher = it }
+        watchJob = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (watcher.awaitSignIn()) {
+                    onSignInDetected(watcher)
+                } else {
+                    timeline?.record("Stopped watching for sign-in after 10 minutes in total; tap Dismiss when signed in")
+                    // Cancelling the job (not just returning) stops
+                    // repeatOnLifecycle from re-entering this block on the next
+                    // START; the exhausted watcher would refuse anyway.
+                    watchJob?.cancel()
+                }
+            }
+        }
+    }
+
+    private fun onSignInDetected(watcher: SignInWatcher) {
+        // Runs inside watchJob; cancelling it only takes effect at the next
+        // suspension point, so everything below still runs to completion. It
+        // stops repeatOnLifecycle from re-running the watcher on a later START.
+        watchJob?.cancel()
+        // Integers only: no URL, header or response text goes in this line.
+        val portalAt = watcher.portalSeenAtProbe
+        if (!reportOnce(
+                "Sign-in detected after ${watcher.probeCount} probes (portal seen at probe $portalAt): " +
+                    "told Android to re-check the network",
+            )
+        ) {
+            return
+        }
+        signedIn = true
+        // A rebuild during this window (config change) cancels this scope;
+        // the rebuilt screen sees the saved `reported` flag and finishes itself.
+        lifecycleScope.launch {
+            delay(SIGNED_IN_DISPLAY_MS)
+            finish()
+        }
+    }
+
+    /** Answers Android exactly once; false when something already did. */
+    private fun reportOnce(logLine: String): Boolean {
+        if (reported) return false
+        reported = true
+        captivePortal?.reportCaptivePortalDismissed()
+        timeline?.record(logLine)
+        return true
+    }
+
     /**
      * Tell the system the user signed in. The system re-validates the network
      * and clears the captive-portal flag. Subsequent connectivity goes
      * through the normal validated path.
      */
     private fun reportSignedIn() {
-        if (reported) {
-            finish()
-            return
-        }
-        reported = true
-        captivePortal?.reportCaptivePortalDismissed()
-        timeline?.record("Dismiss tapped: told Android to re-check the network")
+        reportOnce("Dismiss tapped: told Android to re-check the network")
         finish()
     }
 
@@ -449,6 +614,11 @@ class CaptivePortalActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_REPORTED, reported)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         // Leaving without the Dismiss button (back gesture, swipe-away) still
@@ -476,8 +646,11 @@ class CaptivePortalActivity : ComponentActivity() {
         // lease, not by comparing the process-wide slot's current value —
         // see ProcessBinding's KDoc for the full owner/borrower model this
         // replaced the old per-caller compare-and-null with.
-        lease?.let(processBinding::release)
+        // Forget it before releasing, so nothing reads a lease mid-release;
+        // ProcessBinding.release never throws.
+        val held = lease
         lease = null
+        held?.let(processBinding::release)
     }
 
     /** One line for the sign-in log. Error text is masked by LogRedaction.redact on the way in. */
@@ -527,5 +700,7 @@ class CaptivePortalActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "GatepathCaptive"
+        private const val SIGNED_IN_DISPLAY_MS = 1_500L
+        private const val STATE_REPORTED = "reported"
     }
 }

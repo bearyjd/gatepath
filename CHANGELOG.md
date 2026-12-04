@@ -12,8 +12,21 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-04
+
 ### Added
 
+- **Android:** the system sign-in screen now detects a completed sign-in by
+  itself. While the login page is showing (and the screen is in the foreground)
+  it re-probes the network every ~2 s (every 5 s after the first minute; at most
+  10 minutes of watching in total, and a sign-in that clears while the screen is
+  stopped is still detected on return). Once a probe has been redirected to the portal, two 204
+  answers in a row make it tell Android to re-check the network, show "Signed
+  in" and close. Previously Android only re-checked after Dismiss, back or
+  swipe-away, and otherwise took minutes to notice, leaving the network flagged
+  captive until the user tapped Dismiss. A venue that answers the probe with 204
+  before login never triggers this handoff, and neither does the "try signing in
+  anyway" page; tap Dismiss there.
 - **Android:** a sign-in log on the system sign-in screen. A "Log" button
   (between the title and Dismiss) and an "Export log" button on every status
   card export Gatepath's own step-by-step record of the sign-in: what Android
@@ -24,6 +37,48 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Fixed
 
+- **Android:** the Tailscale exit-node check (a connection to
+  `100.100.100.100:80`) now runs only when a VPN interface carries a
+  Tailscale-range address (100.64.0.0/10 or `fd7a:115c:a1e0::/48`) or is named
+  `tailscale*`. With only another VPN up (e.g. TorGuard) it was sent into that
+  VPN's tunnel, telling its provider that the user checks for Tailscale. Other
+  VPNs that also use 100.64.0.0/10 (e.g. Cloudflare WARP) are still probed. One
+  interface that cannot be read no longer stops the check for the others.
+- **Android:** after a screen lock, a screen timeout or a switch to another
+  app in the middle of a sign-in, the sign-in page no longer loads over the
+  VPN or mobile data. Gatepath let go of the Wi-Fi when it went to the
+  background and never took it back, so the page's next steps (the form you
+  submit, the pages it opens) left over the wrong route, and a portal only
+  reachable on the hotel Wi-Fi failed. Now Gatepath only pauses its hold on the
+  Wi-Fi while in the background and puts it back when you return. It also asks
+  the sign-in page to go blank as soon as the sign-in screen leaves view, before
+  it pauses that hold (the blank itself finishes a moment later), and the page
+  is reloaded from the portal's address when you come back and Gatepath holds
+  the Wi-Fi again. Anything you had typed into the page is lost. While
+  Gatepath does not hold the Wi-Fi, the page's loads and requests are refused
+  instead of sent. If Android refuses the Wi-Fi when you return (a VPN came up,
+  or the Wi-Fi is gone), the page stays blank and Gatepath says why. If
+  Gatepath's own network check is briefly using another network while the page
+  is open, the page is blanked (what you typed is lost) and Gatepath tries
+  again a second later (for up to 30 seconds, then it stops and says why)
+  instead of giving up; before, the page stayed but its requests failed for the
+  few seconds the check ran. If Android refuses to put Gatepath back on the
+  Wi-Fi while the page is open, Gatepath no longer lets go of the network it
+  was on: the page is blanked at once and Gatepath says why. A screen that is
+  not showing never takes the Wi-Fi or loads the page; that waits until it is
+  shown again. Service workers' fetches now get the same check as the page's
+  own requests. The same blank-first order now applies when the sign-in page
+  closes or moves to a new network; if the old page has not gone blank within
+  two seconds of the move, Gatepath stops and says why. Not fully covered:
+  Android's web view opens connections after Gatepath's per-request check, so
+  a connection the page's engine opens on its own, a redirect hop or a
+  WebSocket that is already open is not checked one by one, and Gatepath's
+  network check can still move the whole app to another network for the few
+  seconds it runs. (issue #189)
+- **Android:** the system sign-in screen no longer treats your mobile data, a
+  VPN or an already signed-in Wi-Fi as the captive Wi-Fi: the network Android
+  names, or the fallback when it names none, is used only if it is a Wi-Fi
+  (not a VPN) that Android flags as captive; otherwise the screen closes.
 - **Android:** folding, unfolding or rotating the phone on the system sign-in
   screen no longer rebuilds it. A rebuild ran the whole check again, so it
   could swap the sign-in page for the "could not work out what this network
@@ -284,7 +339,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.1.0...main
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.0...main
+[1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.1.0
 [1.0.1]: https://github.com/bearyjd/gatepath/releases/tag/v1.0.1
 [1.0.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.0.0

@@ -57,4 +57,40 @@ object VpnHeuristics {
             ?.jsonPrimitive?.contentOrNull
         !exitNodeId.isNullOrEmpty()
     }.getOrDefault(false)
+
+    /**
+     * Decides [VpnInfo.isTailscaleFullTunnel]. [probe] (the localapi request to
+     * 100.100.100.100) runs only when some VPN interface looks like Tailscale:
+     * it carries a Tailscale-range address ([isTailscaleAddress]) or is named
+     * `tailscale*` (a name-only match with no address info still probes).
+     * Android names Tailscale's interface `tun*`, indistinguishable from any
+     * other VPN by name, hence the address check. With another VPN up and no
+     * Tailscale, the SYN would be routed into that provider's tunnel and tell
+     * it the user checks for Tailscale, so the result is `false` without
+     * probing — the same value a failed or unconfirmed probe yields.
+     */
+    fun resolveTailscaleFullTunnel(vpnInterfaces: List<VpnIface>, probe: () -> Boolean): Boolean {
+        val looksLikeTailscale = vpnInterfaces.any { iface ->
+            VpnKind.fromInterfaces(listOf(iface.name)) == VpnKind.TAILSCALE ||
+                iface.addresses.any(::isTailscaleAddress)
+        }
+        return if (looksLikeTailscale) probe() else false
+    }
+
+    /**
+     * True if [address] (textual IPv4/IPv6, optional `%scope`) is in
+     * 100.64.0.0/10 (CGNAT range Tailscale assigns) or fd7a:115c:a1e0::/48.
+     */
+    fun isTailscaleAddress(address: String): Boolean {
+        val addr = address.trim().substringBefore('%').lowercase()
+        if (addr.startsWith("fd7a:115c:a1e0:")) return true
+        val octets = addr.split('.')
+        if (octets.size != 4) return false
+        val first = octets[0].toIntOrNull() ?: return false
+        val second = octets[1].toIntOrNull() ?: return false
+        return first == 100 && second in 64..127
+    }
 }
+
+/** A VPN-pattern interface and its textual addresses (no android types). */
+data class VpnIface(val name: String, val addresses: List<String>)
