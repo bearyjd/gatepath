@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gatepath"
-version = "1.2.0"
+version = "1.2.1"
 description = "Captive portal handler for Linux desktop"
 readme = "README.md"
 requires-python = ">=3.11"

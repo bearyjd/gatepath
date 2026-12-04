@@ -12,13 +12,19 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-04
+
+Metadata-only release: there are no code changes since 1.2.0. It corrects the
+1.2.0 release notes and AppStream text, which wrongly said the desktop was
+unchanged. Only version strings and release metadata differ from 1.2.0.
+
 ## [1.2.0] - 2026-12-04
 
 > The AppStream metainfo shipped in the v1.2.0 tag said "Desktop is unchanged
 > in this release", and the first published notes listed only the Android items.
 > The desktop app and host helper did change, including the security fixes
-> below. This section corrects the record on `main`; the artifacts built from
-> the v1.2.0 tag still carry the old metainfo text.
+> below. This section corrects the record on `main`; the corrected text ships
+> in 1.2.1 (the v1.2.0 artifacts still carry the old metainfo text).
 
 ### Added
 
@@ -397,7 +403,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.0...main
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.1...main
+[1.2.1]: https://github.com/bearyjd/gatepath/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.1.0
 [1.0.1]: https://github.com/bearyjd/gatepath/releases/tag/v1.0.1
