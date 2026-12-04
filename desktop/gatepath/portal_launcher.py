@@ -25,6 +25,7 @@ import logging
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from gatepath.nm_retrigger_gate import NMTriggered, Outcome
 from gatepath.portal_session import (
     PortalPhase,
     PortalSession,
@@ -105,7 +106,7 @@ class PortalLauncher:
       import.
     - *on_opened* / *on_declined* / *on_skipped* — outcome callbacks for
       NM-triggered detections (:py:meth:`on_nm_detected`), each called at most
-      once per detection: *opened* when a window actually opened, *declined*
+      once per detection and given the offer id: *opened* when a window actually opened, *declined*
       when none did (prompt dismissed, helper refusal, build failure, error),
       *skipped* when a live session got there first (not a strike).
     """
@@ -117,9 +118,9 @@ class PortalLauncher:
         *,
         detect_vpn: Callable[[], list[str]] = detect_vpn_interfaces,
         dispatch: Dispatch | None = None,
-        on_opened: Callable[[], None] | None = None,
-        on_declined: Callable[[], None] | None = None,
-        on_skipped: Callable[[], None] | None = None,
+        on_opened: Callable[[int], None] | None = None,
+        on_declined: Callable[[int], None] | None = None,
+        on_skipped: Callable[[int], None] | None = None,
     ) -> None:
         self._open_portal = open_portal
         self._is_session_active = is_session_active
@@ -138,40 +139,42 @@ class PortalLauncher:
 
     def on_detected(self, portal_url: str) -> None:
         """Probe-triggered detection (runs on the monitor's daemon thread)."""
-        self._detect(portal_url, nm_triggered=False)
+        self._detect(portal_url, None)
 
-    def on_nm_detected(self, portal_url: str) -> None:
+    def on_nm_detected(self, trigger: NMTriggered) -> None:
         """NM-triggered detection: the open is offered to the user and must
-        stay inside the helper's netns (never an in-process fallback)."""
-        self._detect(portal_url, nm_triggered=True)
+        stay inside the helper's netns (never an in-process fallback). Every
+        outcome is reported bound to ``trigger.offer_id``."""
+        self._detect(trigger.url, trigger)
 
-    def _detect(self, portal_url: str, *, nm_triggered: bool) -> None:
+    def _detect(self, portal_url: str, trigger: Optional[NMTriggered]) -> None:
         """Never raises: the monitor loop logs and continues, but this is
         defensive regardless. Applies the re-entrancy guard first, gathers VPN
         context, builds the ACTIVE session, then schedules ``open_portal`` on
         the main loop (re-checking the guard there, since a probe-path session
         can start in between)."""
+        nm_triggered = trigger is not None
         callbacks = {
-            "opened": self._on_opened,
-            "declined": self._on_declined,
-            "skipped": self._on_skipped,
+            Outcome.OPENED: self._on_opened,
+            Outcome.DECLINED: self._on_declined,
+            Outcome.SKIPPED: self._on_skipped,
         }
-        reported: list[str] = []
+        reported: list[Outcome] = []
 
-        def report(outcome: str) -> None:
-            if not nm_triggered or reported:
+        def report(outcome: Outcome) -> None:
+            if trigger is None or reported:
                 return
             reported.append(outcome)
             callback = callbacks[outcome]
             if callback is not None:
-                callback()
+                callback(trigger.offer_id)
 
         try:
             if self._is_session_active():
                 logger.info(
                     "portal_launcher: portal already active; ignoring re-detection"
                 )
-                report("skipped")
+                report(Outcome.SKIPPED)
                 return
 
             try:
@@ -188,7 +191,7 @@ class PortalLauncher:
                 logger.warning(
                     "portal_launcher: could not build session for %s", portal_url
                 )
-                report("declined")
+                report(Outcome.DECLINED)
                 return
 
             dispatch = self._resolve_dispatch()
@@ -199,18 +202,20 @@ class PortalLauncher:
                     self._open_portal(portal_url, session)
                     return False
                 if self._is_session_active():
-                    report("skipped")
+                    report(Outcome.SKIPPED)
                     return False
                 try:
                     self._open_portal(
                         portal_url, session, nm_triggered=True, report=report
                     )
-                except Exception:
-                    report("declined")
-                    raise
+                except Exception:  # noqa: BLE001 — never re-raise into GLib.
+                    logger.exception(
+                        "portal_launcher: NM-triggered open failed for %s", portal_url
+                    )
+                    report(Outcome.DECLINED)
                 return False
 
             dispatch(_open_on_main_loop)
         except Exception:  # noqa: BLE001 — must not escape the monitor thread.
             logger.exception("portal_launcher: detection failed for %s", portal_url)
-            report("declined")
+            report(Outcome.DECLINED)

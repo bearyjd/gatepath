@@ -18,6 +18,9 @@ from gatepath.desktop_isolation import (
     wait_result_to_close_reason,
 )
 from gatepath.diag.engine import DiagnosisResult
+from gatepath.nm_prompt import NM_PROMPT_TEXT, NMPromptController
+from gatepath.nm_retrigger_gate import Outcome, OutcomeReport
+from gatepath.vpn_detector import detect_vpn_interfaces
 from gatepath.diag.report import Cause
 from gatepath.diagnosis_runner import run_diagnostics_async
 from gatepath.mac_handoff import (
@@ -54,12 +57,6 @@ logger = logging.getLogger(__name__)
 # never a bind target — so a stable placeholder is correct here.
 _DEFAULT_ROUTE_LABEL = "(default route)"
 
-# Consent prompt for an NM-triggered open (fixed text: nothing network-supplied).
-NM_PROMPT_TEXT = (
-    "Sign-in page detected behind your VPN. Open it in the isolated window?"
-)
-# An unanswered prompt counts as a decline after this long.
-NM_PROMPT_EXPIRY_SECONDS = 120
 
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
@@ -172,6 +169,7 @@ try:
             isolation: Optional[DesktopIsolation] = None,
             captive_interface_lookup: Optional[CaptiveInterfaceLookup] = None,
             mac_source: Optional[DeviceMacSource] = None,
+            nm_vpn_active: Optional[Callable[[], bool]] = None,
         ) -> None:
             super().__init__(application=application)
             self._probe_url = probe_url
@@ -197,10 +195,9 @@ try:
             # session (it can wait ~20 s) is dropped instead of warning inside
             # the next one.
             self._mac_session = 0
-            # Pending NM-triggered offer awaiting the user's click: the
-            # (url, session, report) triple and its expiry timer.
-            self._nm_offer = None
-            self._nm_offer_timer: Optional[int] = None
+            self._nm_vpn_active = nm_vpn_active or (
+                lambda: bool(detect_vpn_interfaces())
+            )
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -213,6 +210,20 @@ try:
             self.set_title("Gatepath")
             self.set_default_size(900, 650)
             self._build_ui()
+            # Consent prompt for NM-triggered opens (needs the banner above).
+            self._nm_prompt_ctl = NMPromptController(
+                banner=self._nm_prompt,
+                schedule=GLib.timeout_add_seconds,
+                cancel=GLib.source_remove,
+                is_session_active=self.is_session_active,
+                vpn_active=self._nm_vpn_active,
+                still_captive=self._nm_still_captive,
+                open_now=lambda url, session, report: self._open_portal_now(
+                    url, session, report, nm_triggered=True
+                ),
+                show_notice=self._show_notice,
+                show_refusal=self._show_nm_refusal,
+            )
             self.connect("close-request", self._on_close_request)
 
         def _on_close_request(self, _window: object) -> bool:
@@ -221,9 +232,7 @@ try:
             Returns False to let the default close proceed unchanged.
             """
             self._alive = False
-            offer = self._clear_nm_offer()
-            if offer is not None and offer[2] is not None:
-                offer[2]("declined")
+            self._nm_prompt_ctl.cancel_pending(Outcome.DECLINED)
             return False
 
         def _build_ui(self) -> None:
@@ -379,7 +388,7 @@ try:
             active_session: PortalSession,
             *,
             nm_triggered: bool = False,
-            report: Optional[Callable[[str], None]] = None,
+            report: Optional[OutcomeReport] = None,
         ) -> bool:
             """Switch to the portal WebView via the controller.
 
@@ -392,64 +401,49 @@ try:
             helper by itself: it shows a fixed-text consent banner and returns
             False; only a click on "Open" engages (see
             ``_on_nm_prompt_clicked``). *report* receives exactly one of
-            ``"opened"``, ``"declined"`` (prompt dismissed, helper refused) or
-            ``"skipped"`` (a live session exists; banners are left alone).
+            ``Outcome.OPENED``, ``Outcome.DECLINED`` (prompt dismissed, helper
+            refused, error) or ``Outcome.SKIPPED`` (a live session exists or the
+            reason for the offer is gone; banners are left alone).
 
             Returns True iff a portal window was opened by this call.
             """
             if nm_triggered:
-                self._offer_nm_open(portal_url, active_session, report)
+                self._nm_prompt_ctl.offer(portal_url, active_session, report)
                 return False
+            # A probe-path open supersedes any pending NM offer.
+            self._nm_prompt_ctl.cancel_pending(Outcome.SKIPPED)
             return self._open_portal_now(portal_url, active_session, None)
 
-        def _offer_nm_open(
-            self,
-            portal_url: str,
-            active_session: PortalSession,
-            report: Optional[Callable[[str], None]],
-        ) -> None:
-            if self.is_session_active() or self._nm_offer is not None:
-                if report is not None:
-                    report("skipped")
-                return
-            self._nm_offer = (portal_url, active_session, report)
-            self._nm_prompt.set_revealed(True)
-            self._nm_offer_timer = GLib.timeout_add_seconds(
-                NM_PROMPT_EXPIRY_SECONDS, self._on_nm_prompt_expired
-            )
-
-        def _clear_nm_offer(self):  # type: ignore[no-untyped-def]
-            offer, self._nm_offer = self._nm_offer, None
-            self._nm_prompt.set_revealed(False)
-            if self._nm_offer_timer is not None:
-                GLib.source_remove(self._nm_offer_timer)
-                self._nm_offer_timer = None
-            return offer
-
-        def _on_nm_prompt_clicked(self, _banner: object) -> None:
-            offer = self._clear_nm_offer()
-            if offer is None:
-                return
-            portal_url, active_session, report = offer
-            if self.is_session_active():
-                if report is not None:
-                    report("skipped")
-                return
-            self._open_portal_now(portal_url, active_session, report, nm_triggered=True)
+        def _on_nm_prompt_clicked(self, banner: object) -> None:
+            self._nm_prompt_ctl.on_clicked(banner)
 
         def _on_nm_prompt_expired(self) -> bool:
-            """The prompt was not accepted in time: a decline, nothing engaged."""
-            self._nm_offer_timer = None  # the source ends by returning False
-            offer = self._clear_nm_offer()
-            if offer is not None and offer[2] is not None:
-                offer[2]("declined")
-            return False
+            return self._nm_prompt_ctl.on_expired()
+
+        def _nm_still_captive(self) -> bool:
+            """NM still names a captive interface (True when there is no lookup:
+            the helper-less refusal path then reports it)."""
+            lookup = self._captive_interface_lookup
+            return lookup is None or lookup.get_captive_interface() is not None
+
+        def _show_notice(self, text: str) -> None:
+            """Neutral one-line notice (reuses the warning banner)."""
+            self._vpn_banner.set_title(GLib.markup_escape_text(text))
+            self._vpn_banner.set_revealed(True)
+
+        def _show_nm_refusal(self, active_session: PortalSession) -> None:
+            self.show_vpn_warning(
+                active_session.vpn_interfaces_detected,
+                "A VPN is hiding the sign-in page and Gatepath could not "
+                "open it in an isolated window. Pause the VPN, then "
+                "reconnect to the network to sign in.",
+            )
 
         def _open_portal_now(
             self,
             portal_url: str,
             active_session: PortalSession,
-            report: Optional[Callable[[str], None]],
+            report: Optional[OutcomeReport],
             *,
             nm_triggered: bool = False,
         ) -> bool:
@@ -470,20 +464,15 @@ try:
             self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
                 if report is not None:
-                    report("opened")
+                    report(Outcome.OPENED)
                 return True
             if nm_triggered:
                 logger.warning(
                     "NM-triggered portal not opened: helper unavailable or refused"
                 )
-                self.show_vpn_warning(
-                    active_session.vpn_interfaces_detected,
-                    "A VPN is hiding the sign-in page and Gatepath could not "
-                    "open it in an isolated window. Pause the VPN, then "
-                    "reconnect to the network to sign in.",
-                )
+                self._show_nm_refusal(active_session)
                 if report is not None:
-                    report("declined")
+                    report(Outcome.DECLINED)
                 return False
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
             # for deployments without helper access — notably the Flatpak,
