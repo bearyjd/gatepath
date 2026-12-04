@@ -1,0 +1,283 @@
+"""Fake-NM tests for gatepath.nm_profile_pin (the in-memory pin writer).
+
+Only fakes: nothing here proves real NetworkManager behaviour.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Optional
+
+import pytest
+
+from gatepath.mac_pin_journal import new_entry, value_matches
+from gatepath.nm_profile_pin import (
+    PIN_UPDATE2_FLAGS,
+    UPDATE2_FLAG_IN_MEMORY,
+    UPDATE2_FLAG_IN_MEMORY_ONLY,
+    UPDATE2_FLAG_NO_REAPPLY,
+    UPDATE2_FLAG_TO_DISK,
+    NMProfilePinner,
+    PinOutcome,
+    ReadOutcome,
+    RevertOutcome,
+)
+
+NM = "org.freedesktop.NetworkManager"
+MAC_NM = "02:00:5E:10:00:01"  # NM reports upper case
+MAC = MAC_NM.lower()
+UUID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+BOOT = "c0ffee00-1111-4222-8333-444455556666"
+
+
+class Opaque:
+    """Stands in for a typed D-Bus variant the adapter must pass through untouched."""
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Opaque) and other.value == self.value
+
+
+class FakeTransport:
+    def __init__(
+        self,
+        *,
+        assigned: Optional[str] = "random",
+        state: int = 100,
+        hw: object = MAC_NM,
+        unsaved: bool = True,
+        wifi_devices: int = 1,
+        fail: frozenset = frozenset(),
+    ) -> None:
+        wireless = {"ssid": Opaque(b"Cafe"), "cloned-mac-address": Opaque(b"\x02\x00")}
+        if assigned is not None:
+            wireless["assigned-mac-address"] = Opaque(assigned)
+        self.settings = {
+            "connection": {"id": Opaque("Cafe"), "uuid": Opaque(UUID), "type": Opaque("802-11-wireless")},
+            "802-11-wireless": wireless,
+            "ipv4": {"method": Opaque("auto")},
+        }
+        self.state = state
+        self.hw = hw
+        self.unsaved = unsaved
+        self.wifi_devices = wifi_devices
+        self.fail = fail
+        self.updates: list[tuple[str, dict, int]] = []
+
+    def _maybe_fail(self, op: str) -> None:
+        if op in self.fail:
+            raise RuntimeError(f"org.freedesktop.NetworkManager.Failed: {op} failed for {MAC_NM}")
+
+    def device_path(self, interface: str) -> str:
+        self._maybe_fail("device_path")
+        assert interface == "wlan0"
+        return "/dev/1"
+
+    def device_paths(self) -> list[str]:
+        self._maybe_fail("device_paths")
+        return [f"/dev/{i}" for i in range(1, self.wifi_devices + 1)] + ["/dev/eth"]
+
+    def get_property(self, path: str, interface: str, name: str) -> object:
+        self._maybe_fail(f"prop:{name}")
+        table = {
+            (f"{NM}.Device", "State"): self.state,
+            (f"{NM}.Device", "HwAddress"): self.hw,
+            (f"{NM}.Device", "ActiveConnection"): "/active/1",
+            (f"{NM}.Device", "DeviceType"): 1 if path == "/dev/eth" else 2,
+            (f"{NM}.Connection.Active", "Connection"): "/settings/1",
+            (f"{NM}.Settings.Connection", "Flags"): 0x1 if self.unsaved else 0x0,
+        }
+        return table[(interface, name)]
+
+    def connection_path_by_uuid(self, uuid: str) -> str:
+        self._maybe_fail("by_uuid")
+        assert uuid == UUID
+        return "/settings/1"
+
+    def get_settings(self, path: str) -> dict:
+        self._maybe_fail("get_settings")
+        assert path == "/settings/1"
+        return copy.deepcopy(self.settings)
+
+    def unpack(self, value: object) -> object:
+        return value.value if isinstance(value, Opaque) else value
+
+    def pack_string(self, value: str) -> object:
+        return Opaque(value)
+
+    def update2(self, path: str, settings: dict, flags: int) -> None:
+        self._maybe_fail("update2")
+        self.updates.append((path, copy.deepcopy(settings), flags))
+        self.settings = copy.deepcopy(settings)
+
+
+def _read(t: FakeTransport):
+    return NMProfilePinner(t).read_source("wlan0")
+
+
+# ── flag constants ─────────────────────────────────────────────────────────
+
+
+def test_flag_values_match_nm_dbus_api() -> None:
+    assert UPDATE2_FLAG_TO_DISK == 0x1
+    assert UPDATE2_FLAG_IN_MEMORY == 0x2
+    assert UPDATE2_FLAG_IN_MEMORY_ONLY == 0x8
+    assert UPDATE2_FLAG_NO_REAPPLY == 0x40
+    assert PIN_UPDATE2_FLAGS == 0x42
+
+
+# ── read_source ────────────────────────────────────────────────────────────
+
+
+def test_read_source_reads_activated_device() -> None:
+    result = _read(FakeTransport())
+    assert result.outcome is ReadOutcome.OK
+    src = result.source
+    assert src is not None
+    assert src.address == MAC
+    assert src.profile_uuid == UUID
+    assert src.original_policy == "random"
+    assert src.facts.policy == "random"
+    assert src.wifi_device_count == 1
+    assert MAC not in repr(result) and MAC_NM not in repr(result)
+
+
+def test_read_source_refuses_when_not_activated() -> None:
+    assert _read(FakeTransport(state=70)).outcome is ReadOutcome.NOT_ACTIVATED
+
+
+@pytest.mark.parametrize("hw", [None, "", "garbage", 5])
+def test_read_source_refuses_unreadable_address(hw: object) -> None:
+    assert _read(FakeTransport(hw=hw)).outcome is ReadOutcome.ADDRESS_UNREADABLE
+
+
+@pytest.mark.parametrize("op", ["device_path", "prop:State", "prop:HwAddress", "get_settings"])
+def test_read_source_nm_errors_are_typed_and_logged(op: str, caplog: pytest.LogCaptureFixture) -> None:
+    result = _read(FakeTransport(fail=frozenset({op})))
+    assert result.outcome is ReadOutcome.NM_ERROR
+    assert result.source is None
+    assert caplog.records
+    assert MAC_NM not in caplog.text and MAC not in caplog.text
+
+
+def test_read_source_counts_only_wifi_devices() -> None:
+    assert _read(FakeTransport(wifi_devices=3)).source.wifi_device_count == 3
+
+
+# ── pin ────────────────────────────────────────────────────────────────────
+
+
+def test_pin_sends_in_memory_no_reapply_only_with_string_and_no_cloned() -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    result = pinner.pin(src)
+    assert result.outcome is PinOutcome.PINNED
+    assert len(t.updates) == 1
+    path, sent, flags = t.updates[0]
+    assert path == "/settings/1"
+    assert flags == 0x42
+    assert not flags & (UPDATE2_FLAG_TO_DISK | UPDATE2_FLAG_IN_MEMORY_ONLY)
+    wireless = sent["802-11-wireless"]
+    assert wireless["assigned-mac-address"] == Opaque(MAC)
+    assert isinstance(wireless["assigned-mac-address"].value, str)
+    assert "cloned-mac-address" not in wireless
+    # Everything else is passed through untouched (Update2 replaces the whole profile).
+    assert sent["connection"] == t.get_settings("/settings/1")["connection"]
+    assert wireless["ssid"] == Opaque(b"Cafe")
+    assert sent["ipv4"] == {"method": Opaque("auto")}
+
+
+def test_pin_refuses_if_profile_changed_since_read() -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    t.settings["802-11-wireless"]["assigned-mac-address"] = Opaque("stable")
+    assert pinner.pin(src).outcome is PinOutcome.PROFILE_CHANGED
+    assert t.updates == []
+
+
+@pytest.mark.parametrize("op", ["get_settings", "update2"])
+def test_pin_nm_error_is_typed(op: str, caplog: pytest.LogCaptureFixture) -> None:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    src = pinner.read_source("wlan0").source
+    t.fail = frozenset({op})
+    assert pinner.pin(src).outcome is PinOutcome.NM_ERROR
+    assert caplog.records
+    assert MAC_NM not in caplog.text and MAC not in caplog.text
+
+
+# ── revert ─────────────────────────────────────────────────────────────────
+
+
+def _pinned() -> tuple[FakeTransport, NMProfilePinner]:
+    t = FakeTransport()
+    pinner = NMProfilePinner(t)
+    assert pinner.pin(pinner.read_source("wlan0").source).outcome is PinOutcome.PINNED
+    return t, pinner
+
+
+def test_revert_restores_policy_in_memory_with_no_reapply() -> None:
+    t, pinner = _pinned()
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.REVERTED
+    _, sent, flags = t.updates[-1]
+    assert flags == 0x42
+    assert sent["802-11-wireless"]["assigned-mac-address"] == Opaque("random")
+    assert "cloned-mac-address" not in sent["802-11-wireless"]
+
+
+def test_revert_to_unset_removes_key() -> None:
+    t, pinner = _pinned()
+    assert pinner.revert("/settings/1", lambda v: v == MAC, None).outcome is RevertOutcome.REVERTED
+    assert "assigned-mac-address" not in t.updates[-1][1]["802-11-wireless"]
+
+
+def test_revert_leaves_a_changed_value_alone() -> None:
+    t, pinner = _pinned()
+    t.settings["802-11-wireless"]["assigned-mac-address"] = Opaque("stable")
+    before = len(t.updates)
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.VALUE_CHANGED
+    assert len(t.updates) == before
+
+
+def test_revert_works_with_journal_matcher() -> None:
+    t, pinner = _pinned()
+    entry = new_entry(UUID, BOOT, MAC, "random", now=1.0)
+    assert pinner.revert("/settings/1", lambda v: value_matches(entry, v), "random").outcome is (
+        RevertOutcome.REVERTED
+    )
+
+
+@pytest.mark.parametrize("op", ["get_settings", "update2"])
+def test_revert_nm_error_is_typed(op: str) -> None:
+    t, pinner = _pinned()
+    t.fail = frozenset({op})
+    assert pinner.revert("/settings/1", lambda v: v == MAC, "random").outcome is RevertOutcome.NM_ERROR
+
+
+# ── read_state (recovery) ──────────────────────────────────────────────────
+
+
+def test_read_state_reports_value_and_unsaved() -> None:
+    t, pinner = _pinned()
+    state = pinner.read_state(UUID)
+    assert state.outcome is ReadOutcome.OK
+    assert state.settings_path == "/settings/1"
+    assert state.current_value == MAC
+    assert state.unsaved is True
+    assert MAC not in repr(state)
+
+
+def test_read_state_saved_profile() -> None:
+    t = FakeTransport(unsaved=False)
+    assert NMProfilePinner(t).read_state(UUID).unsaved is False
+
+
+def test_read_state_profile_gone() -> None:
+    t = FakeTransport(fail=frozenset({"by_uuid"}))
+    assert NMProfilePinner(t).read_state(UUID).outcome is ReadOutcome.NM_ERROR

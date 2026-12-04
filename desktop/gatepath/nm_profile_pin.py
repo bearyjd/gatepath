@@ -1,0 +1,245 @@
+"""In-memory NetworkManager MAC pin (Stage 2 writer). NOT WIRED to the app.
+
+Writes exactly one thing: ``802-11-wireless.assigned-mac-address`` on one
+profile, through ``Settings.Connection.Update2`` with flags
+``IN_MEMORY | NO_REAPPLY`` (0x42) and nothing else:
+
+* never ``TO_DISK`` (0x1): the on-disk profile must stay byte-identical;
+* never ``IN_MEMORY_ONLY`` (0x8): that detaches the profile from its file and
+  deletes the file when the in-memory copy goes away;
+* never ``Update`` / ``Save``;
+* ``NO_REAPPLY`` (0x40) so neither the pin nor its revert is pushed onto the
+  live link (which would change the MAC under the portal).
+
+The value is a D-Bus string (``s``); the deprecated byte-array
+``cloned-mac-address`` (``ay``) is stripped from the dict before sending.
+Update2 replaces the whole profile, so every other value is passed back
+exactly as ``GetSettings`` returned it (opaque to this module; the transport
+keeps the D-Bus types). The pin value comes only from ``Device.HwAddress``
+read while the device state is ACTIVATED (100), never from a file.
+
+Every NetworkManager error becomes a typed result and is logged with any
+MAC-shaped text redacted. Use with :py:mod:`gatepath.mac_pin_journal`: the
+journal entry must be written BEFORE :py:meth:`NMProfilePinner.pin`.
+"""
+
+from __future__ import annotations
+
+import enum
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Callable, Optional, Protocol
+
+from gatepath.mac_handoff import normalise_mac
+from gatepath.mac_pin_policy import ProfileFacts, profile_facts
+
+logger = logging.getLogger(__name__)
+
+UPDATE2_FLAG_TO_DISK = 0x1
+UPDATE2_FLAG_IN_MEMORY = 0x2
+UPDATE2_FLAG_IN_MEMORY_ONLY = 0x8
+UPDATE2_FLAG_NO_REAPPLY = 0x40
+PIN_UPDATE2_FLAGS = UPDATE2_FLAG_IN_MEMORY | UPDATE2_FLAG_NO_REAPPLY
+
+SETTINGS_FLAG_UNSAVED = 0x1
+_DEVICE_STATE_ACTIVATED = 100
+_DEVICE_TYPE_WIFI = 2
+_NM = "org.freedesktop.NetworkManager"
+_WIRELESS = "802-11-wireless"
+_ASSIGNED = "assigned-mac-address"
+_CLONED = "cloned-mac-address"
+_MAC_TEXT = re.compile(r"[0-9a-fA-F]{2}([:-][0-9a-fA-F]{2}){5}")
+
+Settings = dict  # {section: {key: opaque D-Bus value}}
+
+
+class NMTransport(Protocol):
+    """The NetworkManager calls the pinner needs. Production: Gio over the
+    system bus (:py:mod:`gatepath.nm_gio_transport`); tests: a fake."""
+
+    def device_path(self, interface: str) -> str: ...
+    def device_paths(self) -> list[str]: ...
+    def get_property(self, path: str, interface: str, name: str) -> object: ...
+    def connection_path_by_uuid(self, uuid: str) -> str: ...
+    def get_settings(self, path: str) -> Settings: ...
+    def unpack(self, value: object) -> object: ...
+    def pack_string(self, value: str) -> object: ...
+    def update2(self, path: str, settings: Settings, flags: int) -> None: ...
+
+
+class ReadOutcome(enum.Enum):
+    OK = "ok"
+    NM_ERROR = "nm_error"
+    NOT_ACTIVATED = "not_activated"
+    ADDRESS_UNREADABLE = "address_unreadable"
+    PROFILE_UNREADABLE = "profile_unreadable"
+
+
+class PinOutcome(enum.Enum):
+    PINNED = "pinned"
+    NM_ERROR = "nm_error"
+    PROFILE_CHANGED = "profile_changed"
+
+
+class RevertOutcome(enum.Enum):
+    REVERTED = "reverted"
+    VALUE_CHANGED = "value_changed"
+    NM_ERROR = "nm_error"
+
+
+@dataclass(frozen=True)
+class PinSource:
+    """Everything read before setup. ``original_policy`` is the in-memory
+    backup used for the revert; ``address`` never reaches a repr."""
+
+    settings_path: str
+    profile_uuid: str
+    address: str = field(repr=False)
+    original_policy: Optional[str] = field(repr=False)
+    facts: ProfileFacts = field(repr=False)
+    wifi_device_count: int = 0
+
+
+@dataclass(frozen=True)
+class ReadResult:
+    outcome: ReadOutcome
+    source: Optional[PinSource] = None
+
+
+@dataclass(frozen=True)
+class PinResult:
+    outcome: PinOutcome
+
+
+@dataclass(frozen=True)
+class RevertResult:
+    outcome: RevertOutcome
+
+
+@dataclass(frozen=True)
+class ProfileState:
+    outcome: ReadOutcome
+    settings_path: str = ""
+    current_value: Optional[str] = field(default=None, repr=False)
+    unsaved: bool = False
+
+
+def _log_nm_error(action: str, exc: Exception) -> None:
+    detail = _MAC_TEXT.sub("<mac>", str(exc))
+    logger.warning("MAC pin: %s failed: %s: %s", action, type(exc).__name__, detail)
+
+
+def _with_assigned(settings: Settings, value: Optional[object]) -> Settings:
+    """New dict: ``assigned-mac-address`` set (or removed for None), the
+    deprecated ``cloned-mac-address`` stripped, everything else untouched."""
+    wireless = {
+        k: v for k, v in settings.get(_WIRELESS, {}).items() if k not in (_ASSIGNED, _CLONED)
+    }
+    if value is not None:
+        wireless[_ASSIGNED] = value
+    return {**settings, _WIRELESS: wireless}
+
+
+class NMProfilePinner:
+    def __init__(self, transport: NMTransport) -> None:
+        self._t = transport
+
+    def _unpacked(self, settings: Settings) -> dict:
+        return {
+            section: {k: self._t.unpack(v) for k, v in values.items()}
+            for section, values in settings.items()
+            if isinstance(values, dict)
+        }
+
+    def _assigned(self, settings: Settings) -> Optional[str]:
+        value = self._t.unpack(settings.get(_WIRELESS, {}).get(_ASSIGNED))
+        return value if isinstance(value, str) else None
+
+    def _activated(self, device: str) -> bool:
+        return self._t.get_property(device, f"{_NM}.Device", "State") == _DEVICE_STATE_ACTIVATED
+
+    def _wifi_count(self) -> int:
+        return sum(
+            1
+            for path in self._t.device_paths()
+            if self._t.get_property(path, f"{_NM}.Device", "DeviceType") == _DEVICE_TYPE_WIFI
+        )
+
+    def read_source(self, interface: str) -> ReadResult:
+        """Read the pin value and profile while the device is ACTIVATED."""
+        try:
+            return self._read_source(interface)
+        except Exception as exc:  # noqa: BLE001 - every NM/D-Bus failure is typed
+            _log_nm_error("read", exc)
+            return ReadResult(ReadOutcome.NM_ERROR)
+
+    def _read_source(self, interface: str) -> ReadResult:
+        device = self._t.device_path(interface)
+        if not self._activated(device):
+            return ReadResult(ReadOutcome.NOT_ACTIVATED)
+        address = normalise_mac(self._t.get_property(device, f"{_NM}.Device", "HwAddress"))
+        # Re-check: an address read across a state change could be the permanent one.
+        if not self._activated(device):
+            return ReadResult(ReadOutcome.NOT_ACTIVATED)
+        if address is None:
+            return ReadResult(ReadOutcome.ADDRESS_UNREADABLE)
+        active = str(self._t.get_property(device, f"{_NM}.Device", "ActiveConnection"))
+        path = str(self._t.get_property(active, f"{_NM}.Connection.Active", "Connection"))
+        plain = self._unpacked(self._t.get_settings(path))
+        uuid = plain.get("connection", {}).get("uuid")
+        if not isinstance(uuid, str) or not uuid:
+            return ReadResult(ReadOutcome.PROFILE_UNREADABLE)
+        facts = profile_facts(plain)
+        source = PinSource(path, uuid, address, facts.policy, facts, self._wifi_count())
+        return ReadResult(ReadOutcome.OK, source)
+
+    def pin(self, source: PinSource) -> PinResult:
+        """Pin ``source.address`` in memory. Refuses if the profile's policy
+        changed since :py:meth:`read_source` (someone else edited it)."""
+        try:
+            current = self._t.get_settings(source.settings_path)
+            if self._assigned(current) != source.original_policy:
+                logger.warning("MAC pin: profile changed since it was read; not pinning")
+                return PinResult(PinOutcome.PROFILE_CHANGED)
+            pinned = _with_assigned(current, self._t.pack_string(source.address))
+            self._t.update2(source.settings_path, pinned, PIN_UPDATE2_FLAGS)
+        except Exception as exc:  # noqa: BLE001
+            _log_nm_error("pin", exc)
+            return PinResult(PinOutcome.NM_ERROR)
+        logger.info("MAC pin: pinned in memory")
+        return PinResult(PinOutcome.PINNED)
+
+    def revert(
+        self,
+        settings_path: str,
+        matches: Callable[[Optional[str]], bool],
+        original_policy: Optional[str],
+    ) -> RevertResult:
+        """Compare-and-revert: restore ``original_policy`` (None removes the
+        key) only if the current value still ``matches`` the pin. In memory,
+        no reapply, same flags as the pin."""
+        try:
+            current = self._t.get_settings(settings_path)
+            if not matches(self._assigned(current)):
+                logger.warning("MAC pin: value changed since the pin; leaving it alone")
+                return RevertResult(RevertOutcome.VALUE_CHANGED)
+            packed = None if original_policy is None else self._t.pack_string(original_policy)
+            self._t.update2(settings_path, _with_assigned(current, packed), PIN_UPDATE2_FLAGS)
+        except Exception as exc:  # noqa: BLE001
+            _log_nm_error("revert", exc)
+            return RevertResult(RevertOutcome.NM_ERROR)
+        logger.info("MAC pin: reverted in memory")
+        return RevertResult(RevertOutcome.REVERTED)
+
+    def read_state(self, profile_uuid: str) -> ProfileState:
+        """Current assigned value and the Unsaved flag, for startup recovery."""
+        try:
+            path = self._t.connection_path_by_uuid(profile_uuid)
+            value = self._assigned(self._t.get_settings(path))
+            flags = self._t.get_property(path, f"{_NM}.Settings.Connection", "Flags")
+        except Exception as exc:  # noqa: BLE001
+            _log_nm_error("read profile", exc)
+            return ProfileState(ReadOutcome.NM_ERROR)
+        unsaved = isinstance(flags, int) and bool(flags & SETTINGS_FLAG_UNSAVED)
+        return ProfileState(ReadOutcome.OK, path, value, unsaved)
