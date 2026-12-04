@@ -352,7 +352,13 @@ try:
             session = self._controller.session
             return session is not None and session.phase == PortalPhase.ACTIVE
 
-        def open_portal(self, portal_url: str, active_session: PortalSession) -> bool:
+        def open_portal(
+            self,
+            portal_url: str,
+            active_session: PortalSession,
+            *,
+            nm_triggered: bool = False,
+        ) -> bool:
             """Switch to the portal WebView via the controller.
 
             [active_session] must be in PortalPhase.ACTIVE — the caller
@@ -365,6 +371,12 @@ try:
             instead of the in-process WebView. On engage refusal we
             degrade to the in-process path (the existing default).
 
+            *nm_triggered* marks an open that exists only because a host VPN
+            hid the portal from the HTTP probe. An in-process WebView would
+            load through that same VPN route, so when the helper is
+            unavailable or refuses, this shows the VPN banner and stops
+            instead of falling back.
+
             Returns True iff a portal window was opened.
             """
             logger.info("Opening portal: %s", portal_url)
@@ -374,6 +386,17 @@ try:
             self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
                 return True
+            if nm_triggered:
+                logger.warning(
+                    "NM-triggered portal not opened: helper unavailable or refused"
+                )
+                self.show_vpn_warning(
+                    active_session.vpn_interfaces_detected,
+                    "A VPN is hiding the sign-in page and Gatepath could not "
+                    "open it in an isolated window. Pause the VPN, then "
+                    "reconnect to the network to sign in.",
+                )
+                return False
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
             # for deployments without helper access — notably the Flatpak,
             # whose sandbox cannot reach the helper's system-bus name — and

@@ -287,7 +287,7 @@ def _launcher_with(open_result, *, active=False, on_opened=None):
 
     opened_calls: List[str] = []
 
-    def open_portal(url, session):
+    def open_portal(url, session, **_kw):
         opened_calls.append(url)
         return open_result
 

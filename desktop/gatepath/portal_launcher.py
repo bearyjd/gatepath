@@ -43,7 +43,7 @@ Dispatch = Callable[[Callable[[], object]], object]
 
 # The window's portal opener: (portal_url, active_session) -> None.
 # Returns False iff it declined to open a window (None counts as opened).
-OpenPortal = Callable[[str, PortalSession], Optional[bool]]
+OpenPortal = Callable[..., Optional[bool]]
 
 
 def build_detected_session(
@@ -166,13 +166,12 @@ class PortalLauncher:
 
             def _open_on_main_loop() -> bool:
                 # Returns False so GLib.idle_add runs it exactly once.
-                opened = self._open_portal(portal_url, session)
-                if (
-                    isinstance(portal_url, NMTriggeredUrl)
-                    and opened is not False
-                    and self._on_opened is not None
-                ):
-                    self._on_opened()
+                if isinstance(portal_url, NMTriggeredUrl):
+                    opened = self._open_portal(portal_url, session, nm_triggered=True)
+                    if opened is not False and self._on_opened is not None:
+                        self._on_opened()
+                else:
+                    self._open_portal(portal_url, session)
                 return False
 
             dispatch(_open_on_main_loop)
