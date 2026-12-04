@@ -45,6 +45,7 @@ _REFUSAL_CASES = {
     PinReason.HELPER_UNAVAILABLE: _ok(helper_available=False),
     PinReason.DEVICE_NOT_ACTIVATED: _ok(device_activated=False),
     PinReason.SECURED_PROFILE: _ok(facts=_facts(secured=True)),
+    PinReason.LEGACY_CLONED_MAC_SET: _ok(facts=_facts(legacy_cloned_mac=True)),
     PinReason.POLICY_NOT_RANDOMISING: _ok(facts=_facts(policy="preserve")),
     PinReason.POLICY_UNSET_NOT_OPTED_IN: _ok(facts=_facts(policy=None)),
     PinReason.ADDRESS_UNREADABLE: _ok(address=None),
@@ -191,3 +192,20 @@ def test_facts_tolerates_garbage() -> None:
     assert profile_facts({"connection": "nope", "802-11-wireless": 7}) == ProfileFacts(
         policy=None, stable_id=None, secured=False, bound_to_device=False
     )
+
+
+@pytest.mark.parametrize("value", [b"\x02\x00\x5e\x10\x00\x01", [2, 0, 94, 16, 0, 1]])
+def test_facts_legacy_cloned_mac_set(value: object) -> None:
+    facts = profile_facts({"802-11-wireless": {"cloned-mac-address": value}})
+    assert facts.legacy_cloned_mac is True
+
+
+@pytest.mark.parametrize("value", [b"", [], None, "random"])
+def test_facts_legacy_cloned_mac_absent(value: object) -> None:
+    wireless = {} if value is None else {"cloned-mac-address": value}
+    assert profile_facts({"802-11-wireless": wireless}).legacy_cloned_mac is False
+
+
+def test_legacy_cloned_mac_refused_before_policy() -> None:
+    snap = _ok(facts=_facts(legacy_cloned_mac=True, policy="random"))
+    assert decide_pin(snap).reason is PinReason.LEGACY_CLONED_MAC_SET

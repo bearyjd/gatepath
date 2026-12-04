@@ -13,6 +13,9 @@ Refusals, in the order they are checked:
   no handoff, so a pin would only cost privacy);
 * the device is not ACTIVATED (the address could be the permanent one);
 * the profile is secured (``802-11-wireless-security`` or ``802-1x``);
+* the profile carries the deprecated byte-array ``cloned-mac-address``: the
+  pin strips it from the settings it sends and the revert never restores it,
+  so pinning would silently lose it;
 * the policy is not per-connection random: only ``random``, or ``stable``
   with a ``connection.stable-id`` containing ``${RANDOM}``; an unset policy
   only with the separate ``allow_unset_policy`` opt-in;
@@ -41,6 +44,7 @@ class PinReason(enum.Enum):
     HELPER_UNAVAILABLE = "helper_unavailable"
     DEVICE_NOT_ACTIVATED = "device_not_activated"
     SECURED_PROFILE = "secured_profile"
+    LEGACY_CLONED_MAC_SET = "legacy_cloned_mac_set"
     POLICY_NOT_RANDOMISING = "policy_not_randomising"
     POLICY_UNSET_NOT_OPTED_IN = "policy_unset_not_opted_in"
     ADDRESS_UNREADABLE = "address_unreadable"
@@ -56,6 +60,7 @@ class ProfileFacts:
     stable_id: Optional[str]
     secured: bool
     bound_to_device: bool
+    legacy_cloned_mac: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +124,7 @@ def profile_facts(settings: Mapping[str, object]) -> ProfileFacts:
         stable_id=stable_id if isinstance(stable_id, str) else None,
         secured=any(name in settings for name in _SECURED_SECTIONS),
         bound_to_device=bound,
+        legacy_cloned_mac=_non_empty_bytes(wireless.get("cloned-mac-address")),
     )
 
 
@@ -141,6 +147,8 @@ def _refusal(snapshot: PinSnapshot) -> Optional[PinReason]:
         return PinReason.DEVICE_NOT_ACTIVATED
     if snapshot.facts.secured:
         return PinReason.SECURED_PROFILE
+    if snapshot.facts.legacy_cloned_mac:
+        return PinReason.LEGACY_CLONED_MAC_SET
     policy = _policy_refusal(snapshot.facts, snapshot.allow_unset_policy)
     if policy is not None:
         return policy
