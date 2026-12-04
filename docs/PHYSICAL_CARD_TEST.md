@@ -31,16 +31,31 @@ physical card.
 
 ### If the session wedges
 
-Try these in order. The first two come from
-[`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) ("Worked once, now `already_active`").
+Try these in order (see also [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md),
+"Worked once, now `already_active`").
 
 ```bash
-sudo systemctl restart gatepath-netns-helper   # stop = unconditional teardown (SIGTERM path in service.rs)
-sudo ip netns del gatepath                      # clears a stale netns; returns the PHY to the host
+sudo systemctl restart gatepath-netns-helper   # SIGTERM -> unconditional teardown
+ip netns list                                   # still lists gatepath? continue:
+sudo ip netns pids gatepath | xargs -r sudo kill
+sudo ip netns del gatepath
 ```
 
-Then check the radio is back: `nmcli device status` and `ip netns list`
-(should print nothing for `gatepath`).
+The restart is the primary fix: the helper handles SIGTERM
+(`wait_for_shutdown` in `desktop/gatepath-netns-helper/src/bin/gatepath-netns-helper.rs`)
+and calls `shutdown_teardown` (`src/service.rs:766`). `ip netns del` alone is not
+enough while any process (wpa_supplicant, DHCP client, runner) is still inside the
+netns: a netns lives until its last holder exits, and **the PHY returns to the
+host only once the netns is actually gone**.
+
+Then check the radio is back on the host:
+
+```bash
+ip netns list          # no 'gatepath'
+iw dev                 # your wlan interface is listed again
+ip -br link            # ... and appears here
+nmcli device status
+```
 
 Also relevant: the helper tears down by itself if the app disappears from the
 bus (name-watch), and 30 s after the portal process exits if no
@@ -48,7 +63,7 @@ bus (name-watch), and 30 s after the portal process exits if no
 therefore has a bounded window; record how long it actually took.
 
 If the radio still does not return, reboot. The netns and its processes are not
-persistent, and the helper never writes NetworkManager settings, so your saved
+persistent, and the helper does not write NetworkManager state (`docs/SECURITY_MODEL.md` l.814), so your saved
 profiles are unchanged. (The repo documents the `ip netns del` recovery but does
 not document post-reboot behaviour on a physical card; if you needed a reboot,
 that is itself a result to report.)
@@ -83,14 +98,30 @@ OUT=$HOME/gatepath-physical-env.txt
   echo "== firmware lines from this boot"
   journalctl -k -b --no-pager | grep -i -E 'iwlwifi|ath[0-9k]|mt76|mt79|rtw|rtl|brcm|firmware' | tail -n 40
 } 2>&1 \
-| sed -E 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/[mac]/g; s/(ssid +).*/\1[redacted]/I' \
+| sed -E 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/[mac]/g; s/wlx[0-9A-Fa-f]{12}/wlx[mac]/g; s/(ssid +).*/\1[redacted]/I' \
 > "$OUT"
 echo "wrote $OUT"
 ```
 
-The `sed` masks MAC addresses (`[mac]`) and `iw dev` SSID lines. **Read the file
+The `sed` masks colon-form MACs, `wlx<12 hex>` interface names (USB cards name
+the interface after the MAC with no colons) and `iw dev` SSID lines. Checked on a
+fake sample:
+
+```
+in:   Interface wlx00e04c68aabb | addr 00:e0:4c:68:aa:bb | ssid CoffeeShopFree | {"interface":"wlx00e04c68aabb"}
+out:  Interface wlx[mac]        | addr [mac]              | ssid [redacted]    | {"interface":"wlx[mac]"}
+```
+
+**A `wlx*` interface name leaks the MAC** wherever it appears: `iw dev`, `ip`
+output, the helper journal, and the helper audit log `interface` field. Run the
+same masking (`... | sed -E 's/wlx[0-9A-Fa-f]{12}/wlx[mac]/g'`) over **every**
+artifact in "What to send back" before sharing. **Read the file
 before pasting it into #45**; `lsusb` and firmware logs can still contain
 serial numbers or hostnames. A card's PCI/USB ID (`8086:xxxx`) is not a secret.
+
+`journalctl -k` as a normal user can return nothing without membership of the
+`systemd-journal` group (it prints no error); if the firmware section is empty,
+rerun the script's `journalctl` line with `sudo`.
 
 Also note the `iw` version explicitly: BLOCKERS lists "older `iw` may only
 support `set netns <pid>`" as an open question. The helper uses the
@@ -109,7 +140,21 @@ documents; read it rather than duplicating it here.
 | Option | Where | Notes |
 |---|---|---|
 | Layered RPM (`rpm-ostree install`) | DEPLOYMENT section 4 Option A | Installs app, runner and helper in one package; needs a reboot. Build with `desktop/gatepath-netns-helper/packaging/build-rpm.sh`. |
-| systemd-sysext | DEPLOYMENT sections 4 Option B and 6 | Helper only: the host also needs the `gatepath` app, GTK4/libadwaita/WebKitGTK 6.0 and PyGObject (see Option A's dependency list). Build with `packaging/build-sysext.sh`. |
+| systemd-sysext | DEPLOYMENT sections 4 Option B and 6 | Helper only: the host also needs the `gatepath` app, GTK4/libadwaita/WebKitGTK 6.0 and PyGObject (see Option A's dependency list). Build with `packaging/build-sysext.sh`; install steps below. |
+
+Sysext install, as root, copied from DEPLOYMENT section 6:
+
+```bash
+install -Dm0644 gatepath-netns-helper.raw /var/lib/extensions/gatepath-netns-helper.raw
+systemd-sysext merge          # overlay the files into /usr
+systemctl daemon-reload       # pick up the new unit
+systemd-tmpfiles --create     # create /var/lib/gatepath + install the logrotate config into /etc
+systemctl reload dbus         # load the system-bus policy
+```
+
+`collect-diagnostics.sh` lives only in a **source checkout**
+(`desktop/gatepath-netns-helper/packaging/`); neither the RPM nor the sysext
+ships it.
 
 Before the run, confirm the preconditions table in
 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) ("Desktop: preconditions"), in
@@ -137,16 +182,21 @@ sudo journalctl -u gatepath-netns-helper -f --no-pager | tee ~/gatepath-helper-j
 Baseline, **before** connecting:
 
 ```bash
+nmcli -g connection.autoconnect connection show "<profile>"   # record: yes/no
+```
+
+
+```bash
 ip netns list                 # expect no 'gatepath'
 pgrep -a 'wpa_supplicant|dhclient|udhcpc'   # note what exists already (NetworkManager runs its own wpa_supplicant)
 cat /sys/class/net/$IF/address   # keep this value locally; do not publish it (section 5)
 ```
 
 1. Connect to the open captive Wi-Fi with NetworkManager (`nmcli device wifi connect "<ssid>"` or the desktop UI).
-2. Confirm NM sees a portal: `nmcli -f GENERAL.STATE,IP4.CONNECTIVITY device show $IF` should read `portal` (TROUBLESHOOTING, `not_captive`).
-3. Launch the app: `gatepath` (RPM installs `/usr/bin/gatepath`; from a source checkout, `cd desktop && python -m gatepath`).
+2. Confirm NM sees a portal: `nmcli -g GENERAL.IP4-CONNECTIVITY device show $IF` should print `portal` (same check as `tests/e2e-hwsim/run.sh:659`; `docs/TROUBLESHOOTING.md:61` uses the `IP4.CONNECTIVITY` spelling, try both).
+3. Launch the app: `gatepath` (the RPM spec packages `%{_bindir}/gatepath`, `packaging/gatepath-netns-helper.spec:139`; from a source checkout, `cd desktop && python -m gatepath`).
    How the UI prompts for sign-in is UNVERIFIED in the repo docs for this flow: follow the app's prompt and note exactly what you clicked.
-4. Authenticate the polkit prompt (`auth_admin_keep`; first call per session).
+4. Authenticate the polkit prompt (the polkit policy `desktop/gatepath-netns-helper/data/com.ventouxlabs.Gatepath.NetNsHelper.policy` sets `auth_admin_keep`, lines 24-25; how often it re-prompts is as in `docs/TROUBLESHOOTING.md`).
 
 ### Step-by-step PASS criteria
 
@@ -160,8 +210,8 @@ While the portal window is open, in another terminal:
 | 4 | In-netns association + DHCP | `sudo ip -n gatepath -br addr`; `sudo ip -n gatepath route` | An IPv4 address and a default route via the portal gateway. |
 | 5 | Portal loads confined | the portal window; `sudo ip netns pids gatepath` | Page renders; the runner/`wpa_supplicant`/DHCP PIDs are listed. User audit log shows `"confinement":"confined"` (section below). |
 | 6 | Sign-in works | complete the portal form | Portal reports success; the app detects it. |
-| 7 | Teardown returns the radio | close/finish the session, then `ip netns list` | `gatepath` gone; interface back in host `iw dev`; NM reconnects **without** you running `nmcli connection up`. |
-| 8 | Real connectivity afterwards | `nmcli -f GENERAL.STATE,IP4.CONNECTIVITY device show $IF` | `100 (connected)`; connectivity is `full` once signed in. Note the exact result. |
+| 7 | Teardown returns the radio | close/finish the session, then `ip netns list` | `gatepath` gone; interface back in host `iw dev`; NM reconnects **without** you running `nmcli connection up`. If the profile's `connection.autoconnect` was `no`, no reconnect is expected: that is not a helper failure, note it. |
+| 8 | Real connectivity afterwards | `nmcli -g GENERAL.STATE device show $IF`; `nmcli -g GENERAL.IP4-CONNECTIVITY device show $IF` | state starts with `100` (the harness checks `^100`, `run.sh:1091`). The post-sign-in connectivity string is UNVERIFIED in the repo: record the exact output. |
 | 9 | No stray privileged processes | see commands below | none of the items below remain. |
 
 Step 4 doubles as the systemd hardening check (`AF_PACKET` present,
@@ -196,13 +246,19 @@ sudo jq -c '.' /var/lib/gatepath/helper-audit.jsonl | tail -n 20   # helper log,
 tail -n 20 "${XDG_DATA_HOME:-$HOME/.local/share}/gatepath/audit.jsonl"  # GUI log; contains SSID + gateway IP, redact
 sudo journalctl -u gatepath-netns-helper --no-pager -b > ~/gatepath-helper-journal-full.txt
 ip netns list
-sudo desktop/gatepath-netns-helper/packaging/collect-diagnostics.sh --redact
 ```
+
+Optional, only from a source checkout, and **not** part of the default send-back:
+`sudo desktop/gatepath-netns-helper/packaging/collect-diagnostics.sh --redact`.
+It captures `nmcli -f DEVICE,TYPE,STATE,CONNECTION device status` (the CONNECTION
+column is usually the SSID) and its filename contains your hostname
+(`gatepath-diagnostics-<host>-<UTC>.tar.gz`); `--redact` scrubs neither. Unpack,
+edit, and re-pack it yourself before sharing anything from it.
 
 Audit log formats: [`AUDIT_LOG_SCHEMA.md`](AUDIT_LOG_SCHEMA.md) (user log) and
 the helper-log notes in [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md). `--redact`
 strips SSIDs, gateway IPs and portal domains from the copied audit logs only;
-**it does not scrub journald or nmcli output**, so review the bundle first.
+**it does not scrub journald or nmcli output**, so review every artifact first.
 
 ---
 
@@ -304,8 +360,9 @@ or MACs.
 - The filled-in table above.
 - `~/gatepath-physical-env.txt` (after review).
 - The helper journal for the session (`journalctl -u gatepath-netns-helper`).
-- The helper audit entries for the run (`jq` output above) and the `--redact`ed
-  `collect-diagnostics.sh` bundle if anything failed.
+- The helper audit entries for the run (`jq` output above), after the `wlx` mask.
+- Optionally, if anything failed and only after you reviewed and edited it, the
+  `collect-diagnostics.sh` bundle (see the leaks named in section 4).
 - Any manual recovery you needed (which command, how long the session sat
   wedged, whether a reboot was required).
 - The exact time from closing the portal to NM reconnecting.
