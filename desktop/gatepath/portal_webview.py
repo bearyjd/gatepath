@@ -168,7 +168,7 @@ def make_webview(
             res_url = request.get_uri()
             host = urlparse(res_url).netloc
             if is_blocked(host):
-                logger.info("Blocked resource from %s", host)
+                logger.info("Blocked resource from %s", url_host(res_url))
                 logger.debug("Blocked resource URL: %s", res_url)
                 on_blocked_resource(res_url)
         except Exception as exc:  # noqa: BLE001

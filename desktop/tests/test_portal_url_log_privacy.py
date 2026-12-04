@@ -80,12 +80,48 @@ _LOUD = {"info", "warning", "error", "exception", "critical"}
 _URLISH = ("url", "uri", "redirect", "location")
 
 
-def _raw_url_args(call: ast.Call) -> list[str]:
-    """Names (or attributes) passed straight through that look like a URL."""
+def _scopes(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    """Each node's innermost enclosing function (or the module)."""
+    scope: dict[ast.AST, ast.AST] = {}
+
+    def visit(node: ast.AST, owner: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            scope[child] = owner
+            inner = child if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) else owner
+            visit(child, inner)
+
+    visit(tree, tree)
+    return scope
+
+
+def _netloc_names(tree: ast.AST) -> dict[ast.AST, set[str]]:
+    """Per scope, names assigned from ``<expr>.netloc`` (a netloc can carry
+    ``user:pass@``)."""
+    scope = _scopes(tree)
+    names: dict[ast.AST, set[str]] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "netloc"
+        ):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.setdefault(scope[node], set()).add(target.id)
+    return names
+
+
+def _raw_url_args(call: ast.Call, netloc_names: frozenset[str] = frozenset()) -> list[str]:
+    """Names (or attributes) passed straight through that look like a URL, a
+    netloc attribute, or a name bound from one."""
     found = []
     for arg in call.args[1:]:
         name = arg.id if isinstance(arg, ast.Name) else arg.attr if isinstance(arg, ast.Attribute) else None
-        if name and any(part in name.lower() for part in _URLISH):
+        if name and (
+            any(part in name.lower() for part in _URLISH)
+            or name == "netloc"
+            or (isinstance(arg, ast.Name) and name in netloc_names)
+        ):
             found.append(name)
     return found
 
@@ -94,6 +130,8 @@ def test_no_loud_log_call_passes_a_raw_url() -> None:
     offenders = []
     for path in sorted(_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
+        netloc_by_scope = _netloc_names(tree)
+        scope = _scopes(tree)
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
@@ -102,6 +140,35 @@ def test_no_loud_log_call_passes_a_raw_url() -> None:
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in ("logger", "log", "_log", "logging")
             ):
-                for name in _raw_url_args(node):
+                netloc_names = frozenset(netloc_by_scope.get(scope.get(node), ()))
+                for name in _raw_url_args(node, netloc_names):
                     offenders.append(f"{path.name}:{node.lineno} {name}")
     assert offenders == []
+
+
+def test_guard_flags_a_netloc_logged_at_info() -> None:
+    tree = ast.parse(
+        "host = urlparse(u).netloc\nlogger.info('x %s', host)\nlogger.info('y %s', p.netloc)\n"
+    )
+    names = frozenset(_netloc_names(tree)[tree])
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "info"]
+
+    assert [_raw_url_args(c, names) for c in calls] == [["host"], ["netloc"]]
+
+
+def test_guard_scopes_netloc_names_to_their_function() -> None:
+    tree = ast.parse(
+        "def a(u):\n    host = urlparse(u).netloc\n    return host\n"
+        "def b(host):\n    logger.info('tls %s', host)\n"
+    )
+    by_scope = _netloc_names(tree)
+    scope = _scopes(tree)
+    (call,) = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "info"]
+
+    assert _raw_url_args(call, frozenset(by_scope.get(scope[call], ()))) == []
+
+
+def test_url_host_drops_userinfo_path_and_query() -> None:
+    from gatepath.log_redact import url_host
+
+    assert url_host("https://user:pa55@tracker.example:8443/p?id=7") == "https://tracker.example"
