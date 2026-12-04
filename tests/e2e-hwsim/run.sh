@@ -1070,18 +1070,21 @@ fi
 # re-associates by its saved profile. Wait for that BEFORE reading the host
 # MAC: while the device is down NM can show the permanent address.
 hdr "8. MAC carry-through (profile: $MAC_POLICY)"
+MAC_ASSISTED=0
 if ! wait_for 40 "NM to re-activate $CL_IFACE after handoff" \
      bash -c "nmcli -g GENERAL.STATE device show '$CL_IFACE' 2>/dev/null | grep -q '^100'"; then
   # Harness assist, logged: the real app never does this. It only matters if
   # autoconnect did not fire; a failed assist is still caught by the assertions.
   warn "NM did not re-activate $CL_IFACE on its own; trying 'nmcli connection up'"
+  MAC_ASSISTED=1   # recorded in mac-after.json; assert_mac.py flags it
   nmcli connection up "$SSID" ifname "$CL_IFACE" >/dev/null 2>&1 || true
   wait_for 30 "NM to re-activate $CL_IFACE (assisted)" \
     bash -c "nmcli -g GENERAL.STATE device show '$CL_IFACE' 2>/dev/null | grep -q '^100'" || true
 fi
 # Give the AP a beat to list the (possibly new) station, then snapshot.
 sleep 2
-mac_snapshot >"$WORKDIR/mac-after.json" 2>/dev/null || echo '{}' >"$WORKDIR/mac-after.json"
+mac_snapshot 2>/dev/null | jq --argjson a "$MAC_ASSISTED" '. + {assisted:$a}' >"$WORKDIR/mac-after.json" 2>/dev/null \
+  || echo "{\"assisted\": $MAC_ASSISTED}" >"$WORKDIR/mac-after.json"
 if python3 "$HWSIM_DIR/assert_mac.py" --profile "$MAC_POLICY" \
      --before "$WORKDIR/mac-before.json" --verdict "$RUNNER_VERDICT" \
      --during "$WORKDIR/mac-during.txt" --after "$WORKDIR/mac-after.json" \

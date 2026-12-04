@@ -703,17 +703,30 @@ What the code does, and nothing more:
   session with `mac_mismatch` and tears the half-built netns down (fail
   closed); an unreadable address is also a refusal.
 - It writes `mac_addr=0` as a global option in the in-netns `wpa_supplicant`
-  config, so a host-wide supplicant default cannot randomise the address inside
-  the netns.
+  config. In wpa_supplicant that value means "use the permanent hardware MAC",
+  **not** "keep the current address", so it may rewrite a `stable`/`random`
+  address. Whether the supplicant ever does on this path is **unverified**
+  until the hwsim `random` run. The check before link-up does not cover the
+  later association, so the helper reads the address a second time after DHCP
+  succeeds and refuses (`mac_mismatch`, full teardown) if it changed. That is
+  a detector for a rewrite, not a guarantee against one.
 - The helper's own audit log (not the shared audit schema) records two
   booleans on `setup_captive`: `mac_preserved` and `mac_locally_administered`
   (the `0x02` bit of the first octet). The address itself is never logged.
 - After teardown the desktop app reads the Wi-Fi device's `HwAddress` and the
-  profile's `cloned-mac-address` policy from NetworkManager (read-only), once
-  NetworkManager has re-activated the device, and compares with the value read
-  before setup. If the profile policy is `random` and the address changed it
-  shows a warning that the portal may no longer recognise the client. Every
-  outcome goes to the redacted debug log as booleans only.
+  active profile's `802-11-wireless.assigned-mac-address` keyword from
+  NetworkManager (read-only), once NetworkManager has re-activated the device,
+  and compares the address with the value read before setup. If the profile's
+  keyword is `random` and the address changed it shows a warning banner that
+  the portal may no longer recognise the client. The debug log gets the
+  changed/unchanged result and the policy keyword (a literal MAC in the
+  profile is reported only as `explicit`); no MAC address is logged.
+- **Not covered:** the app reads only the profile's own setting. A global
+  NetworkManager default (`wifi.cloned-mac-address` in `NetworkManager.conf`)
+  is not read, so a profile that leaves the policy unset gives no warning even
+  if the global default randomises. Interface names such as `wlx<mac>` embed
+  the MAC, and the interface name is already recorded in the existing audit
+  fields; the "never logged" rule covers the address Gatepath reads, not that.
 
 What this does **not** do: it does not hide or randomise the address (the MAC
 NetworkManager chose is already visible to the network through association and
@@ -721,8 +734,9 @@ DHCP before Gatepath is involved), it does not write NetworkManager state, and
 it does not fix a `random` profile; set `stable` instead (see
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
 status: covered by unit tests with fakes; the `tests/e2e-hwsim/` MAC matrix is
-written but has not been run, and no physical card has been checked
-([`BLOCKERS.md`](BLOCKERS.md)).
+written but has not been run (its `nmcli connection up` reconnect assist is
+harness-only help, flagged in the artifacts), and no physical card has been
+checked ([`BLOCKERS.md`](BLOCKERS.md)).
 
 ### Decision: the Flatpak MAY reach the netns helper (#126)
 

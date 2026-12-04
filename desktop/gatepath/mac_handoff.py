@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,8 @@ class DeviceMacSource(Protocol):
 class MacSnapshot:
     """A validated address (or None) plus the profile's MAC policy."""
 
-    address: Optional[str]
+    # repr=False: the raw address must never reach a log or traceback.
+    address: Optional[str] = field(repr=False)
     policy: Optional[str]
 
 
@@ -153,7 +154,7 @@ def _unpack(value: object) -> object:
 
 class NMDeviceMacSource:
     """Reads ``HwAddress``, device state and the profile's
-    ``802-11-wireless.cloned-mac-address`` from NetworkManager.
+    ``802-11-wireless.assigned-mac-address`` keyword from NetworkManager.
 
     Uses the same system-bus access the app already needs for
     :py:class:`gatepath.portal_monitor.NMCaptiveInterfaceLookup`; every call
@@ -182,8 +183,13 @@ class NMDeviceMacSource:
         return str(manager.GetDeviceByIpIface(interface))  # type: ignore[attr-defined]
 
     def hw_address(self, interface: str) -> Optional[str]:
-        wireless = self._proxy(self._device_path(interface), f"{_NM}.Device.Wireless")
-        value = wireless.HwAddress  # type: ignore[attr-defined]
+        path = self._device_path(interface)
+        try:
+            # Generic Device.HwAddress (NM >= 1.24); Device.Wireless.HwAddress
+            # is the older, deprecated spelling.
+            value = self._proxy(path, f"{_NM}.Device").HwAddress  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - property absent on older NM
+            value = self._proxy(path, f"{_NM}.Device.Wireless").HwAddress  # type: ignore[attr-defined]
         return value if isinstance(value, str) else None
 
     def is_activated(self, interface: str) -> bool:
@@ -200,5 +206,27 @@ class NMDeviceMacSource:
         profile = self._proxy(settings_path, f"{_NM}.Settings.Connection")
         settings = _unpack(profile.GetSettings())  # type: ignore[attr-defined]
         wireless = (settings or {}).get("802-11-wireless", {})  # type: ignore[union-attr]
-        value = _unpack(wireless.get("cloned-mac-address"))
-        return value if isinstance(value, str) and value else None
+        # NOT `cloned-mac-address`: on D-Bus that is the deprecated BYTE-ARRAY
+        # form and only ever holds an explicit address. The keywords live in
+        # the string property `assigned-mac-address`.
+        return _policy_word(_unpack(wireless.get("assigned-mac-address")))
+
+
+_POLICY_KEYWORDS = frozenset(
+    {"preserve", "permanent", "random", "stable", "stable-ssid"}
+)
+
+
+def _policy_word(value: object) -> Optional[str]:
+    """A known keyword, ``"explicit"`` for a literal MAC, else None.
+
+    A literal address is collapsed to the word so a MAC can never be returned,
+    stored in a snapshot, or logged.
+    """
+    if not isinstance(value, str):
+        return None
+    if value in _POLICY_KEYWORDS:
+        return value
+    if normalise_mac(value.replace("-", ":")) is not None:
+        return "explicit"
+    return None

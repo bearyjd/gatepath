@@ -80,7 +80,10 @@ MAC is equal before the move, inside the netns and after handoff for
 `default`/`preserve`/`stable`/`permanent`; for `random` it asserts the
 post-handoff MAC differs and that the app's own `gatepath.mac_handoff` check
 would raise its warning. The gateway view is the AP station list (L2), not the
-mock portal's HTTP log, which carries no MAC. The decision logic is unit-tested
+mock portal's HTTP log, which carries no MAC. If NetworkManager does not
+re-activate the device after teardown, `run.sh` runs `nmcli connection up` as a
+harness-only help (the real app never does), records `assisted=1` in
+`mac-after.json`, and `assert_mac.py` fails `reconnect_was_autonomous` for it. The decision logic is unit-tested
 in `desktop/tests/test_hwsim_mac_assertions.py`; the privileged run itself needs
 root bare metal and has not been executed.
 

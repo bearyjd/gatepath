@@ -138,6 +138,12 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
       on real drivers (some refuse or rewrite addresses around a PHY move), and
       NetworkManager's `cloned-mac-address` policies behave as documented in
       `DESKTOP_NETNS_DEPLOYMENT.md` on the oldest supported NM.
+- [ ] **`mac_addr=0` in the in-netns supplicant config** means "permanent
+      hardware MAC" in wpa_supplicant, not "keep the current address". Whether
+      the supplicant ever rewrites a `stable`/`random` address on association
+      is **unverified** until the hwsim `random` run. The pre-link-up MAC check
+      does not cover the association; the post-DHCP re-read does catch a
+      rewrite (and refuses), but that path has only run against fakes.
 - [x] `cargo audit` runs in CI — done.
 - [x] Detect captive network's security from NetworkManager — done.
 - [x] Move connectivity teardown out from under the `active` lock — done.

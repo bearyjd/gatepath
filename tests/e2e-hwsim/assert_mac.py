@@ -113,6 +113,13 @@ def evaluate(
         "NetworkManager HwAddress equals the kernel address after handoff",
     )
 
+    add(
+        "reconnect_was_autonomous",
+        not after.get("assisted"),
+        "NetworkManager re-activated the device without the harness's "
+        "`nmcli connection up` assist",
+    )
+
     changed = b_mac is not None and a_mac is not None and b_mac != a_mac
     if profile == "random":
         add(

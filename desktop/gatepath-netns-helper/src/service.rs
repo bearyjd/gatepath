@@ -1084,6 +1084,32 @@ mod tests {
     }
 
     #[test]
+    fn mac_rewritten_after_dhcp_is_refused_and_audited_as_not_preserved() {
+        let Fixture {
+            svc,
+            audit,
+            connectivity,
+            ..
+        } = svc_with_audit(
+            FakeNetnsOps::new(),
+            FakeAuthorizer::allow_all(),
+            allow_captive(),
+            permissive_throttle(),
+        );
+        connectivity.set_netns_mac_after_dhcp("02:de:ad:be:ef:01");
+        let resp = svc.setup_captive(&req("wlan0"), ":1.42");
+        assert_eq!(
+            resp,
+            SetupCaptiveResponse::Refused {
+                reason: RefusalReason::MacMismatch,
+            },
+        );
+        assert!(!svc.is_active());
+        assert!(svc.ops.netns().is_empty(), "netns must be destroyed");
+        assert_eq!(audit.entries()[0].mac_preserved, Some(false));
+    }
+
+    #[test]
     fn unreadable_pre_move_mac_fails_closed_before_any_kernel_change() {
         let ops = FakeNetnsOps::new();
         ops.fail_mac_read();

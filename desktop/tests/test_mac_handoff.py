@@ -218,26 +218,44 @@ class _Proxy:
 
 
 class _FakeBus:
-    def __init__(self, cloned: object = "random", state: int = 100, mac: str = A) -> None:
+    """Mirrors real NM: the profile's ``cloned-mac-address`` is the deprecated
+    BYTE-ARRAY form (explicit MACs only); the keywords live in the string
+    ``assigned-mac-address``. ``HwAddress`` is on the Device interface
+    (NM >= 1.24); the Wireless one is only served when ``legacy_hw`` is set.
+    """
+
+    def __init__(
+        self,
+        assigned: object = "random",
+        cloned_bytes: object = None,
+        state: int = 100,
+        mac: str = A,
+        legacy_hw: bool = False,
+    ) -> None:
         self.calls: list[tuple[str, str]] = []
-        profile = _Proxy(
-            GetSettings=lambda: {
-                "802-11-wireless": {} if cloned is None else {"cloned-mac-address": cloned}
-            }
-        )
+        wireless: dict = {}
+        if assigned is not None:
+            wireless["assigned-mac-address"] = assigned
+        if cloned_bytes is not None:
+            wireless["cloned-mac-address"] = cloned_bytes
+        profile = _Proxy(GetSettings=lambda: {"802-11-wireless": wireless})
+        device = _Proxy(State=state, ActiveConnection="/active/1")
+        if not legacy_hw:
+            device.HwAddress = mac
         self._by_key = {
             ("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager"): _Proxy(
                 GetDeviceByIpIface=lambda name: "/dev/1"
             ),
-            ("/dev/1", "org.freedesktop.NetworkManager.Device"): _Proxy(
-                State=state, ActiveConnection="/active/1"
-            ),
-            ("/dev/1", "org.freedesktop.NetworkManager.Device.Wireless"): _Proxy(HwAddress=mac),
+            ("/dev/1", "org.freedesktop.NetworkManager.Device"): device,
             ("/active/1", "org.freedesktop.NetworkManager.Connection.Active"): _Proxy(
                 Connection="/settings/1"
             ),
             ("/settings/1", "org.freedesktop.NetworkManager.Settings.Connection"): profile,
         }
+        if legacy_hw:
+            self._by_key[
+                ("/dev/1", "org.freedesktop.NetworkManager.Device.Wireless")
+            ] = _Proxy(HwAddress=mac)
 
     def get_proxy(self, service_name: str, object_path: str, interface_name: str) -> object:
         assert service_name == "org.freedesktop.NetworkManager"
@@ -248,16 +266,84 @@ class _FakeBus:
 def test_nm_source_reads_address_state_and_policy() -> None:
     from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
 
-    src = NMDeviceMacSource(bus=_FakeBus(cloned="stable"))
+    bus = _FakeBus(assigned="stable")
+    src = NMDeviceMacSource(bus=bus)
     assert src.hw_address("wlan0") == A
     assert src.is_activated("wlan0") is True
     assert src.cloned_mac_policy("wlan0") == "stable"
+    assert ("/dev/1", "org.freedesktop.NetworkManager.Device.Wireless") not in bus.calls
+
+
+def test_nm_source_falls_back_to_wireless_hwaddress_on_nm_older_than_1_24() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    assert NMDeviceMacSource(bus=_FakeBus(legacy_hw=True)).hw_address("wlan0") == A
+
+
+@pytest.mark.parametrize("kw", ["preserve", "permanent", "random", "stable"])
+def test_nm_source_returns_the_assigned_mac_keyword(kw: str) -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    assert NMDeviceMacSource(bus=_FakeBus(assigned=kw)).cloned_mac_policy("wlan0") == kw
+
+
+def test_deprecated_byte_array_alone_is_not_a_policy() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    bus = _FakeBus(assigned=None, cloned_bytes=bytes.fromhex("021122334455"))
+    assert NMDeviceMacSource(bus=bus).cloned_mac_policy("wlan0") is None
+
+
+@pytest.mark.parametrize("bad", [b"random", 5, ["random"], "", "bogus-keyword"])
+def test_non_string_or_unknown_assigned_value_is_none(bad: object) -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    assert NMDeviceMacSource(bus=_FakeBus(assigned=bad)).cloned_mac_policy("wlan0") is None
+
+
+@pytest.mark.parametrize("explicit", [A, A.upper(), A.replace(":", "-")])
+def test_explicit_mac_policy_is_reported_as_the_word_explicit(explicit: str) -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    bus = _FakeBus(assigned=explicit, cloned_bytes=bytes.fromhex("021122334455"))
+    assert NMDeviceMacSource(bus=bus).cloned_mac_policy("wlan0") == "explicit"
+
+
+def test_a_random_profile_read_from_real_shaped_nm_data_warns() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    before = take_snapshot(NMDeviceMacSource(bus=_FakeBus(assigned="random", mac=A)), "wlan0")
+    after = take_snapshot(NMDeviceMacSource(bus=_FakeBus(assigned="random", mac=B)), "wlan0")
+    assert before.policy == "random"
+    assert evaluate_handoff(before, after).should_warn
+
+
+def test_explicit_mac_never_reaches_logs_results_or_reprs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    caplog.set_level(logging.DEBUG)
+    src = NMDeviceMacSource(bus=_FakeBus(assigned=B, cloned_bytes=bytes.fromhex("02aabbccddee")))
+    before = take_snapshot(src, "wlan0")
+    after = take_snapshot(NMDeviceMacSource(bus=_FakeBus(assigned=B, mac=B)), "wlan0")
+    outcome = evaluate_handoff(before, after)
+    assert before.policy == "explicit"
+    assert not outcome.should_warn
+    blob = (caplog.text + repr(before) + repr(after) + repr(outcome)).lower()
+    for needle in (A, B, "11:22:33", "aa:bb:cc", "02aabb"):
+        assert needle not in blob
+
+
+def test_snapshot_repr_hides_the_address() -> None:
+    assert A not in repr(MacSnapshot(A, "random"))
+    assert MacSnapshot(A, "random") == MacSnapshot(A, "random")
 
 
 def test_nm_source_unset_policy_is_none_and_deactivated_is_false() -> None:
     from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
 
-    src = NMDeviceMacSource(bus=_FakeBus(cloned=None, state=30))
+    src = NMDeviceMacSource(bus=_FakeBus(assigned=None, state=30))
     assert src.cloned_mac_policy("wlan0") is None
     assert src.is_activated("wlan0") is False
 

@@ -171,6 +171,55 @@ mod tests {
                     prop_assert_eq!(s.len(), 17);
                 }
             }
+
+            /// Distinct addresses never render to the same text.
+            #[test]
+            fn display_is_injective(a in any::<[u8; 6]>(), b in any::<[u8; 6]>()) {
+                prop_assume!(a != b);
+                prop_assert_ne!(MacAddr(a).to_string(), MacAddr(b).to_string());
+            }
+
+            /// One character replaced by a non-hex, non-matching one -> Err.
+            #[test]
+            fn one_corrupted_character_is_rejected(
+                octets in any::<[u8; 6]>(),
+                at in 0usize..17,
+                bad in prop::sample::select(vec!['g', 'Z', ' ', '-', '.', '\n', 'x', '+', '\u{ff}']),
+            ) {
+                let mut chars: Vec<char> = MacAddr(octets).to_string().chars().collect();
+                prop_assume!(chars[at] != bad);
+                chars[at] = bad;
+                let mutated: String = chars.into_iter().collect();
+                prop_assert!(MacAddr::parse(&mutated).is_err(), "{mutated:?}");
+            }
+
+            /// A separator swapped for any other character -> Err.
+            #[test]
+            fn wrong_separator_is_rejected(
+                octets in any::<[u8; 6]>(),
+                sep in 0usize..5,
+                other in prop::sample::select(vec!['-', '.', ' ', '_', ';', '0', 'a']),
+            ) {
+                let mut chars: Vec<char> = MacAddr(octets).to_string().chars().collect();
+                chars[sep * 3 + 2] = other;
+                let mutated: String = chars.into_iter().collect();
+                prop_assert!(MacAddr::parse(&mutated).is_err(), "{mutated:?}");
+            }
+
+            /// Truncated or extended valid text -> Err.
+            #[test]
+            fn wrong_length_is_rejected(
+                octets in any::<[u8; 6]>(),
+                cut in 1usize..17,
+                extra in "[0-9a-f:]{1,6}",
+            ) {
+                let text = MacAddr(octets).to_string();
+                prop_assert!(MacAddr::parse(&text[..text.len() - cut]).is_err());
+                let appended = format!("{}{}", text, extra);
+                let prepended = format!("{}{}", extra, text);
+                prop_assert!(MacAddr::parse(&appended).is_err());
+                prop_assert!(MacAddr::parse(&prepended).is_err());
+            }
         }
     }
 }

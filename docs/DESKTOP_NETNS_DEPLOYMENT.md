@@ -308,8 +308,10 @@ Expected behaviour per policy (NetworkManager semantics from its documentation,
 **not yet confirmed on a real NetworkManager or card by this project**; see
 `BLOCKERS.md`): `preserve`, `stable` and `permanent` keep the same MAC across
 the handoff; `random` changes it. Gatepath never writes NetworkManager settings.
-When it sees the address change under a `random` profile it shows a warning
-after the session (see `SECURITY_MODEL.md`). True per-connection randomisation
+When the profile's own policy is `random` and the address changes, it shows a
+warning after the session (see `SECURITY_MODEL.md`); a global
+`wifi.cloned-mac-address` default is not read, so set the policy on the profile
+itself. True per-connection randomisation
 that survives the handoff is not provided.
 
 ---

@@ -133,3 +133,16 @@ def test_cli_exit_code_follows_the_checks(tmp_path: Path) -> None:
     bad = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     assert bad.returncode == 1
     assert X not in bad.stdout + bad.stderr and Y not in bad.stdout + bad.stderr
+
+
+def test_harness_assisted_reconnect_is_flagged_not_passed() -> None:
+    # run.sh had to run `nmcli connection up`: the post-handoff MAC then came
+    # from the harness, not from NM reconnecting by itself.
+    checks = _run("stable", after_extra={"assisted": 1})
+    assert "reconnect_was_autonomous" in _failed(checks)
+
+
+@pytest.mark.parametrize("extra", [{}, {"assisted": 0}])
+def test_unassisted_reconnect_passes_that_check(extra: dict) -> None:
+    checks = _run("stable", after_extra=extra)
+    assert any(c.name == "reconnect_was_autonomous" and c.ok for c in checks)
