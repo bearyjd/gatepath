@@ -132,6 +132,42 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
 - [ ] **DESK-004 display-env plumbing**: WebView connects to Wayland/X socket
       and renders from inside the netns on real hardware.
 - [ ] Teardown leaves no stray privileged processes on physical hardware.
+- [ ] **MAC carry-through on physical hardware.** The `tests/e2e-hwsim/`
+      `--mac-policy` matrix was run on 2026-12-04 at commit `1da3d14` on a
+      bare-metal Bazzite host (kernel 7.3.5, NetworkManager 1.58.1,
+      `mac80211_hwsim` virtual radios, static DHCP shim). All five profiles
+      (`default`, `preserve`, `stable`, `permanent`, `random`) passed with
+      rc=0: the netns MAC and the post-handoff MAC equalled the pre-move MAC
+      for the first four, the AP saw one identity for the whole session, and NM
+      re-activated the device without the harness's `nmcli connection up`
+      assist. In every profile `recorded_policy_matches_profile` held. Its exact
+      scope: `record_policy.py` called `NMDeviceMacSource.cloned_mac_policy`
+      once, BEFORE SetupCaptive, with the device activated, as root on the
+      system bus, and it returned exactly the configured policy
+      (unset/`preserve`/`stable`/`permanent`/`random`). It does not prove the
+      app's post-teardown read, nor that the policy was unchanged at that later
+      point. For `random` the post-handoff reconnect picked a new MAC, and the
+      app's `evaluate_handoff` decision function returned `should_warn=True`
+      only for `random` (`handoff_warning`; the other four showed
+      `no_handoff_warning`), fed MACs the HARNESS read (sysfs / `nm_hwaddr`)
+      plus the recorded policy. The GTK banner, the `window.py` wiring, and the
+      app's own `hw_address` read / `take_snapshot` timing were not exercised.
+      **Limits of that evidence:** virtual radios only, one NM version (1.58.1,
+      not the oldest supported), and the harness reads NM as root whereas the
+      app is expected to read as the user session (not exercised by the
+      harness), so `connection.permissions`-restricted profiles are not
+      covered. **Still
+      open:** no physical Wi-Fi card has been checked. hwsim is a virtual
+      driver, so it cannot show real drivers that refuse or rewrite an address
+      around a PHY move (iwlwifi, Atheros, MediaTek/Realtek). That physical-card
+      run is the Stage 2 gate.
+- [ ] **`mac_addr=0` in the in-netns supplicant config** is explicit
+      documentation of wpa_supplicant's default ("0 = use permanent MAC
+      address"; confirmed only from the shipped sample config) and probably
+      inert; no behaviour is claimed for it. In the 2026-12-04 hwsim runs with
+      `stable` and `random` profiles the post-DHCP re-read found no rewrite,
+      which is the expected result on a virtual driver and says nothing about
+      real drivers. Confirm on physical hardware.
 - [x] `cargo audit` runs in CI — done.
 - [x] Detect captive network's security from NetworkManager — done.
 - [x] Move connectivity teardown out from under the `active` lock — done.

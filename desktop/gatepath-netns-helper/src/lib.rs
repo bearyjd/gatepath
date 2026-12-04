@@ -59,6 +59,7 @@ pub mod backstop;
 pub mod caller_uid;
 pub mod connectivity;
 pub mod dbus_service;
+pub mod mac;
 pub mod name_watch;
 pub mod netns;
 pub mod network_manager;
@@ -149,6 +150,11 @@ pub enum RefusalReason {
     /// refuses up front — before moving the PHY — rather than tearing away
     /// the user's real Wi-Fi only to fail at DHCP. See `docs/BLOCKERS.md`.
     UnsupportedSecurity,
+    /// The Wi-Fi netdev's MAC address inside the netns differs from the one
+    /// read before the PHY move. The captive portal authorises the MAC it
+    /// saw, so continuing would silently drop the sign-in; the helper tears
+    /// the half-built session down instead. See `docs/SECURITY_MODEL.md`.
+    MacMismatch,
 }
 
 impl RefusalReason {
@@ -172,6 +178,7 @@ impl RefusalReason {
             Self::SenderMismatch => "sender_mismatch",
             Self::SpawnFailed => "spawn_failed",
             Self::UnsupportedSecurity => "unsupported_security",
+            Self::MacMismatch => "mac_mismatch",
         }
     }
 }

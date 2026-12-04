@@ -48,6 +48,15 @@ pub struct AuditEntry {
     /// exit audit entries. Absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    /// `SetupCaptive` only: whether the netdev kept its MAC across the PHY
+    /// move. Present on success and on a MAC-mismatch refusal; absent when
+    /// the check was never reached. The address itself is NEVER recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_preserved: Option<bool>,
+    /// `SetupCaptive` only: the `0x02` (locally administered) bit of the
+    /// pre-move MAC. Same presence rule as `mac_preserved`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_locally_administered: Option<bool>,
     pub decision: AuditDecision,
 }
 
@@ -178,6 +187,8 @@ pub fn entry_now_with_pid(
         sender: sender.into(),
         interface,
         pid,
+        mac_preserved: None,
+        mac_locally_administered: None,
         decision,
     }
 }
@@ -228,6 +239,8 @@ mod tests {
             sender: ":1.42".into(),
             interface: Some("wlan0".into()),
             pid: None,
+            mac_preserved: None,
+            mac_locally_administered: None,
             decision: AuditDecision::Success,
         }
     }
@@ -318,5 +331,24 @@ mod tests {
         dir.push(format!("gatepath-audit-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir tempdir");
         dir
+    }
+
+    #[test]
+    fn mac_flags_serialise_only_when_present_and_never_carry_an_address() {
+        let bare = serde_json::to_string(&sample_entry()).unwrap();
+        assert!(
+            !bare.contains("mac_"),
+            "absent flags must be omitted: {bare}"
+        );
+
+        let mut e = sample_entry();
+        e.mac_preserved = Some(true);
+        e.mac_locally_administered = Some(false);
+        let line = serde_json::to_string(&e).unwrap();
+        assert!(line.contains(r#""mac_preserved":true"#), "{line}");
+        assert!(
+            line.contains(r#""mac_locally_administered":false"#),
+            "{line}"
+        );
     }
 }

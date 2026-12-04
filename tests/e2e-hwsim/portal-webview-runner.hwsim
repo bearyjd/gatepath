@@ -131,10 +131,16 @@ set -u
         || portal_rc=$?
     [ -n "${portal_code:-}" ] || portal_code=000
 
-    printf '{"sentinel_url":"%s","sentinel_reachable":%s,"sentinel_curl_rc":%d,"portal_url":"%s","portal_http_code":"%s","portal_curl_rc":%d,"runner_uid":%d,"webview_requested":%s,"webview_ok":%s}\n' \
+    # (3) The client MAC as the netns sees it, for assert_mac.py. Reads the
+    # kernel's view with `ip` (sysfs here is the HOST's, not the netns's).
+    # Empty when unreadable; the assertion pass treats empty as a failure.
+    netns_mac="$("$IP_BIN" -o link show dev "$IFACE" 2>/dev/null \
+        | sed -n 's/.*link\/ether \([0-9a-fA-F:]*\).*/\1/p' | head -n1)" || netns_mac=""
+
+    printf '{"sentinel_url":"%s","sentinel_reachable":%s,"sentinel_curl_rc":%d,"portal_url":"%s","portal_http_code":"%s","portal_curl_rc":%d,"runner_uid":%d,"webview_requested":%s,"webview_ok":%s,"netns_mac":"%s"}\n' \
         "$SENTINEL_URL" "$sentinel_reachable" "$sentinel_rc" \
         "$PORTAL_URL" "$portal_code" "$portal_rc" "$(id -u)" \
-        "$webview_requested" "$webview_ok" \
+        "$webview_requested" "$webview_ok" "${netns_mac:-}" \
         > "$VERDICT"
 } || true
 

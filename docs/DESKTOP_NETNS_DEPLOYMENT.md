@@ -283,6 +283,39 @@ open captive network, including rendering and complete teardown (#45). Package
 builds are implemented; Fedora RPM install/runtime smoke coverage does not
 replace that network test.
 
+### MAC address across the handoff: set NetworkManager to `stable`
+
+The captive portal authorises the client MAC it saw when you signed in. The
+helper moves the PHY into the netns without changing the netdev's address, so
+the netns presents the MAC NetworkManager had already chosen; on teardown the
+kernel returns the PHY and NetworkManager re-associates under its own saved
+profile. If that profile uses `cloned-mac-address=random`, NetworkManager picks a
+**new** address on that reconnect and the portal forgets the sign-in.
+
+**Recommended:** use `stable` for Wi-Fi profiles. It gives a different MAC per
+network (so it does not link you across venues) but the same MAC every time you
+reconnect to the same network, which is what the handoff needs:
+
+```bash
+# one profile
+nmcli connection modify "<profile>" 802-11-wireless.cloned-mac-address stable
+# or every Wi-Fi profile, via /etc/NetworkManager/conf.d/00-wifi-mac.conf
+#   [connection]
+#   wifi.cloned-mac-address=stable
+```
+
+Expected behaviour per policy (NetworkManager's documented semantics; the
+2026-12-04 hwsim run on NetworkManager 1.58.1 with virtual radios showed these
+outcomes for all five policies (including a pre-setup read of the profile
+policy by the app's code), but **no physical card and no other NetworkManager
+version has been checked**; see `BLOCKERS.md`): `preserve`, `stable` and
+`permanent` keep the same MAC across the handoff; `random` changes it. Gatepath never writes NetworkManager settings.
+When the profile's own policy is `random` and the address changes, it shows a
+warning after the session (see `SECURITY_MODEL.md`); a global
+`wifi.cloned-mac-address` default is not read, so set the policy on the profile
+itself. True per-connection randomisation
+that survives the handoff is not provided.
+
 ---
 
 ## 5. Summary

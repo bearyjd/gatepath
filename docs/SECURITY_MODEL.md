@@ -692,6 +692,63 @@ hwsim-validated, not production-validated. Deployment of the helper on atomic
 distros (e.g. Bazzite) is analysed in
 [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md).
 
+### Native netns helper: the client MAC across the handoff
+
+What the code does, and nothing more:
+
+- **The helper never sets or changes a MAC address.** Before the PHY move it
+  reads the netdev's address from the kernel (`/sys/class/net/<if>/address`).
+  Inside the netns, before the link is brought up, it reads the address again
+  (`ip -n gatepath -o link show`, read-only). If the two differ it refuses the
+  session with `mac_mismatch` and tears the half-built netns down (fail
+  closed); an unreadable address is also a refusal.
+- It writes `mac_addr=0` as a global option in the in-netns `wpa_supplicant`
+  config. That is explicit documentation of wpa_supplicant's default ("use
+  permanent MAC address", per its sample config) and is probably inert; no
+  behaviour is claimed for it, and the unit test pins only the rendered line.
+  Seeing no rewrite on the hwsim virtual radios is the expected result and says
+  nothing about real drivers. The check before link-up does not cover the later
+  association, so the helper reads the address a second time after DHCP
+  succeeds and refuses (`mac_mismatch`, full teardown) if it changed. That is
+  a detector for a rewrite, not a guarantee against one.
+- The helper's own audit log (not the shared audit schema) records two
+  booleans on `setup_captive`: `mac_preserved` and `mac_locally_administered`
+  (the `0x02` bit of the first octet). The address itself is never logged.
+- After teardown the desktop app reads the Wi-Fi device's `HwAddress` and the
+  active profile's `802-11-wireless.assigned-mac-address` keyword from
+  NetworkManager (read-only), once NetworkManager has re-activated the device,
+  and compares the address with the value read before setup. If the profile's
+  keyword is `random` and the address changed it shows a warning banner that
+  the portal may no longer recognise the client. The debug log gets the
+  changed/unchanged result and the policy keyword (a literal MAC in the
+  profile is reported only as `explicit`); no MAC address is logged.
+- **Not covered:** the app reads only the profile's own setting. A global
+  NetworkManager default (`wifi.cloned-mac-address` in `NetworkManager.conf`)
+  is not read, so a profile that leaves the policy unset gives no warning even
+  if the global default randomises. Interface names such as `wlx<mac>` embed
+  the MAC, and the interface name is already recorded in the existing audit
+  fields; the "never logged" rule covers the address Gatepath reads, not that.
+
+What this does **not** do: it does not hide or randomise the address (the MAC
+NetworkManager chose is already visible to the network through association and
+DHCP before Gatepath is involved), it does not write NetworkManager state, and
+it does not fix a `random` profile; set `stable` instead (see
+[`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)). Verification
+status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
+2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
+radios) that showed the MAC carried through for all five policies. The app's
+`NMDeviceMacSource` policy read, called once before setup as root, returned
+exactly the configured policy in each, and the app's `evaluate_handoff`
+decision function returned `should_warn=True` only for `random`; the GTK
+banner, the `window.py` wiring, and the app's own `hw_address` read and
+`take_snapshot` timing were not exercised. That evidence is from virtual radios
+only, one NetworkManager version (1.58.1) and a harness that reads NetworkManager
+as root while the app is expected to read as the user session, which the
+harness does not exercise (`connection.permissions`-restricted profiles are not
+covered); no physical card has been checked ([`BLOCKERS.md`](BLOCKERS.md)). The
+harness's `nmcli connection up` reconnect assist is harness-only help, flagged
+in the artifacts.
+
 ### Decision: the Flatpak MAY reach the netns helper (#126)
 
 The Flatpak manifest grants

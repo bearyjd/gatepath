@@ -20,6 +20,14 @@ from gatepath.desktop_isolation import (
 from gatepath.diag.engine import DiagnosisResult
 from gatepath.diag.report import Cause
 from gatepath.diagnosis_runner import run_diagnostics_async
+from gatepath.mac_handoff import (
+    MAC_CHANGED_WARNING,
+    DeviceMacSource,
+    MacSnapshot,
+    is_current_session,
+    take_snapshot_if_activated,
+    await_handoff_outcome,
+)
 from gatepath.portal_monitor import CaptiveInterfaceLookup
 from gatepath.portal_load_error import PortalLoadError
 from gatepath.portal_observations import (
@@ -155,6 +163,7 @@ try:
             session_controller: Optional[SessionController] = None,
             isolation: Optional[DesktopIsolation] = None,
             captive_interface_lookup: Optional[CaptiveInterfaceLookup] = None,
+            mac_source: Optional[DeviceMacSource] = None,
         ) -> None:
             super().__init__(application=application)
             self._probe_url = probe_url
@@ -171,6 +180,15 @@ try:
             # plan's degradation contract for Flatpak-only deployments).
             self._isolation = isolation
             self._captive_interface_lookup = captive_interface_lookup
+            # Read-only NM view used to notice a MAC change across the netns
+            # handoff. ``None`` disables the check (Flatpak / no helper).
+            self._mac_source = mac_source
+            self._mac_before: Optional[MacSnapshot] = None
+            self._mac_interface: Optional[str] = None
+            # Bumped by every open_portal: a handoff check that outlives its
+            # session (it can wait ~20 s) is dropped instead of warning inside
+            # the next one.
+            self._mac_session = 0
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -204,6 +222,12 @@ try:
             self._vpn_banner = Adw.Banner()
             self._vpn_banner.set_revealed(False)
             toolbar_view.add_top_bar(self._vpn_banner)
+
+            # MAC-handoff warning: hidden until a random-MAC profile changed
+            # its address after the portal session.
+            self._mac_banner = Adw.Banner()
+            self._mac_banner.set_revealed(False)
+            toolbar_view.add_top_bar(self._mac_banner)
 
             # Vertical content: the monitoring status page on top, and the
             # diagnosis panel appended below it on the first manual run.
@@ -341,6 +365,10 @@ try:
             degrade to the in-process path (the existing default).
             """
             logger.info("Opening portal: %s", portal_url)
+            # A warning from a previous session must not linger into this one,
+            # and an in-flight check from it must not land in this one.
+            self._mac_session += 1
+            self._mac_banner.set_revealed(False)
             if self._try_open_portal_isolated(portal_url, active_session):
                 return
             # Unconfined in-process fallback. SECURITY_MODEL.md specifies this
@@ -377,6 +405,14 @@ try:
             # A file left by a crashed earlier session must not be read as this
             # one's counts; the observation path is shared, not PID-keyed.
             discard_observations(observations_path(os.environ.get("XDG_RUNTIME_DIR")))
+            # Read-only: remember the MAC/policy NM has now, before the helper
+            # moves the PHY, so the handoff can be compared afterwards.
+            self._mac_interface = interface
+            self._mac_before = (
+                take_snapshot_if_activated(self._mac_source, interface)
+                if self._mac_source is not None
+                else None
+            )
             result = self._isolation.engage(
                 portal_url,
                 interface,
@@ -430,6 +466,36 @@ try:
             self._controller.close(close_reason)
             self._isolation.disengage()
             self.set_visible(True)
+            self._start_mac_handoff_check()
+            return False
+
+        def _start_mac_handoff_check(self) -> None:
+            """After teardown, wait (off the GTK thread) for NM to re-activate
+            the device, then compare its MAC with the pre-setup one."""
+            source, before, interface = (
+                self._mac_source,
+                self._mac_before,
+                self._mac_interface,
+            )
+            if source is None or before is None or interface is None:
+                return
+            session = self._mac_session
+
+            def work() -> None:
+                outcome = await_handoff_outcome(source, interface, before)
+                if outcome.should_warn:
+                    GLib.idle_add(self._show_mac_warning, session)
+
+            threading.Thread(
+                target=work, name="gatepath-mac-handoff", daemon=True
+            ).start()
+
+        def _show_mac_warning(self, session: int) -> bool:
+            if self._alive and is_current_session(session, self._mac_session):
+                self._mac_banner.set_title(GLib.markup_escape_text(MAC_CHANGED_WARNING))
+                self._mac_banner.set_revealed(True)
+            elif self._alive:
+                logger.info("dropping a stale MAC handoff result (a newer session opened)")
             return False
 
         def _collect_portal_observations(self) -> None:

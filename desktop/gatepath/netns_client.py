@@ -62,6 +62,9 @@ class RefusalReason(Enum):
     # DESK-002 — the captive network is secured (WPA/WPA2/WPA3/WEP); the helper
     # only re-associates to open networks today, so it refuses up front.
     UNSUPPORTED_SECURITY = "unsupported_security"
+    # The netdev's MAC changed across the PHY move; the helper tore the session
+    # down (fail closed) rather than continue under a different identity.
+    MAC_MISMATCH = "mac_mismatch"
     UNKNOWN = "unknown"  # Python-side sentinel for unrecognised/future variants
 
     @classmethod
@@ -94,6 +97,7 @@ class RefusalReason(Enum):
             "SenderMismatch": cls.SENDER_MISMATCH,
             "SpawnFailed": cls.SPAWN_FAILED,
             "UnsupportedSecurity": cls.UNSUPPORTED_SECURITY,
+            "MacMismatch": cls.MAC_MISMATCH,
         }
         return mapping.get(suffix, cls.UNKNOWN)
 

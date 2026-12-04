@@ -61,10 +61,47 @@ Flags:
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--dhcp static\|real` | `static` | In-netns DHCP. `static` pins the lease and exercises the helper's real DHCP-exec path without an on-wire exchange (same fidelity as the docker e2e). `real` does a genuine DISCOVER/OFFER over the hwsim link (needs `busybox`/`udhcpc`). |
+| `--mac-policy P` | `default` | NetworkManager `802-11-wireless.cloned-mac-address` for the client profile (`default` leaves it unset; or `preserve`, `stable`, `permanent`, `random`). Records MAC evidence before the move, during the session and after handoff, then runs `assert_mac.py`. Run once per value for the matrix (below). |
 | `--webview` | off | Install the marker so the runner execs the real WebKit WebView. Needs a graphical session + the `gatepath` package importable; **headless is all the no-leak gate needs**. |
 | `--keep` | off | Skip teardown so you can inspect radios/netns/logs. Clean up later with `--teardown-only`. |
 | `--teardown-only` | — | Run only cleanup for a previous (possibly crashed) run. |
 | `--help` | — | Usage. |
+
+**MAC matrix (all five profiles passed on 2026-12-04 at `1da3d14`: virtual radios, NM 1.58.1, no physical card):**
+
+```bash
+for p in preserve stable permanent random; do sudo bash tests/e2e-hwsim/run.sh --mac-policy "$p"; done
+```
+
+That loop is four profiles; the fifth, `default` (profile left unset), is the
+plain no-flag run `sudo bash tests/e2e-hwsim/run.sh`, so the full matrix is five
+runs. Note the harness reads NetworkManager as **root**, whereas the app is
+expected to read as the user session (not exercised by the harness): profiles
+with `connection.permissions` restricted to another user are not covered.
+
+`run.sh` only collects artifacts (host sysfs MAC, the in-netns MAC the runner
+writes as `netns_mac` in its verdict, and the AP's `iw station dump` before /
+during / after); the separate pass `assert_mac.py` judges them. It asserts the
+MAC is equal before the move, inside the netns and after handoff for
+`default`/`preserve`/`stable`/`permanent`; for `random` it asserts the
+post-handoff MAC differs and that the app's own `gatepath.mac_handoff` check
+would raise its warning. The gateway view is the AP station list (L2), not the
+mock portal's HTTP log, which carries no MAC. If NetworkManager does not
+re-activate the device after teardown, `run.sh` runs `nmcli connection up` as a
+harness-only help (the real app never does), records `assisted=1` in
+`mac-after.json`, and `assert_mac.py` fails `reconnect_was_autonomous` for it. The decision logic is unit-tested
+in `desktop/tests/test_hwsim_mac_assertions.py`; the privileged run itself needs
+root bare metal; the owner ran it (see `docs/BLOCKERS.md`). `record_policy.py`
+is run by `run.sh` before SetupCaptive and stores the policy the app's own
+`gatepath.mac_handoff` NetworkManager read returns; `assert_mac.py` requires it
+to match the profile and feeds it (not `--mac-policy`) to the warning decision.
+That run included this step: the recorded policy matched the configured one
+for all five profiles. Scope: `record_policy.py` calls
+`NMDeviceMacSource.cloned_mac_policy` once, BEFORE SetupCaptive, with the device
+activated, as root on the system bus; it does not prove the app's post-teardown
+read or that the policy was unchanged at that later point. `assert_mac.py` feeds
+the app's `evaluate_handoff` function MACs the harness read; the GTK banner and
+`window.py` wiring are not exercised. It says nothing about physical drivers.
 
 **Why static DHCP is the default:** the helper *waits on* the DHCP client and
 fails `SetupCaptive` if it returns non-zero, so a flaky real-DHCP provision

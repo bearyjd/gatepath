@@ -146,3 +146,30 @@ def test_dhcp_does_not_swallow_a_following_flag() -> None:
     assert proc.returncode != 0, combined
     assert "needs a value" in combined, combined
     assert "got '--webview'" not in combined, combined
+
+
+# ── --mac-policy (MAC carry-through matrix) ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("--mac-policy=stable",), ("--mac-policy", "random"), ("--mac-policy", "default")],
+)
+def test_valid_mac_policy_forms_pass_parsing(args: tuple[str, ...]) -> None:
+    proc = _run(*args)
+    combined = proc.stdout + proc.stderr
+    assert "must be root" in combined, combined
+
+
+def test_invalid_mac_policy_is_rejected_by_name() -> None:
+    combined = (lambda p: p.stdout + p.stderr)(_run("--mac-policy", "wild"))
+    assert "--mac-policy must be" in combined, combined
+
+
+def test_mac_policy_without_a_value_terminates_and_names_the_flag() -> None:
+    try:
+        proc = _run("--mac-policy")
+    except subprocess.TimeoutExpired:
+        pytest.fail("run.sh --mac-policy spun in the argument loop")
+    assert proc.returncode != 0
+    assert "--mac-policy needs a value" in proc.stdout + proc.stderr

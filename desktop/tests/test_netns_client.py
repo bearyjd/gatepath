@@ -105,6 +105,7 @@ class FakeProxy:
         ("SenderMismatch", RefusalReason.SENDER_MISMATCH),
         ("SpawnFailed", RefusalReason.SPAWN_FAILED),
         ("UnsupportedSecurity", RefusalReason.UNSUPPORTED_SECURITY),
+        ("MacMismatch", RefusalReason.MAC_MISMATCH),
     ],
 )
 def test_refusal_reason_maps_known_variants(suffix: str, expected: RefusalReason) -> None:
