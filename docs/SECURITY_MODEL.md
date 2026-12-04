@@ -174,8 +174,9 @@ is written to disk or sent until the user exports.
   outcome (HTTP status, or the error reason and message), Android's captive
   flag, VPN interface names, whether Private DNS is strict, the
   classification, what was shown, card taps, page loads and failures,
-  refused certificates, off-domain hops, and what Gatepath told Android when
-  the screen closed.
+  refused certificates, off-domain hops, when the sign-in watcher detected a
+  completed sign-in or gave up (probe counts only, no URLs or headers), and what
+  Gatepath told Android when the screen closed.
 - **Stripped:** every known URL is reduced structurally to scheme + host
   (+ port) (`LogRedaction.origin`). Relative or unparseable URLs become a
   placeholder. Every line also passes a backstop (`LogRedaction.redact`). It
@@ -225,6 +226,19 @@ requests Gatepath originates on your behalf. Neither kind is the portal page.
 (`connectivitycheck.gstatic.com` on Android, `connectivity-check.ubuntu.com` on desktop)
 to decide whether a network is captive. Debug builds may retarget it so the e2e harness
 can aim at a mock (`AppModule.resolveProbeUrl`); release builds never do.
+
+On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated
+while the screen is STARTED and its sign-in watcher is armed, which happens only when the
+login page is shown for a network that was classified Confined because the initial probe
+was a portal redirect (not on the Unknown "try signing in anyway" page). The watcher sends
+repeated GETs to the same probe URL over the Wi-Fi network, every 2 s and every 5 s after
+the first minute, for at most 10 minutes of watching in total (the budget survives the
+screen stopping and returning; it is never restarted). The requests carry no extra headers
+or cookies, and the watcher itself holds no Wi-Fi pin. After at least one portal answer, two
+204 answers in a row make the screen call `CaptivePortal.reportCaptivePortalDismissed()`,
+which only asks Android to re-check the network, exactly like Dismiss, back or swipe-away.
+Gatepath never sends `ignoreNetwork` or use-as-is. A venue that answers 204 before login
+never triggers it.
 
 **2. The diagnostic battery.** Both platforms ship a battery now; each declares its probe
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
@@ -392,6 +406,18 @@ matches. Both platforms — `VpnHeuristics.tailscaleBodyIndicatesFullTunnel`
 (Android) and `vpn_detector._is_tailscale_full_tunnel` (desktop) — must read
 `ExitNodeStatus.ID`, and must fail safe to split-tunnel on any parse error.
 
+On Android the localapi probe (a TCP connection to `100.100.100.100:80`) only runs
+when some VPN interface carries a Tailscale-range address (100.64.0.0/10 or
+`fd7a:115c:a1e0::/48`) or is named `tailscale*` (`VpnHeuristics.resolveTailscaleFullTunnel`).
+Android names Tailscale's interface `tun*`, so the name alone cannot identify it. With
+only other VPNs up (e.g. TorGuard) the probe is skipped and reports no full tunnel,
+because the connection would otherwise be routed into that provider's tunnel and
+reveal that the user checks for Tailscale. This is an address-range test, not an
+identification: another VPN that assigns from 100.64.0.0/10 (for example Cloudflare
+WARP's 100.96.0.0/12) still triggers the probe. Each interface is read on its own, so
+one whose state or addresses cannot be read is skipped (or counted by name only) without
+aborting the decision for the others.
+
 ### Caveat — `bindProcessToNetwork` is process-wide, not WebView-scoped
 
 The Android API only allows process-wide rebinding. For the duration of an active
@@ -424,28 +450,199 @@ save/bind/restore:
   `GatepathApplication` is not an owner — it holds no lease of its own. On whole-app
   background it calls `suspendBinding()`: bind null immediately (even with a borrow, below,
   in flight, because it cannot wait for one) while keeping the owner stack, so the leases of
-  a WebView that outlives the background stay valid. On foreground it calls
-  `resumeBinding()`, which re-applies the top lease's network (and, if the bind is now
-  refused, clears the stack and leaves the slot null). Without that, the live sign-in page
-  kept loading over the default route after the user came back (issue #189). `onTerminate`
-  calls `releaseAll()`, the last-resort variant that clears every lease and binds null.
+  a WebView that outlives the background stay live. While suspended no lease counts as
+  bound (`isBound` is false), an `acquire` is deferred rather than bound, a release never
+  re-binds, and a borrow that ends restores null. On foreground it calls `resumeBinding()`,
+  which re-applies the top lease's network; a resume Android refuses follows the refused
+  re-bind rule below (that network's leases are dropped and their holders told, and the
+  process stays at null). `onTerminate` calls `releaseAll()`, the last-resort variant that
+  clears every lease and binds null.
+
+  Before this, the watchdog called `releaseAll()` on background and told no one: a live
+  sign-in WebView kept its `Lease` object and went on loading, so in-page navigation, form
+  POSTs and XHR followed the default route (a covering VPN, or cellular) after any screen
+  lock or app switch mid-sign-in, and nothing re-applied the bind on return (issue #189).
+  Suspending and resuming puts the bind back, but the owners are still not told when it is
+  suspended, and device evidence showed that is not enough on its own: with the bind gone
+  and the page still alive, Chromium opened about 21 new TCP sockets over cellular to the page's
+  third-party hosts within about 4 s of a VPN coming up, even though
+  `shouldInterceptRequest` refused every new request it saw. A live document, and the
+  network stack under it, reconnect on their own once the bind is gone, so refusing
+  requests is not enough on its own. The WebView now relies on three things, in order:
+
+  1. **Blank requested before the suspend.** The sign-in screen's own ON_STOP navigates
+     the page to a blank page. That is the last point before the suspend:
+     `ProcessLifecycleOwner` dispatches its ON_PAUSE and the ON_STOP that suspends in the
+     same main-thread message, about 700 ms after the last activity pauses, so an
+     observer on the app-wide ON_PAUSE would run in the same message as the suspend. The
+     gap can also be zero: when the last activity has already stopped by the time that
+     delayed message runs, the screen's ON_STOP and the suspend follow each other with
+     nothing in between. `loadUrl` is asynchronous, so the blank is **requested** before
+     the suspend, not guaranteed committed; the per-request check below is what refuses
+     the rest. Because it is the screen's ON_STOP, the page is
+     also blanked when the screen leaves view inside the app (for example the sign-in log's
+     share sheet). The app-wide ON_PAUSE still pauses the page's timers
+     (`WebView.pauseTimers`, process-global, not undone on dispose; the next portal load, or a
+     held ON_RESUME, resumes them) and stops the current
+     load unless a blank is already in flight. **Form state is lost**: when the screen
+     comes back with the pin held, the portal URL Gatepath opened is reloaded, not the
+     page the user had reached.
+  2. **The pin, checked per request while pinned.** The WebView holds its lease through a
+     `PortalLeaseGate`, and "held" means the lease is still on the owner stack, the
+     binding is not suspended, **and** the process is bound to its network right now
+     (`ProcessBinding.isBound`), not that one was granted once. That check gates every `loadUrl` call site, and every request that
+     reaches `WebViewClient.shouldInterceptRequest` (main frame, sub-resources,
+     fetch/XHR, form POSTs): while the pin is not held it is answered with an empty 503
+     (`PinnedRequestPolicy`). The only URLs allowed while unpinned are blank pages:
+     exactly `about:blank`, or Gatepath's own tagged blank `about:blank#gatepath-<n>`;
+     `data:`, `blob:` and `javascript:` URLs carry page-supplied content and pass only
+     while the pin is held. Service-worker fetches never reach the page's interceptor;
+     they go through one process-wide `ServiceWorkerClient` (`PinServiceWorkerClient`),
+     which applies the same policy: a fetch passes only while some live sign-in screen's
+     pin is held (`ServiceWorkerPin`), and with no screen registered every fetch but a
+     blank is refused. A main-frame load that starts on a stopped screen, or without a
+     held pin, is stopped and blanked in `onPageStarted` (the error panel is left as it
+     is), and a main-frame request refused by the interceptor is remembered so the
+     following re-check blanks its synthetic 503 before reloading.
+  3. **Fail closed.** The sequencing lives in `PinLifecycle` (pure Kotlin, unit-tested).
+     Every load and every acquire passes one rule: the screen is at least STARTED, the
+     pin has not failed closed, and the gate is the one currently published for the
+     current network; a load also needs the pin held right now. So a network attached
+     while the screen is stopped is not acquired until ON_START, and a URL change or
+     reload while stopped is loaded at the ON_START re-check. The screen's ON_START and
+     ON_RESUME, a refused request, a dropped lease, and a retry after contention (only
+     while the screen is started, so a WebView in a stopped activity below never
+     re-binds itself on top) re-check the pin through `PortalLeaseGate.restoreIfLost`:
+     - still held, or re-acquired and confirmed bound: the portal URL is reloaded if the
+       page was blanked (always, after a re-acquire);
+     - **another network borrowed** (`UNAVAILABLE`: the lease is live but the process is
+       on the probe's network, or a new lease landed during a borrow and could not be
+       tested): not a refusal. The page is blanked if it is not already (so a visible
+       page loses its form state when a probe borrows another network; before this
+       change it stayed and its requests got 503s for the probe's duration), its
+       requests stay refused, and the check is retried every second, at most 30 times
+       (`PinRecovery.MAX_CONTENTION_RETRIES`), and on the next ON_START or ON_RESUME;
+       contention that outlasts that is treated like a refusal (blank, gate closed,
+       `BIND_REFUSED`). A **suspended** binding is treated the same way: on return the
+       screen's ON_START re-check may run before or after the app-level resume (the
+       design does not rely on either order; both are unit-tested), so a re-check
+       while still suspended keeps the live lease without acquiring another and waits
+       blank, and the next re-check (ON_RESUME, or the retry) finds it bound and reloads.
+       If the resume runs first, the ON_START re-check finds the pin held and reloads at
+       once. Either order binds the Wi-Fi once and loads nothing while unbound. A screen
+       that first opens while still suspended keeps its deferred lease (not a refusal)
+       and waits blank the same way. A lease that is live but not bound while **no**
+       borrow is in flight and the binding is not suspended is not contention (a higher owner's re-bind was refused; see below): the
+       replacement lease is acquired first and the stale one is then released below it
+       (no bind call);
+     - a lease that is gone (evicted because a resume, a borrow's deferred re-bind or an
+       owner's re-bind of it was refused, or cleared by `releaseAll()`) is re-acquired; if that
+       is confirmed bound the page is reloaded, and if it is **refused** (a VPN that came
+       up meanwhile, the Wi-Fi gone) the page is blanked first and then `BIND_REFUSED`
+       is shown. A refusal is final for that network's gate.
+
+     When a refused re-bind drops the lease, `ProcessBinding` calls the holder back (the
+     lease's `onDropped`, possibly from the borrow's background thread); the screen posts
+     to the main thread, blanks the page at once, and re-checks if it is started.
+
+  Disposal and a network replacement follow the same order: the gate is unpublished
+  (requests refused), the page is blanked, the timers are paused, and only then is the
+  lease closed, even if blanking throws. Each network gets its own `PortalLeaseGate`; because
+  the WebView is reused, the replacement gate is not consulted by the request check until
+  the latest blank has finished loading (`GateSlot`), so a late request from the old
+  document sees no held pin. Each blank carries a generation in its URL
+  (`about:blank#gatepath-<n>`, `BlankUrl`), and only the latest one's `onPageFinished`
+  counts: an older or duplicate completion, or one that arrives after a later page
+  started, publishes nothing. A completion that arrives while the screen is stopped
+  publishes at the next ON_START. If a started screen's replacement blank has not
+  committed within 2 s, the replacement gate is closed (its lease released) and the
+  screen fails closed with `BIND_REFUSED`. The handoff activity's own lease is not
+  re-acquired; it only feeds classification, which reads it as bound
+  (`ProcessBinding.isBound`) rather than non-null or merely live. The handoff adopts a
+  network only if it is a Wi-Fi, not a VPN, that Android flags captive
+  (`NET_CAPABILITY_CAPTIVE_PORTAL`): the network in Android's `EXTRA_NETWORK` is checked
+  too, and one that fails is rejected (never swapped for a fallback); without the extra,
+  the bound or default network is checked the same way (`handoffNetwork`). Otherwise the
+  activity finishes rather than treating cellular, a VPN or a validated Wi-Fi as the
+  captive Wi-Fi.
+
+  `ProcessBinding.release` re-binds only when the released lease was actually removed
+  and was the top of the stack, and the binding is not suspended. A stale release (after
+  `releaseAll()` or a drop) or the release of a lease below the top leaves the binder
+  alone, so it can no longer re-bind a fresh owner's network, have that redundant bind
+  refused, and drop the fresh owner. A bind
+  that throws is treated as refused, so `release` never throws out of a teardown path, and
+  `suspendBinding()` and `releaseAll()` return whether the unbind was accepted, which the
+  application logs.
+  `isBound` treats a binder whose `current()` throws as not bound, and `PortalLeaseGate`
+  releases any acquisition it cannot confirm.
+
+  A refused re-bind never moves the process. When the top of the stack is re-bound (a
+  release, a borrow ending, or `resumeBinding()`) and Android refuses it, every lease on that network is
+  dropped and its holder told, and nothing else is bound: not the next owner down, and
+  not null. Unbinding would send a still-visible page's sockets down the default route (a
+  covering VPN); leaving the previous binding in place keeps them off the default route.
+  For a refused resume the previous binding is the null the suspend left, so the process
+  stays unbound, but every lease on the refused network is gone and lower owners are not
+  bound, so no sign-in page loads or sends requests until its holder re-acquires (and,
+  if that is refused too, fails closed).
+  After a borrow the previous network is the probe's Wi-Fi or Ethernet, which netd does
+  not refuse unless an always-on lockdown VPN is active, so this limits where the
+  traffic goes rather than refusing it (see the residual below). The stack is only bound
+  to null when a release leaves it genuinely empty.
+
+  Residuals, stated plainly:
+  - **Check-then-connect.** `shouldInterceptRequest` (and the service-worker client's)
+    decides; Chromium opens the socket after it returns. The pin can be lost between the
+    two, and connections Chromium opens on its own (pool reconnects, preconnects) never
+    pass the check. **Redirect hops** and **WebSockets** already open are not
+    individually checked. A WebSocket opened while the pin was held keeps its connection
+    until the page is navigated away (the blank).
+  - Confinement of a live document therefore rests on the blank being requested before
+    the suspend, on the process bind while the pin is held, and on failing closed. The
+    blank's navigation is asynchronous: a document can still issue traffic between the
+    request and the commit.
+  - **A process-wide borrow can still move the bind.** `CaptivePortalMonitor`'s probe
+    borrows the process bind for its duration. While it borrows a *different* network the
+    pin reads as not held and requests get 503s, but connections Chromium opens outside
+    the interceptor during that window follow the probe's network.
+  - A connection already in flight when the pin is lost completes on the route it opened
+    on.
+  - A gate that is opened while a probe borrows another network cannot confirm its bind
+    and shows `BIND_REFUSED` (no retry for a first open).
+  - The blank correlation relies on the WebView reporting the blank's URL fragment
+    (`#gatepath-<n>`) to `onPageFinished`. That is not covered by unit tests; if a WebView
+    build dropped the fragment, a network replacement would fail closed with
+    `BIND_REFUSED` after the 2 s deadline instead of loading.
+    A same-document blank-to-blank navigation (for example blank `#4` to `#6` after a
+    cancelled load) may not fire `onPageFinished`; it fails closed after the 2 s deadline
+    and costs availability only.
+  - After a refused re-bind the process stays bound to its previous network, possibly
+    with no owner left, until the next release, acquire, or the background
+    `suspendBinding()`; owners below the refused one stay on the stack but not bound until
+    their holder re-checks.
 - **Borrowers** pin the slot for the duration of a block and restore it to the *current*
   top of the owner stack afterward — never to a value saved before the block ran, which is
   what let a stale restore happen under the old per-caller design.
   `CaptivePortalMonitor`'s per-network probe is the one borrower, via
   `processBinding.borrow(network) { probe.probe(...) }`.
 
-One gap is intentional and documented in `ProcessBinding`'s KDoc rather than fixed: an
-`acquire` made while a borrow is in flight cannot test the real bind without disturbing
-the borrow's pinned network, so it always succeeds and pushes a lease; if the deferred
-bind would actually have been refused, that failure surfaces only once the borrow ends and
-is never reported back to that `acquire` caller. This is reachable in principle (a WebView
-`DisposableEffect` on the main thread racing a probe on `Dispatchers.IO`), and more
-importantly a refused `acquire` outside a borrow is reachable in production too — the
+An `acquire` made while a borrow is in flight cannot test the real bind without disturbing
+the borrow's pinned network, so it pushes a lease without binding. Two rules keep that
+from failing open. `ProcessBinding.isBound` is false for such a lease until the process is
+actually bound to its network, and `PortalLeaseGate` releases a new lease it cannot confirm
+that way: a first `open()` reports it as a refusal, while `restoreIfLost()` reports
+`UNAVAILABLE` and tries again later. When the monitor's probe borrows the portal's own
+network (the production case) the process is already bound to it and the lease confirms.
+And when a borrow ends, or the top owner releases, a re-bind of the new top that is
+refused drops every lease on that network from the stack, so the stack never claims a
+network the process is not on, calls each holder back, and binds nothing else (see above).
+A refused `acquire` outside a borrow is reachable in production too: the
 `BOUND_VALIDATED` carve-out above proves a validated probe, not a successful process-wide
-bind. `GatepathWebView` now fails closed on either path: a null lease skips every
-`loadUrl` call site and surfaces `PortalLoadErrorKind.BIND_REFUSED` instead of silently
-loading over whatever route is currently bound.
+bind. In `GatepathWebView`, a lease that was refused, is no longer live, or is not bound
+skips every load (`PinLifecycle.loadPortal`) and refuses the page's requests, and a
+refusal surfaces `PortalLoadErrorKind.BIND_REFUSED` instead of silently loading over
+whatever route is currently bound; the residuals above are what this does not cover.
 
 If the process is killed by the OS without lifecycle callbacks firing, the binding
 ends with the process — Android does not persist it across launches.

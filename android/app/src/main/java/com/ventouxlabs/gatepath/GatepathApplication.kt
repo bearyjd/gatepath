@@ -30,17 +30,31 @@ class GatepathApplication : Application() {
         // trigger a clear. See SECURITY_MODEL.md "Caveat — bindProcessToNetwork
         // is process-wide" for the leak class this defends against, and
         // ProcessBinding's KDoc for why suspendBinding() is safe to call even with
-        // a borrow (the monitor's probe) in flight.
+        // a borrow (the monitor's probe) in flight. On foreground it re-applies
+        // the top lease; a refused re-bind drops the leases on that network and
+        // tells their holders (onDropped), and the process stays unbound. The
+        // owners do not rely on the order of these callbacks: GatepathWebView
+        // requests a blank of its page on its own screen's ON_STOP (before the
+        // suspend; possibly with no gap, and not guaranteed committed), refuses
+        // requests while its lease is not bound, and reloads once it is bound
+        // again — whether its screen's ON_START re-check runs before or after
+        // the resume (issue #189).
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             BindWatchdog(
                 onAppBackgrounded = {
                     runCatching { processBinding.suspendBinding() }
-                        .onSuccess { Log.d(TAG, "Process binding suspended (app backgrounded)") }
+                        .onSuccess {
+                            if (it) {
+                                Log.d(TAG, "Process binding suspended (app backgrounded)")
+                            } else {
+                                Log.w(TAG, "Process binding suspended but the unbind was refused (app backgrounded)")
+                            }
+                        }
                         .onFailure { Log.w(TAG, "Failed to suspend process binding: ${it.message}") }
                 },
                 onAppForegrounded = {
                     runCatching { processBinding.resumeBinding() }
-                        .onSuccess { if (!it) Log.w(TAG, "Resume: bind refused, owners dropped (fails closed)") }
+                        .onSuccess { if (!it) Log.w(TAG, "Resume: re-bind refused; that network's leases dropped, process left unbound") }
                         .onFailure { Log.w(TAG, "Failed to resume process binding: ${it.message}") }
                 },
             )
@@ -57,8 +71,11 @@ class GatepathApplication : Application() {
 
     private fun clearProcessNetworkBinding(reason: String) {
         runCatching {
-            processBinding.releaseAll()
-            Log.d(TAG, "Released all process-binding leases ($reason)")
+            if (processBinding.releaseAll()) {
+                Log.d(TAG, "Released all process-binding leases ($reason)")
+            } else {
+                Log.w(TAG, "Released all process-binding leases but the unbind was refused ($reason)")
+            }
         }.onFailure { ex ->
             Log.w(TAG, "Failed to release process-binding leases ($reason): ${ex.message}")
         }

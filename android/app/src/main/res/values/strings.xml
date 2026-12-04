@@ -17,4 +17,5 @@
     <string name="share_signin_log_subject">Gatepath sign-in log</string>
     <string name="share_signin_log_chooser">Export sign-in log via…</string>
     <string name="share_signin_log_error">Couldn’t prepare the sign-in log</string>
+    <string name="signin_detected">Signed in</string>
 </resources>

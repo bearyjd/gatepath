@@ -122,8 +122,15 @@ model. Key Android guarantees:
   isolation. Normal sign-in requires a classified `Confined` state; failed or
   unknown confinement presents recovery actions. A successful binding call
   alone is not treated as proof that portal traffic bypasses a VPN.
-- System sign-in preserves its binding, classification and WebView during
-  fold/rotation changes. The WebView client refreshes with the current portal
+- System sign-in preserves its classification and WebView during
+  fold/rotation changes. The sign-in page is asked to blank when its screen leaves
+  view (requested before the background watchdog releases the Wi-Fi pin, not
+  guaranteed committed: the navigation is asynchronous) and reloaded
+  from the portal URL once the pin is held again on return (form state is
+  lost); a stopped screen never acquires the pin or loads; a refused re-pin
+  fails closed, and a probe briefly borrowing another network blanks the page
+  (form state lost) and retries, at most 30 times. Service-worker fetches get
+  the same pin check as page requests. The WebView client refreshes with the current portal
   host, including its host-specific TLS error policy.
 - WebView: JS enabled (required for most portals), file/content access disabled,
   `databaseEnabled` off, form-data save off, cache mode `LOAD_NO_CACHE`. Cookies

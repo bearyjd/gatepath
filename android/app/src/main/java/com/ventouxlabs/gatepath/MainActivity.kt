@@ -104,6 +104,9 @@ class MainActivity : ComponentActivity() {
                                 // 0L is IncidentTracker's own "nothing is current"
                                 // sentinel — not a real incident id.
                                 incidentId = sessionIncidentId.takeIf { it != 0L },
+                                // Reads the live state: a portal that completed while the
+                                // app was backgrounded must not reload before this screen goes.
+                                sessionActive = { viewModel.session.value is PortalSession.Active },
                             )
                         } else {
                             MainScreen(

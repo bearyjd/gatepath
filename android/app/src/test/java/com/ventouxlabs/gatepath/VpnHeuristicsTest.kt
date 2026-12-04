@@ -1,6 +1,7 @@
 package com.ventouxlabs.gatepath
 
 import com.ventouxlabs.gatepath.network.VpnHeuristics
+import com.ventouxlabs.gatepath.network.VpnIface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -141,5 +142,69 @@ class VpnHeuristicsTest {
         // A structurally unexpected ExitNodeStatus must not be treated as active.
         val body = """{"BackendState":"Running","ExitNodeStatus":"unexpected"}"""
         assertFalse(VpnHeuristics.tailscaleBodyIndicatesFullTunnel(body))
+    }
+
+    // ── resolveTailscaleFullTunnel ────────────────────────────────────────
+
+    private fun resolve(vararg ifaces: VpnIface, probeResult: Boolean = true): Pair<Boolean, Int> {
+        var calls = 0
+        val result = VpnHeuristics.resolveTailscaleFullTunnel(ifaces.toList()) {
+            calls++
+            probeResult
+        }
+        return result to calls
+    }
+
+    private val tun1 = VpnIface("tun1", listOf("100.112.148.114", "fd7a:115c:a1e0:0:0:0:863a:9473"))
+    private val tun0 = VpnIface("tun0", listOf("10.13.114.57"))
+
+    @Test
+    fun `tun1 with tailscale address probes and returns probe result`() {
+        assertEquals(true to 1, resolve(tun1, probeResult = true))
+        assertEquals(false to 1, resolve(tun1, probeResult = false))
+    }
+
+    @Test
+    fun `tun0 with torguard address does not probe`() {
+        assertEquals(false to 0, resolve(tun0, probeResult = true))
+    }
+
+    @Test
+    fun `tailscale named interface without addresses still probes`() {
+        assertEquals(true to 1, resolve(VpnIface("tailscale0", emptyList())))
+    }
+
+    @Test
+    fun `no vpn interfaces does not probe`() {
+        assertEquals(false to 0, resolve(probeResult = true))
+    }
+
+    @Test
+    fun `addresses just outside 100 64 10 do not probe`() {
+        assertEquals(false to 0, resolve(VpnIface("tun1", listOf("100.63.255.255"))))
+        assertEquals(false to 0, resolve(VpnIface("tun1", listOf("100.128.0.1"))))
+    }
+
+    @Test
+    fun `range edges inside 100 64 10 probe`() {
+        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("100.64.0.0"))))
+        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("100.127.255.255"))))
+    }
+
+    @Test
+    fun `tailscale ula ipv6 address probes`() {
+        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e0::863a:9473"))))
+        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e0:ab12::1%tun1"))))
+        assertEquals(false to 0, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e1::1"))))
+    }
+
+    @Test
+    fun `mixed torguard and tailscale probes`() {
+        assertEquals(true to 1, resolve(tun0, tun1))
+    }
+
+    @Test
+    fun `garbage addresses do not probe`() {
+        assertEquals(false to 0, resolve(VpnIface("tun1", listOf("", "abc", "100.x.1.1", "100.100.100"))))
     }
 }
