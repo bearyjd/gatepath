@@ -666,14 +666,28 @@ only in debug builds and is stripped from release, like every other
 - **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
-  therefore also used as a trigger, but only when the netns helper is available
-  (otherwise the portal would open in-process on a URL the VPN still routes). It fires
-  once per captive episode of an interface and re-arms when NetworkManager stops
-  reporting it captive, so closing the window without signing in does not reopen it
-  until then. It needs NetworkManager to classify the device as captive. **Without the
-  helper (including Flatpak-only installs) a full-tunnel VPN or kill switch can still
-  hide the portal from detection entirely.** Not yet verified on real hardware with a VPN client; if NetworkManager
-  itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
+  therefore also used as a trigger, but only when **all** of these hold: the netns
+  helper is available (otherwise the portal would open in-process on a URL the VPN
+  still routes, and an NM-triggered open never falls back to an in-process WebView:
+  it shows the VPN banner and stops), a VPN interface is detected (it does not widen
+  detection for non-VPN users), no session is active, and the cooldown (60 s after a
+  session was last seen active) has elapsed. It fires once per captive episode of an
+  interface, and an episode is spent only when a window actually opened. A spent
+  interface re-arms only after NetworkManager reports that device present and not
+  captive on two consecutive checks; an unreachable NetworkManager or an absent
+  device (the helper's own PHY move removes the Wi-Fi device from the host) never
+  re-arms. So closing the window without signing in does not reopen it until then.
+  **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
+  switch can still hide the portal from detection entirely.**
+- **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM
+  keeps reporting `PORTAL` on the Wi-Fi device while the VPN is up, and (2) a
+  signal arrives to run the check. The monitor subscribes only to the global
+  `StateChanged`, so if NM flips a device's `Ip4Connectivity` to `PORTAL` without a
+  global state change, nothing runs until the next poll (or never, in the
+  event-driven mode). Subscribing per device to `Ip4Connectivity` property changes
+  needs dynamic device add/remove tracking and a live NM to verify, so it is not
+  done. Neither half is verified on real hardware with a VPN client; if
+  NetworkManager itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
 - **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
   Gatepath will remind you of this.
 
