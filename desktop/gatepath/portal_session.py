@@ -129,6 +129,11 @@ class PortalSession:
         return dataclasses.replace(self, phase=target)
 
 
+def with_vpn_warning_shown(session: PortalSession) -> PortalSession:
+    """Return a copy of *session* recording that the VPN banner was shown."""
+    return dataclasses.replace(session, vpn_warning_shown=True)
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 

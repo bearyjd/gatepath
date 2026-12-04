@@ -52,7 +52,8 @@ def build_detected_session(
     Pure: no GTK, no I/O. ``portal_domain`` is the ``netloc`` of *portal_url*
     (host, plus port if present), falling back to the parsed hostname when
     ``netloc`` is empty. ``vpn_interfaces_detected`` carries *vpn_labels*, and
-    ``vpn_warning_shown`` reflects whether any VPN was detected.
+    ``vpn_warning_shown`` starts False: this module shows no banner, so the
+    window sets it (``with_vpn_warning_shown``) only when it actually does.
 
     Returns the ACTIVE session, or ``None`` if any transition is rejected (which
     should not happen from a fresh session, but is handled defensively).
@@ -73,7 +74,7 @@ def build_detected_session(
         portal_url=portal_url,
         portal_domain=portal_domain,
         vpn_interfaces_detected=vpn_labels,
-        vpn_warning_shown=bool(vpn_labels),
+        vpn_warning_shown=False,
     )
     if detected is None:
         logger.warning("portal_launcher: could not enter DETECTED from MONITORING")

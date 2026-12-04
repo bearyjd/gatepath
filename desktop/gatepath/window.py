@@ -40,6 +40,7 @@ from gatepath.portal_session import (
     PortalPhase,
     PortalSession,
     to_confined,
+    with_vpn_warning_shown,
 )
 from gatepath.session_controller import SessionController
 from gatepath.ui.diagnosis_panel import DiagnosisPanel
@@ -376,6 +377,11 @@ try:
             # whose sandbox cannot reach the helper's system-bus name — and
             # accepts that WebKitGTK traffic is not route-confined there. The
             # VPN warning shown before this point is the documented mitigation.
+            # Not route-confined, so a host VPN can block this load: say so, and
+            # record the warning in the audit entry only because it was shown.
+            if active_session.vpn_interfaces_detected:
+                self.show_vpn_warning(active_session.vpn_interfaces_detected)
+                active_session = with_vpn_warning_shown(active_session)
             self._controller.set_active(active_session)
             self._open_portal_in_process(portal_url)
 

@@ -63,7 +63,7 @@ def test_build_detected_session_reaches_active_with_parsed_domain() -> None:
     assert session.session_opened_utc is not None
 
 
-def test_build_detected_session_carries_vpn_labels_and_warning_flag() -> None:
+def test_build_detected_session_carries_vpn_labels_but_does_not_claim_a_banner() -> None:
     labels = ["tun0 (unknown)", "tailscale0 (full_tunnel)"]
     session = portal_launcher.build_detected_session(
         "http://10.0.0.1/",
@@ -72,7 +72,8 @@ def test_build_detected_session_carries_vpn_labels_and_warning_flag() -> None:
 
     assert session is not None
     assert session.vpn_interfaces_detected == labels
-    assert session.vpn_warning_shown is True
+    # The launcher never shows a banner; the window flips this when it does.
+    assert session.vpn_warning_shown is False
 
 
 def test_build_detected_session_empty_vpn_labels_no_warning() -> None:
@@ -206,7 +207,8 @@ def test_on_detected_carries_vpn_labels_into_session() -> None:
 
     _url, session = window.calls[0]
     assert session.vpn_interfaces_detected == labels
-    assert session.vpn_warning_shown is True
+    # The launcher never shows a banner; the window flips this when it does.
+    assert session.vpn_warning_shown is False
 
 
 def test_driven_callback_returns_false_so_idle_add_would_not_repeat() -> None:

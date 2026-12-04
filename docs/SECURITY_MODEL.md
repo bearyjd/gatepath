@@ -662,9 +662,12 @@ only in debug builds and is stripped from release, like every other
   at all (the VPN's far end probably can't reach the portal's local-network gateway).
 - **Mitigation:** Gatepath detects active VPN interfaces and warns the user before
   opening the portal window.
-- **Mitigation:** Gatepath reads the portal URL from NetworkManager (which probes
-  independently of the routing table) rather than doing its own probe, so detection
-  works even when the VPN is up.
+- **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
+  behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
+  per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
+  therefore also used as a trigger; it needs NetworkManager to classify the device as
+  captive. Not yet verified on real hardware with a VPN client; if NetworkManager
+  itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
 - **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
   Gatepath will remind you of this.
 
