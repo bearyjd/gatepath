@@ -238,6 +238,8 @@ reproducible (3/3) on real hardware (Bazzite). See `tests/e2e-hwsim/README.md`.
 
 **Remaining confirmation items** (not blockers; de-risked, not eliminated):
 
+Physical-card run checklist (#45): [`PHYSICAL_CARD_TEST.md`](PHYSICAL_CARD_TEST.md).
+
 - [ ] `iw phy <phyN> set netns name gatepath` accepted by physical-card `iw`
       version (older `iw` may only support `set netns <pid>`).
 - [ ] Wireless netdev keeps its name after PHY move on real firmware (no udev

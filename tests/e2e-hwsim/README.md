@@ -16,6 +16,9 @@ radio does). See `docs/ROADMAP.md` P0.1 / P0.2 and `.claude/PRPs/handoff.md`.
 
 [#45]: https://github.com/bearyjd/gatepath/issues/45
 
+For a **physical** card (this harness is virtual-radio only), see
+[`docs/PHYSICAL_CARD_TEST.md`](../../docs/PHYSICAL_CARD_TEST.md).
+
 > **Honest-framing rule:** until this harness runs green on a box, the desktop
 > isolation path stays "implemented, pending real-hardware validation, open
 > networks only." Update `docs/ROADMAP.md` / `docs/BLOCKERS.md` / `README` only
