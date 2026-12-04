@@ -574,3 +574,7 @@ def test_every_revert_rereads_before_its_update2() -> None:
     pinner.revert("/settings/1", lambda v: v == MAC, "random")
     pinner.revert("/settings/1", lambda v: v == MAC, "random")
     assert t.trace == ["read", "write", "read"]
+
+
+def test_pin_source_repr_has_no_uuid() -> None:
+    assert UUID not in repr(_read(FakeTransport()).source)

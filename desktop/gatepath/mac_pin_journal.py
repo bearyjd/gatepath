@@ -50,8 +50,9 @@ MAX_ENTRIES = 16
 
 @dataclass(frozen=True)
 class JournalEntry:
-    profile_uuid: str
-    boot_id: str
+    # Identifiers stay out of repr: reprs end up in logs and tracebacks.
+    profile_uuid: str = field(repr=False)
+    boot_id: str = field(repr=False)
     salt: str = field(repr=False)
     value_hash: str = field(repr=False)
     original_policy: Optional[str]

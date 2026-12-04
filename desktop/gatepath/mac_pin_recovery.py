@@ -27,7 +27,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from pathlib import Path
@@ -80,7 +80,7 @@ def _may_still_land(entry: JournalEntry, now: float) -> bool:
 
 @dataclass(frozen=True)
 class EntryResult:
-    profile_uuid: str
+    profile_uuid: str = field(repr=False)  # identifiers stay out of logs
     status: RecoveryStatus
 
 

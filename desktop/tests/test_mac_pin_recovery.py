@@ -237,3 +237,8 @@ def test_pending_window_is_bounded() -> None:
 def test_revert_finding_the_pin_persisted_only_warns() -> None:
     report = recover(_journal(), BOOT, FakePinner(revert_outcome=RevertOutcome.PIN_PERSISTED), now=LATER)
     assert _only(report) is RecoveryStatus.WARN_SAVED_TO_DISK
+
+
+def test_results_repr_has_no_uuid() -> None:
+    report = recover(_journal(), BOOT, FakePinner(), now=LATER)
+    assert UUID_A not in repr(report.results)

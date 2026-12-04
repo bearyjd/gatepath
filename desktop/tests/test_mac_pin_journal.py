@@ -266,3 +266,8 @@ def test_entry_with_non_bool_confirmed_is_dropped(tmp_path: Path) -> None:
     raw = dict(_valid_raw(), confirmed="yes")
     (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
     assert load_journal(tmp_path / "j.json") == Journal()
+
+
+def test_entry_repr_has_no_uuid_or_boot_id() -> None:
+    text = repr(_entry())
+    assert UUID_A not in text and BOOT not in text

@@ -13,7 +13,8 @@ symlink) owned by this user and not group- or world-writable.
 Reading: the file is opened with ``O_NOFOLLOW | O_NONBLOCK`` and must be a
 regular file owned by this user and not group- or world-writable, so a
 symlink, FIFO or device node planted at the path is refused instead of
-followed or blocked on. None of this defends against code already running as
+followed or blocked on. Its directory must pass the same check as for
+writes, and a file with more than one hard link is refused. None of this defends against code already running as
 this user, which can write these files directly.
 """
 
@@ -100,11 +101,14 @@ def read_private_file(path: Path, max_bytes: int) -> Optional[bytes]:
     except FileNotFoundError:
         return None
     try:
+        _check_private_dir(path.parent)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise PermissionError("not a regular file owned by this user")
         if info.st_mode & _FOREIGN_WRITE:
             raise PermissionError("file is writable by other users")
+        if info.st_nlink != 1:
+            raise PermissionError("file has more than one hard link")
         chunks = []
         remaining = max_bytes + 1
         while remaining > 0:

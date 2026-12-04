@@ -145,7 +145,7 @@ class PinSource:
     still re-checks the address is locally administered unicast."""
 
     settings_path: str
-    profile_uuid: str
+    profile_uuid: str = field(repr=False)
     address: str = field(repr=False)
     original_policy: Optional[str] = field(repr=False)
     facts: ProfileFacts = field(repr=False)

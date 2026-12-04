@@ -231,3 +231,32 @@ def test_write_refuses_a_directory_owned_by_another_user(
     _as_other_user(monkeypatch)
     with pytest.raises(PermissionError):
         write_private_atomic(d / "f", b"x")
+
+
+def test_read_refuses_a_hard_linked_file(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    write_private_atomic(tmp_path / "f", b"{}")
+    os.link(tmp_path / "f", tmp_path / "g")
+    with pytest.raises(PermissionError):
+        read_private_file(tmp_path / "f", 100)
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o707])
+def test_read_refuses_a_foreign_writable_parent(tmp_path: Path, mode: int) -> None:
+    from gatepath.private_file import read_private_file
+
+    d = tmp_path / "d"
+    write_private_atomic(d / "f", b"{}")
+    os.chmod(d, mode)
+    with pytest.raises(PermissionError):
+        read_private_file(d / "f", 100)
+
+
+def test_read_missing_file_in_a_foreign_writable_parent_is_still_missing(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    d = tmp_path / "d"
+    d.mkdir()
+    os.chmod(d, 0o777)
+    assert read_private_file(d / "none", 100) is None
