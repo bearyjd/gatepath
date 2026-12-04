@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Mapping
 
-from gatepath.private_file import write_private_atomic
+from gatepath.private_file import read_private_file, write_private_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -59,12 +59,11 @@ def _parse(raw: object) -> AppSettings:
 def load_settings(path: Path) -> AppSettings:
     """Read and validate. Never raises; anything wrong gives defaults."""
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(_MAX_BYTES + 1)
-    except FileNotFoundError:
-        return AppSettings()
+        data = read_private_file(path, _MAX_BYTES)
     except OSError as exc:
         logger.warning("settings unreadable (%s); using defaults", type(exc).__name__)
+        return AppSettings()
+    if data is None:
         return AppSettings()
     if len(data) > _MAX_BYTES:
         logger.warning("settings file too large; using defaults")

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from gatepath.mac_handoff import normalise_mac
-from gatepath.private_file import write_private_atomic
+from gatepath.private_file import read_private_file, write_private_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -155,12 +155,11 @@ def _parse(raw: object) -> Journal:
 def load_journal(path: Path) -> Journal:
     """Read and validate. Never raises; anything wrong reads as empty."""
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(_MAX_BYTES + 1)
-    except FileNotFoundError:
-        return Journal()
+        data = read_private_file(path, _MAX_BYTES)
     except OSError as exc:
         logger.warning("MAC pin journal unreadable (%s); treating as empty", type(exc).__name__)
+        return Journal()
+    if data is None:
         return Journal()
     if len(data) > _MAX_BYTES:
         logger.warning("MAC pin journal too large; treating as empty")

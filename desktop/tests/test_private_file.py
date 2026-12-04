@@ -52,3 +52,94 @@ def test_journal_file_is_0600_under_any_umask(tmp_path: Path, umask: int) -> Non
     )
     save_journal(Journal().with_entry(entry), path)
     assert _mode(path) == 0o600
+
+
+def test_mode_is_0600_even_when_umask_strips_owner_bits(tmp_path: Path) -> None:
+    old = os.umask(0o277)
+    try:
+        write_private_atomic(tmp_path / "f.json", b"x")
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "f.json") == 0o600
+
+
+def test_refuses_a_planted_tmp_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gatepath.private_file as pf
+
+    monkeypatch.setattr(pf.secrets, "token_hex", lambda n: "0" * (2 * n))
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"keep")
+    (tmp_path / f".f.json.{'0' * 16}.tmp").symlink_to(victim)
+    with pytest.raises(FileExistsError):
+        write_private_atomic(tmp_path / "f.json", b"x")
+    assert victim.read_bytes() == b"keep"
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+def test_fd_closed_and_tmp_removed_when_fchmod_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gatepath.private_file as pf
+
+    def boom(fd: int, mode: int) -> None:
+        raise PermissionError("nope")
+
+    monkeypatch.setattr(pf.os, "fchmod", boom)
+    before = _open_fds()
+    with pytest.raises(PermissionError):
+        write_private_atomic(tmp_path / "f.json", b"x")
+    assert _open_fds() == before
+    assert list(tmp_path.iterdir()) == []
+
+
+# ── reading: never block or follow into something that is not our file ────
+
+
+def test_read_returns_none_for_missing(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    assert read_private_file(tmp_path / "none", 100) is None
+
+
+def test_read_returns_content(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    write_private_atomic(tmp_path / "f", b"abc")
+    assert read_private_file(tmp_path / "f", 100) == b"abc"
+
+
+def test_read_caps_size(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    (tmp_path / "f").write_bytes(b"x" * 50)
+    assert read_private_file(tmp_path / "f", 10) == b"x" * 11
+
+
+def test_read_refuses_symlink(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    (tmp_path / "real").write_bytes(b"{}")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    with pytest.raises(OSError):
+        read_private_file(tmp_path / "link", 100)
+
+
+def test_read_refuses_fifo_without_blocking(tmp_path: Path) -> None:
+    from gatepath.private_file import read_private_file
+
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(OSError):
+        read_private_file(tmp_path / "fifo", 100)
+
+
+def test_loaders_give_defaults_for_a_fifo(tmp_path: Path) -> None:
+    from gatepath.app_settings import load_settings
+    from gatepath.mac_pin_journal import load_journal
+
+    os.mkfifo(tmp_path / "settings.json")
+    os.mkfifo(tmp_path / "mac-pins.json")
+    assert load_settings(tmp_path / "settings.json") == AppSettings()
+    assert load_journal(tmp_path / "mac-pins.json") == Journal()
