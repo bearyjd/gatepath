@@ -329,3 +329,50 @@ def test_engage_disengage_cycle_can_repeat() -> None:
     assert client.setup_calls == ["wlan0", "wlan0"]
     assert client.teardown_calls == 2
     assert isinstance(result1, SubprocessExit)
+
+
+# ── engage split into setup + launch stages (Stage 2 MAC pin seam) ───────
+
+
+def test_engage_setup_stage_alone_does_not_launch() -> None:
+    iso, client, signals = _make_iso()
+
+    result = iso.engage_setup("wlan0")
+
+    assert result == SetupSuccess(netns_path="/var/run/netns/gatepath")
+    assert client.setup_calls == ["wlan0"]
+    assert client.launch_calls == []
+    assert signals.subscribe_count == 1
+
+
+def test_engage_setup_stage_refusal_cleans_up_subscription() -> None:
+    iso, client, signals = _make_iso()
+    client.setup_result = SetupRefused(reason=RefusalReason.NOT_CAPTIVE, detail="x")
+
+    result = iso.engage_setup("wlan0")
+
+    assert result == EngageRefused(reason=RefusalReason.NOT_CAPTIVE, detail="x", stage="setup")
+    assert signals._active_callback is None
+
+
+def test_engage_launch_stage_after_setup_matches_engage() -> None:
+    iso, client, _ = _make_iso()
+
+    setup = iso.engage_setup("wlan0")
+    assert isinstance(setup, SetupSuccess)
+    result = iso.engage_launch("http://captive.example/", setup, x_display=":0")
+
+    assert result == EngageSuccess(netns_path="/var/run/netns/gatepath", pid=4242)
+    assert client.launch_display_calls == [("", ":0", "")]
+
+
+def test_engage_launch_stage_refusal_reports_launch_stage() -> None:
+    iso, client, signals = _make_iso()
+    client.launch_result = LaunchPortalRefused(reason=RefusalReason.INVALID_PORTAL_URL, detail="d")
+
+    setup = iso.engage_setup("wlan0")
+    assert isinstance(setup, SetupSuccess)
+    result = iso.engage_launch("bad:", setup)
+
+    assert result == EngageRefused(reason=RefusalReason.INVALID_PORTAL_URL, detail="d", stage="launch")
+    assert signals._active_callback is not None

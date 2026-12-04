@@ -229,6 +229,26 @@ class DesktopIsolation:
         process environment at the call boundary and forwarded to the helper
         (DESK-004). This orchestrator stays pure — it does not read
         ``os.environ`` itself.
+
+        Equivalent to :py:meth:`engage_setup` followed by
+        :py:meth:`engage_launch`; the split exists so a caller can act between
+        the two stages (the not-yet-wired Stage 2 MAC pin).
+        """
+        setup_result = self.engage_setup(interface_name)
+        if isinstance(setup_result, EngageRefused):
+            return setup_result
+        return self.engage_launch(
+            portal_url,
+            setup_result,
+            wayland_display=wayland_display,
+            x_display=x_display,
+            x_authority=x_authority,
+        )
+
+    def engage_setup(self, interface_name: str) -> Union[SetupSuccess, EngageRefused]:
+        """Stage 1 of :py:meth:`engage`: subscribe, then helper.SetupCaptive.
+
+        A refusal releases the subscription; nothing needs tearing down.
         """
         self._exit_event.clear()
         self._cancel_event.clear()
@@ -249,7 +269,20 @@ class DesktopIsolation:
                 stage="setup",
             )
         assert isinstance(setup_result, SetupSuccess)
+        return setup_result
 
+    def engage_launch(
+        self,
+        portal_url: str,
+        setup_result: SetupSuccess,
+        *,
+        wayland_display: str = "",
+        x_display: str = "",
+        x_authority: str = "",
+    ) -> EngageResult:
+        """Stage 2 of :py:meth:`engage`: helper.LaunchPortal after a
+        successful :py:meth:`engage_setup`. On refusal the netns stays up and
+        the caller MUST :py:meth:`disengage`."""
         launch_result = self._client.launch_portal(
             portal_url,
             wayland_display=wayland_display,
