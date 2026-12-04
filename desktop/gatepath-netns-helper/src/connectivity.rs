@@ -995,7 +995,7 @@ mod tests {
                    [ \"$n\" -gt {last} ] && n={last}\n\
                    cat \"{d}/show$n\"; echo $((n+1)) > '{d}/n';;\n\
                  *wpa_supplicant*)\n\
-                   echo $$ > '{d}/wpa.pid'; exec sleep 30;;\n\
+                   echo $$ > '{d}/wpa.pid'; exec sleep 10;;\n\
                  *dhclient*)\n\
                    i=0; while [ ! -s '{d}/wpa.pid' ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done;;\n\
                  esac\n\
@@ -1063,7 +1063,7 @@ mod tests {
         fn drop(&mut self) {
             // Never leak the fake supplicant, even if a test (or a mutation of
             // the production Drop) left it running.
-            if let Some(pid) = self.wpa_pid() {
+            if let Some(pid) = self.wpa_pid().filter(|p| pid_alive(*p)) {
                 let _ = Command::new("kill")
                     .arg("-KILL")
                     .arg(pid.to_string())
@@ -1122,10 +1122,18 @@ mod tests {
     fn mac_rewritten_after_dhcp_is_a_mismatch_and_leaves_nothing_running() {
         // First read matches; the re-read after DHCP shows a different MAC.
         let ip = ScriptedIp::new("post", &[EXPECTED, "02:de:ad:be:ef:01"]);
+        let started = std::time::Instant::now();
         let err = ip.conn().bring_up(&params(WifiSecurity::Open)).unwrap_err();
+        let elapsed = started.elapsed();
         assert!(
             matches!(err, ConnectivityError::MacMismatch { .. }),
             "{err}"
+        );
+        // Drop must KILL the fake supplicant (`sleep 10`), not merely wait for
+        // it: a missing kill() blocks in wait() until the sleep ends.
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "bring_up failure took {elapsed:?}; the wpa child was not killed"
         );
         let calls = ip.calls();
         // The wpa spawn is logged by an async child that can be killed before
@@ -1145,7 +1153,7 @@ mod tests {
                 .any(|c| c.starts_with("netns pids gatepath")),
             "no cleanup sweep after the post-DHCP re-read: {calls:?}"
         );
-        // The fake supplicant is `exec sleep 30`; it outlives the call unless
+        // The fake supplicant is `exec sleep 10`; it outlives the call unless
         // the session's Drop kills AND reaps it.
         let pid = ip.wpa_pid().expect("the fake wpa_supplicant started");
         assert!(

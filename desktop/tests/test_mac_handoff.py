@@ -392,3 +392,21 @@ def test_snapshot_if_activated_fails_soft_when_the_state_read_raises() -> None:
             raise RuntimeError("bus gone")
 
     assert take_snapshot_if_activated(Boom(), "wlan0") is None
+
+
+def test_skipped_snapshot_is_logged_at_info_without_identifying_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from gatepath.mac_handoff import take_snapshot_if_activated  # noqa: PLC0415
+
+    class Boom(FakeSource):
+        def is_activated(self, interface: str) -> bool:
+            raise RuntimeError(f"bus gone for {interface} {A}")
+
+    caplog.set_level(logging.INFO)
+    take_snapshot_if_activated(FakeSource(address=A, script=[(False, A)]), "wlan-secret0")
+    take_snapshot_if_activated(Boom(), "wlan-secret0")
+    infos = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(infos) == 2, "each skip must be visible at info level"
+    text = caplog.text
+    assert "wlan-secret0" not in text and A not in text and "bus gone" not in text

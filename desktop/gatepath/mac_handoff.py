@@ -111,10 +111,10 @@ def take_snapshot_if_activated(
     check. Never raises."""
     try:
         if not source.is_activated(interface):
-            logger.debug("MAC snapshot skipped: device not activated")
+            logger.info("MAC snapshot skipped: device not activated; handoff check disabled for this session")
             return None
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("MAC snapshot skipped: state unreadable (%s)", type(exc).__name__)
+    except Exception:  # noqa: BLE001
+        logger.info("MAC snapshot skipped: device state unreadable; handoff check disabled for this session")
         return None
     return take_snapshot(source, interface)
 
