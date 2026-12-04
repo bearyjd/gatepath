@@ -22,7 +22,7 @@
 # Version is supplied by build-rpm.sh (`--define "version <x>"`, read from the
 # committed Cargo.toml) so it can't drift from the crate. Fallback keeps a direct
 # `rpmbuild` invocation working; bump it if you build the spec by hand.
-%{!?version: %global version 1.1.0}
+%{!?version: %global version 1.2.0}
 
 Name:           gatepath-netns-helper
 Version:        %{version}
@@ -166,6 +166,9 @@ install -Dm0644 data/gatepath-helper-audit.logrotate \
 %systemd_postun_with_restart %{name}.service
 
 %changelog
+* Fri Dec 04 2026 Gatepath Contributors - 1.2.0-1
+- Align helper package metadata with the Gatepath 1.2.0 release.
+
 * Sun Oct 04 2026 Gatepath Contributors - 1.1.0-2
 - Include the desktop app, nested UI modules, launcher, and native runner.
 - Require the GTK4/WebKit6 runtime and correct the Fedora iproute dependency.
