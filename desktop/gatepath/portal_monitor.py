@@ -9,6 +9,7 @@ polling Monitor class which accepts an injectable probe_fn callable.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from typing import Callable, Optional, Protocol, runtime_checkable
@@ -16,7 +17,12 @@ from typing import Callable, Optional, Protocol, runtime_checkable
 from gatepath.nm_retrigger_gate import (  # noqa: F401 — re-exported API
     CaptiveReading,
     CaptiveState,
+    Link,
+    NM_DEVICE_STATE_ACTIVATED,  # noqa: F401
+    NM_DEVICE_STATE_DISCONNECTED,  # noqa: F401
     NMRetriggerGate,
+    NMTriggered,
+    Outcome,  # noqa: F401
     _UNKNOWN_READING,
 )
 
@@ -278,15 +284,6 @@ class DbusNMConnectivitySignals:
         return _DbusSubscription()
 
 
-class NMTriggeredUrl(str):
-    """Marker for a URL reported because of NM's verdict, not the HTTP probe.
-
-    Produced only by :py:func:`with_nm_portal_fallback` and consumed only by
-    :py:func:`start_nm_monitor`, which routes it to the dedicated
-    ``on_nm_triggered`` callback; it never reaches the launcher as a plain URL.
-    """
-
-
 def with_nm_portal_fallback(
     probe_fn: Callable[[], Optional[str]],
     lookup: "CaptiveInterfaceLookup",
@@ -295,7 +292,7 @@ def with_nm_portal_fallback(
     *,
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
-) -> Callable[[], Optional[str]]:
+) -> Callable[[], "Optional[str | NMTriggered]"]:
     """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict can also offer a window.
 
     The HTTP probe runs in the host netns and follows the host's routes: behind
@@ -305,7 +302,7 @@ def with_nm_portal_fallback(
     device still says ``PORTAL`` in that situation. When the probe finds
     nothing but *lookup* names a captive interface that *gate* allows (see
     :py:class:`NMRetriggerGate`), report *fallback_url* as an
-    :py:class:`NMTriggeredUrl`.
+    :py:class:`NMTriggered`.
 
     Order of checks, cheapest first, so nothing touches D-Bus unnecessarily:
     a live session (also noted on the gate for its cooldown), then a VPN
@@ -344,12 +341,13 @@ def with_nm_portal_fallback(
             return None
         return reading
 
-    def _probe() -> Optional[str]:
+    def _probe() -> "Optional[str | NMTriggered]":
         url = probe_fn()
         if is_session_active():
             gate.note_session_active()
             return url
         if not _vpn_up():
+            gate.vpn_down()
             return url
         reading = _read()
         if reading is None:
@@ -358,11 +356,11 @@ def with_nm_portal_fallback(
             if reading.state is CaptiveState.CAPTIVE and reading.interface:
                 gate.suppress(reading.interface)
             return url
-        iface = gate.observe(reading)
-        if iface is None:
+        offer = gate.observe_offer(reading)
+        if offer is None:
             return None
-        logger.info("NM flags %s captive while the probe found no portal", iface)
-        return NMTriggeredUrl(fallback_url)
+        logger.info("NM flags %s captive while the probe found no portal", offer[0])
+        return NMTriggered(fallback_url, offer[1])
 
     return _probe
 
@@ -452,11 +450,13 @@ class NMCaptiveInterfaceLookup:
 
         captive: Optional[str] = None
         clear: set[str] = set()
+        links: set[Link] = set()
         unknown = False
         for path in device_paths:
             reading = _read_device(path, self._bus)
             if reading is None:  # not a Wi-Fi device
                 continue
+            links |= reading.links
             if reading.state is CaptiveState.CAPTIVE and captive is None:
                 captive = reading.interface
             elif reading.state is CaptiveState.NOT_CAPTIVE:
@@ -464,11 +464,15 @@ class NMCaptiveInterfaceLookup:
             elif reading.state is CaptiveState.UNKNOWN:
                 unknown = True
         if captive is not None:
-            return CaptiveReading(CaptiveState.CAPTIVE, captive, frozenset(clear))
+            return CaptiveReading(
+                CaptiveState.CAPTIVE, captive, frozenset(clear), frozenset(links)
+            )
         # No visible Wi-Fi device (absent) or any unreadable one proves nothing.
         if unknown or not clear:
-            return _UNKNOWN_READING
-        return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset(clear))
+            return CaptiveReading(CaptiveState.UNKNOWN, None, frozenset(), frozenset(links))
+        return CaptiveReading(
+            CaptiveState.NOT_CAPTIVE, None, frozenset(clear), frozenset(links)
+        )
 
 
 def _read_device(device_path: str, bus=None) -> Optional[CaptiveReading]:  # type: ignore[no-untyped-def]
@@ -497,14 +501,46 @@ def _read_device(device_path: str, bus=None) -> Optional[CaptiveReading]:  # typ
         iface = device.Interface
         if not isinstance(iface, str) or not iface:
             return _UNKNOWN_READING
+        links = frozenset({_link(bus, device, iface)})
         if connectivity == NM_CONNECTIVITY_PORTAL:
-            return CaptiveReading(CaptiveState.CAPTIVE, iface, frozenset())
+            return CaptiveReading(CaptiveState.CAPTIVE, iface, frozenset(), links)
         if connectivity == NM_CONNECTIVITY_FULL:
-            return CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({iface}))
-        return _UNKNOWN_READING
+            return CaptiveReading(
+                CaptiveState.NOT_CAPTIVE, None, frozenset({iface}), links
+            )
+        return CaptiveReading(CaptiveState.UNKNOWN, None, frozenset(), links)
     except Exception as exc:  # noqa: BLE001
         logger.debug("NM device %s lookup failed: %s", device_path, exc)
         return _UNKNOWN_READING
+
+
+def _link(bus, device, iface: str) -> Link:  # type: ignore[no-untyped-def]
+    """(interface, hashed connection token, device state) for one Wi-Fi device.
+
+    Best effort: an unreadable connection or state degrades to ``""`` / ``0``,
+    which the gate treats as "no information", never as a change. The raw UUID
+    is hashed here so it cannot reach logs.
+    """
+    token = ""
+    state = 0
+    try:
+        state = int(device.State)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        path = device.ActiveConnection
+        if isinstance(path, str) and path not in ("", "/"):
+            active = bus.get_proxy(
+                service_name="org.freedesktop.NetworkManager",
+                object_path=path,
+                interface_name="org.freedesktop.NetworkManager.Connection.Active",
+            )
+            uuid = active.Uuid
+            if isinstance(uuid, str) and uuid:
+                token = hashlib.sha256(uuid.encode()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001
+        pass
+    return iface, token, state
 
 
 def start_nm_monitor(
@@ -516,7 +552,7 @@ def start_nm_monitor(
     gate: Optional[NMRetriggerGate] = None,
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
-    on_nm_triggered: Optional[Callable[[str], None]] = None,
+    on_nm_triggered: Optional[Callable[[NMTriggered], None]] = None,
 ) -> "Monitor | NMSignalMonitor":
     """Start a captive-portal monitor, preferring the event-driven NM path.
 
@@ -552,14 +588,15 @@ def start_nm_monitor(
         raise ValueError("captive_lookup requires an on_nm_triggered callback")
     factory = signals_factory or DbusNMConnectivitySignals
 
-    def route(url: str) -> None:
-        # The only place the NM origin is decided: an NM-triggered URL goes to
+    def route(item: "str | NMTriggered") -> None:
+        # The only place the NM origin is decided: an NM-triggered offer goes to
         # its own callback and can never arrive as a plain detection.
-        if isinstance(url, NMTriggeredUrl):
-            assert on_nm_triggered is not None
-            on_nm_triggered(str(url))
+        if isinstance(item, NMTriggered):
+            if on_nm_triggered is None:
+                raise ValueError("NM-triggered offer without an on_nm_triggered callback")
+            on_nm_triggered(item)
         else:
-            on_portal_detected(url)
+            on_portal_detected(item)
 
     from gatepath.portal_probe import CONNECTIVITY_CHECK_URL  # noqa: PLC0415
 

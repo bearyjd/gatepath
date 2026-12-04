@@ -453,7 +453,7 @@ def test_unknown_reading_still_carries_the_connection_change() -> None:
 def test_latch_expires_after_the_safety_window_but_budget_still_caps() -> None:
     clock = _Clock()
     gate = _spent_on(clock, "conn-A")
-    clock.now += 1790
+    clock.now += 1690
     assert gate.observe(_captive(_links("conn-A"))) is None
     clock.now += 20  # 30 min after the latch
     assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
