@@ -203,6 +203,30 @@ not a bug in this repo — see `docs/TESTING_ANDROID.md`.
   check them before assuming a limitation is a bug, and update them (only
   after a real, verified run) if you close something they track as open.
 
+## Review standard — every PR gets an adversarial pass
+
+Every PR gets an **independent adversarial review before it merges**: an
+agent other than the author (use `critic`, the multi-perspective pass that
+assumes the change is wrong and tries to show it) with no hint of the
+author's conclusion. Findings are fixed in the PR, or recorded in the PR body
+with a reason. The author never approves their own change.
+
+Scale the review to the change, but never skip it:
+
+- **Code** (any language): `code-reviewer` **and** `critic`.
+- **Security boundary** — the Rust helper, VPN/confinement/lease logic, the
+  audit schema, anything handling secrets or user data: add `security-reviewer`.
+- **Dependency, version and checksum bumps**: the critic pass checks provenance
+  (every new checksum re-derived from its repository, a cold-cache build) and
+  that nothing beyond the stated change is in the diff.
+- **Docs and how-tos**: the critic pass checks every claim against the code or
+  a recorded test run, and checks screenshots for personal data (network names,
+  notification icons, device identifiers).
+
+Also: wait for the PR's checks before merging, including docs-only PRs; say in
+the PR body what was and was not verified, and on what hardware or Android
+version.
+
 ## Skill routing
 
 When the user's request matches an available skill, invoke it via the Skill
