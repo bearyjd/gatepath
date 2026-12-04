@@ -205,11 +205,11 @@ not a bug in this repo — see `docs/TESTING_ANDROID.md`.
 
 ## Review standard — every PR gets an adversarial pass
 
-Every PR gets an **independent adversarial review before it merges**: an
-agent other than the author (use `critic`, the multi-perspective pass that
-assumes the change is wrong and tries to show it) with no hint of the
-author's conclusion. Findings are fixed in the PR, or recorded in the PR body
-with a reason. The author never approves their own change.
+Every PR gets an **independent adversarial review before it merges**, from the
+`critic` agent (the multi-perspective pass that assumes the change is wrong and
+tries to show it). It must be a **fresh agent, not a fork or continuation of the
+author's context** (this is the same rule as "never self-approve in the same
+active context"), and it is not told the author's conclusion.
 
 Scale the review to the change, but never skip it:
 
@@ -217,15 +217,26 @@ Scale the review to the change, but never skip it:
 - **Security boundary** — the Rust helper, VPN/confinement/lease logic, the
   audit schema, anything handling secrets or user data: add `security-reviewer`.
 - **Dependency, version and checksum bumps**: the critic pass checks provenance
-  (every new checksum re-derived from its repository, a cold-cache build) and
-  that nothing beyond the stated change is in the diff.
+  (every new checksum re-derived by downloading the artifact from its repository
+  and hashing it, plus a cold-cache build) and that nothing beyond the stated
+  change is in the diff.
 - **Docs and how-tos**: the critic pass checks every claim against the code or
   a recorded test run, and checks screenshots for personal data (network names,
-  notification icons, device identifiers).
+  notification icons, device identifiers, the time).
+- **Changes to this section, `.claude/` agent config, or CI workflows** get the
+  full code pass, since they change what gets checked.
 
-Also: wait for the PR's checks before merging, including docs-only PRs; say in
-the PR body what was and was not verified, and on what hardware or Android
-version.
+**What "clean" means.** A PR is clean when no CRITICAL or HIGH finding is
+unresolved, every MEDIUM is fixed or answered with a reason in the PR body, and
+all checks pass. CRITICAL and HIGH findings, and any security-reviewer finding
+of that level, **cannot be waived by the author**; they are fixed, then the
+reviewer re-runs on the fixed diff. Fixing a finding that changed behaviour
+also re-runs the relevant tests and checks.
+
+**Merging.** Agents do not merge on their own initiative: the owner says
+"merge". Even then, wait for the PR's checks (docs-only PRs included) and for a
+clean review, and say in the PR body what was and was not verified, and on which
+hardware or Android version.
 
 ## Skill routing
 
