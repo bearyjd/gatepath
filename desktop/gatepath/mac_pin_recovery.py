@@ -32,21 +32,24 @@ import dataclasses
 import enum
 import logging
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol
-
 from pathlib import Path
+from typing import Callable, Optional, Protocol
 
 from gatepath.mac_pin_clock import PinClock
 from gatepath.mac_pin_journal import (
     Journal,
     JournalEntry,
-    JournalWriteResult,
-    journal_problem,
     read_journal,
     save_journal,
     value_matches,
 )
-from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
+from gatepath.mac_pin_journal_write import JournalWriteResult, journal_problem
+from gatepath.nm_profile_pin import (
+    ProfileState,
+    ReadOutcome,
+    RevertOutcome,
+    RevertResult,
+)
 
 logger = logging.getLogger(__name__)
 

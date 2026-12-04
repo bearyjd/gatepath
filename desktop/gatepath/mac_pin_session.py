@@ -55,8 +55,14 @@ from dataclasses import dataclass
 from typing import Optional
 
 from gatepath.mac_pin_clock import PinClock
-from gatepath.mac_pin_journal import JournalWrite
-from gatepath.nm_profile_pin import Observed, PinOutcome, PinResult, RevertOutcome, RevertResult
+from gatepath.mac_pin_journal_write import JournalWrite
+from gatepath.nm_profile_pin import (
+    Observed,
+    PinOutcome,
+    PinResult,
+    RevertOutcome,
+    RevertResult,
+)
 
 #: Upper bound on how long a pin may stay in place, counted from the pin: the
 #: portal window's 10 min auto-close plus a margin for the handoff.

@@ -8,7 +8,12 @@ import pytest
 
 from gatepath.mac_pin_journal import Journal, new_entry
 from gatepath.mac_pin_recovery import RecoveryStatus, recover
-from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
+from gatepath.nm_profile_pin import (
+    ProfileState,
+    ReadOutcome,
+    RevertOutcome,
+    RevertResult,
+)
 from tests.pin_clock import clock_at
 
 MAC = "02:00:5e:10:00:01"
@@ -323,7 +328,8 @@ def test_revert_reporting_an_unreliable_flag_keeps_the_entry() -> None:
 def test_recover_from_file_reports_a_directory_that_is_not_private(tmp_path) -> None:
     import os
 
-    from gatepath.mac_pin_journal import JournalWrite, save_journal
+    from gatepath.mac_pin_journal import save_journal
+    from gatepath.mac_pin_journal_write import JournalWrite
     from gatepath.mac_pin_recovery import recover_from_file
 
     path = tmp_path / "state" / "gatepath" / "mac-pins.json"
@@ -337,7 +343,7 @@ def test_recover_from_file_reports_a_directory_that_is_not_private(tmp_path) -> 
 
 
 def test_recover_from_file_reports_an_unreadable_journal_with_its_path(tmp_path) -> None:
-    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_journal_write import JournalWrite
     from gatepath.mac_pin_recovery import recover_from_file
 
     path = tmp_path / "state" / "gatepath" / "mac-pins.json"

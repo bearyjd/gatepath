@@ -24,10 +24,8 @@ import dataclasses
 import hashlib
 import hmac
 import json
-import enum
 import logging
 import math
-import os
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -37,8 +35,6 @@ from typing import Mapping, Optional
 from gatepath.mac_handoff import normalise_mac
 from gatepath.mac_pin_clock import PinClock
 from gatepath.private_file import (
-    DirectoryNotPrivate,
-    check_private_dirs,
     read_private_file,
     write_private_atomic,
 )
@@ -174,7 +170,7 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
         isinstance(raw.get("salt"), str) and _SALT_RE.fullmatch(raw["salt"]) is not None,
         isinstance(raw.get("value_hash"), str) and _HASH_RE.fullmatch(raw["value_hash"]) is not None,
         _valid_policy(raw.get("original_policy")),
-        isinstance(created, (int, float)) and not isinstance(created, bool),
+        isinstance(created, (int, float)) and not isinstance(created, bool) and math.isfinite(created),
         isinstance(raw.get("confirmed", False), bool),
         isinstance(raw.get("unsaved_flag_verified", False), bool),
         _valid_boottime(raw.get("created_boottime")),
@@ -241,7 +237,7 @@ def read_journal(path: Path) -> tuple[Journal, Optional[str]]:
 
 def _load(path: Path) -> tuple[Journal, Optional[str]]:
     try:
-        data = read_private_file(path, _MAX_BYTES, root=_xdg_root(path))
+        data = read_private_file(path, _MAX_BYTES, root=journal_root(path))
     except OSError as exc:
         return Journal(), f"unreadable ({type(exc).__name__})"
     if data is None:
@@ -298,94 +294,10 @@ def save_journal(journal: Journal, path: Path) -> None:
             for e in journal.entries
         ],
     }
-    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"), root=_xdg_root(path))
+    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"), root=journal_root(path))
 
 
-class JournalWrite(enum.Enum):
-    """Result of :py:func:`record_pin`. Only ``OK`` allows the pin."""
-
-    OK = "ok"
-    PROFILE_HAS_ENTRY = "profile_has_entry"  # refuse: an older pin is unresolved
-    FULL = "full"  # refuse; tell the user, with the reset path
-    UNREADABLE = "unreadable"  # refuse; tell the user, with the reset path
-    FAILED = "failed"  # the write itself failed
-    #: A state directory up to the XDG root is writable by others: refuse and
-    #: tell the user which directory and mode (a reset would not help).
-    DIRECTORY_NOT_PRIVATE = "directory_not_private"
-
-
-@dataclass(frozen=True)
-class JournalWriteResult:
-    status: JournalWrite
-    #: The journal file, for FULL and UNREADABLE: shown to the user with the
-    #: reset path (:py:func:`reset_journal`); for DIRECTORY_NOT_PRIVATE, the
-    #: offending directory, with its ``mode``.
-    path: Optional[Path] = None
-    mode: Optional[int] = None
-
-
-def _directory_problem(path: Path) -> Optional[JournalWriteResult]:
-    try:
-        check_private_dirs(path, root=_xdg_root(path))
-    except DirectoryNotPrivate as exc:
-        logger.warning("MAC pin journal directory is not private (mode %o); not pinning", exc.mode)
-        return JournalWriteResult(JournalWrite.DIRECTORY_NOT_PRIVATE, exc.path, exc.mode)
-    return None
-
-
-def journal_problem(path: Path) -> Optional[JournalWriteResult]:
-    """What stops this journal being used, for the user: DIRECTORY_NOT_PRIVATE
-    (directory and mode) or UNREADABLE (path). None if it reads cleanly."""
-    blocked = _directory_problem(path)
-    if blocked is not None:
-        return blocked
-    if _load(path)[1] is not None:
-        return JournalWriteResult(JournalWrite.UNREADABLE, path)
-    return None
-
-
-def record_pin(path: Path, entry: JournalEntry) -> JournalWriteResult:
-    """The pin path's journal write. Never overwrites an unreadable journal,
-    never replaces an entry for the same profile, never exceeds the cap."""
-    blocked = _directory_problem(path)
-    if blocked is not None:
-        return blocked
-    journal, problem = _load(path)
-    if problem is not None:
-        logger.warning("MAC pin journal unreadable (%s); not pinning", problem)
-        return JournalWriteResult(JournalWrite.UNREADABLE, path)
-    if journal.has_profile(entry.profile_uuid):
-        return JournalWriteResult(JournalWrite.PROFILE_HAS_ENTRY)
-    if journal.is_full:
-        return JournalWriteResult(JournalWrite.FULL, path)
-    try:
-        save_journal(journal.with_entry(entry), path)
-    except OSError as exc:
-        logger.warning("MAC pin journal write failed (%s); not pinning", type(exc).__name__)
-        return JournalWriteResult(JournalWrite.FAILED)
-    return JournalWriteResult(JournalWrite.OK)
-
-
-_STAMP_RE = re.compile(r"[A-Za-z0-9_-]+")
-
-
-def reset_journal(path: Path, *, stamp: str) -> Optional[Path]:
-    """The user's reset for an unreadable or full journal: move the file
-    aside to ``<name>.bad-<stamp>`` (never delete it; it may be the only
-    record of a leftover pin). Returns the new path, or None if there was no
-    journal. Raises FileExistsError rather than replace an earlier reset."""
-    if not _STAMP_RE.fullmatch(stamp):
-        raise ValueError("reset stamp must be a plain token")
-    target = path.with_name(f"{path.name}.bad-{stamp}")
-    try:
-        os.link(path, target, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    os.unlink(path)
-    return target
-
-
-def _xdg_root(path: Path) -> Path:
+def journal_root(path: Path) -> Path:
     """Layout ``<XDG base>/gatepath/<file>``: the XDG base is the checked root."""
     return path.parent.parent
 

@@ -299,7 +299,7 @@ def test_duplicate_profile_in_file_keeps_the_first_and_reports_a_problem(tmp_pat
 
 
 def test_record_pin_writes_a_new_entry(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import JournalWrite, record_pin
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     path = tmp_path / "j.json"
     result = record_pin(path, _entry())
@@ -312,7 +312,7 @@ def _entry_like(journal: Journal) -> JournalEntry:
 
 
 def test_record_pin_refuses_a_profile_that_already_has_an_entry(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import JournalWrite, record_pin
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     path = tmp_path / "j.json"
     record_pin(path, _entry())
@@ -322,7 +322,8 @@ def test_record_pin_refuses_a_profile_that_already_has_an_entry(tmp_path: Path) 
 
 
 def test_record_pin_refuses_a_full_journal(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import MAX_ENTRIES, JournalWrite, record_pin
+    from gatepath.mac_pin_journal import MAX_ENTRIES
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     path = tmp_path / "j.json"
     for i in range(MAX_ENTRIES):
@@ -334,7 +335,7 @@ def test_record_pin_refuses_a_full_journal(tmp_path: Path) -> None:
 
 
 def test_record_pin_reports_an_unreadable_journal_with_its_path(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import JournalWrite, record_pin
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     path = tmp_path / "j.json"
     path.write_text("{not json")
@@ -344,17 +345,18 @@ def test_record_pin_reports_an_unreadable_journal_with_its_path(tmp_path: Path) 
 
 
 def test_record_pin_reports_a_write_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from gatepath import mac_pin_journal as mj
+    from gatepath import mac_pin_journal
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(mj, "write_private_atomic", boom)
-    assert mj.record_pin(tmp_path / "j.json", _entry()).status is mj.JournalWrite.FAILED
+    monkeypatch.setattr(mac_pin_journal, "write_private_atomic", boom)
+    assert record_pin(tmp_path / "j.json", _entry()).status is JournalWrite.FAILED
 
 
 def test_reset_moves_the_journal_aside_and_never_deletes(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import JournalWrite, record_pin, reset_journal
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin, reset_journal
 
     path = tmp_path / "j.json"
     path.write_text("{not json")
@@ -365,7 +367,7 @@ def test_reset_moves_the_journal_aside_and_never_deletes(tmp_path: Path) -> None
 
 
 def test_reset_never_overwrites_an_earlier_reset(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import reset_journal
+    from gatepath.mac_pin_journal_write import reset_journal
 
     path = tmp_path / "j.json"
     path.write_text("second")
@@ -376,14 +378,14 @@ def test_reset_never_overwrites_an_earlier_reset(tmp_path: Path) -> None:
 
 
 def test_reset_of_a_missing_journal_is_none(tmp_path: Path) -> None:
-    from gatepath.mac_pin_journal import reset_journal
+    from gatepath.mac_pin_journal_write import reset_journal
 
     assert reset_journal(tmp_path / "j.json", stamp="S") is None
 
 
 @pytest.mark.parametrize("stamp", ["", "../x", "a/b", ".", "x y"])
 def test_reset_rejects_a_stamp_that_is_not_a_plain_token(tmp_path: Path, stamp: str) -> None:
-    from gatepath.mac_pin_journal import reset_journal
+    from gatepath.mac_pin_journal_write import reset_journal
 
     (tmp_path / "j.json").write_text("x")
     with pytest.raises(ValueError):
@@ -425,7 +427,7 @@ def test_entry_with_non_bool_flag_key_is_dropped(tmp_path: Path) -> None:
 def test_record_pin_reports_a_directory_that_is_not_private(tmp_path: Path, exists: bool) -> None:
     import os
 
-    from gatepath.mac_pin_journal import JournalWrite, record_pin
+    from gatepath.mac_pin_journal_write import JournalWrite, record_pin
 
     path = tmp_path / "state" / "gatepath" / "mac-pins.json"
     if exists:
@@ -436,3 +438,45 @@ def test_record_pin_reports_a_directory_that_is_not_private(tmp_path: Path, exis
     result = record_pin(path, _entry())
     assert result.status is JournalWrite.DIRECTORY_NOT_PRIVATE
     assert result.path == tmp_path / "state" and result.mode == 0o777
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_entry_with_non_finite_created_at_is_dropped(tmp_path: Path, value: float) -> None:
+    raw = dict(_valid_raw(), created_at=value)
+    (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
+    assert load_journal(tmp_path / "j.json") == Journal()
+
+
+def test_reset_never_removes_a_journal_a_writer_replaced_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from gatepath import mac_pin_journal_write as mj
+
+    path = tmp_path / "j.json"
+    path.write_text("bad")
+    real_link = os.link
+
+    def link_then_writer_replaces(src, dst, **kw):  # noqa: ANN001, ANN003
+        real_link(src, dst, **kw)
+        fresh = tmp_path / "fresh"
+        fresh.write_text("new journal")
+        os.replace(fresh, path)  # an atomic save lands between link and unlink
+
+    monkeypatch.setattr(mj.os, "link", link_then_writer_replaces)
+    moved = mj.reset_journal(path, stamp="S")
+    assert moved is not None and moved.read_text() == "bad"
+    assert path.read_text() == "new journal"
+
+
+def test_reset_completes_after_a_crash_between_link_and_unlink(tmp_path: Path) -> None:
+    import os
+
+    from gatepath.mac_pin_journal_write import reset_journal
+
+    path = tmp_path / "j.json"
+    path.write_text("bad")
+    os.link(path, tmp_path / "j.json.bad-S")  # crashed before the unlink
+    assert reset_journal(path, stamp="S") == tmp_path / "j.json.bad-S"
+    assert not path.exists() and (tmp_path / "j.json.bad-S").read_text() == "bad"

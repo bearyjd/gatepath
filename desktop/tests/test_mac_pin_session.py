@@ -350,7 +350,7 @@ def test_unreadable_or_full_journal_warns_the_user_and_does_not_pin() -> None:
 
 
 def test_journal_event_maps_every_write_status() -> None:
-    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_journal_write import JournalWrite
     from gatepath.mac_pin_session import journal_event
 
     assert journal_event(JournalWrite.OK) is Event.JOURNAL_OK
@@ -402,7 +402,7 @@ def test_unreliable_flag_on_revert_keeps_the_entry_and_stays_owed() -> None:
 
 
 def test_a_journal_directory_that_is_not_private_gets_its_own_warning() -> None:
-    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_journal_write import JournalWrite
     from gatepath.mac_pin_session import journal_event
 
     assert journal_event(JournalWrite.DIRECTORY_NOT_PRIVATE) is Event.JOURNAL_DIR_NOT_PRIVATE

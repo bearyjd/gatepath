@@ -42,6 +42,7 @@ STAGE2_MODULES = frozenset({
     "mac_pin_session",
     "mac_pin_recovery",
     "mac_pin_journal",
+    "mac_pin_journal_write",
     "mac_pin_policy",
     "app_settings",
 })
