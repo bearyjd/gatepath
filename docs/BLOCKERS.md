@@ -58,7 +58,15 @@ Gates before any code path may call it:
      whose client call timed out (5 s) can still be applied later. The design
      treats such a pin as **possibly pinned**, never "never pinned", and keeps
      reverting it (bounded retries, then startup recovery); real NM timing
-     decides whether the retries are enough.
+     decides whether the retries are enough;
+   - that an in-memory `Update2` sets the profile's `Unsaved` flag (`Flags`
+     bit `0x1`). Disk-save detection rests on this assumption. If NM does not
+     set it, every revert would look like "saved to disk". The code no longer
+     claims that: `pin()` records whether the flag was seen after our own
+     pin, and without that a revert returns `UNSAVED_FLAG_UNRELIABLE`
+     (no write, entry kept) instead of `PIN_PERSISTED`. But on such an NM no
+     pin would ever be reverted in memory, so Stage 2 must stay unwired
+     until this is confirmed.
 5. Before wiring, the portal's transient unit must not be able to write
    `~/.config/gatepath` or `~/.local/state/gatepath` (for example
    `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
@@ -83,9 +91,26 @@ setting off does NOT remove a pin that is already in place.
 
 BEFORE-WIRING checklist (all required before any code path may call Stage 2):
 
-- Never save a partial journal after a read problem: use
-  `load_journal_for_update` before a pin (failure means `JOURNAL_FAILED`)
-  and `recover_from_file` for recovery (it writes back only a clean read).
+- Never save a partial journal after a read problem: use `record_pin`
+  before a pin (anything but `OK` means no pin) and `recover_from_file` for
+  recovery (it writes back only a clean read).
+- Refuse to pin a profile that already has a journal entry: feed
+  `profile_journaled` into `decide_pin` (it has no default) and map
+  `record_pin` through `journal_event`. `Journal.with_entry` also refuses,
+  so an older pin that may still land is never left unrecorded.
+- Show "journal unreadable" and "journal full" (`WARN_JOURNAL`, and
+  `record_pin`'s path) to the user, with the reset: `reset_journal` moves
+  the file aside to `<name>.bad-<stamp>` and never deletes it. The pin path
+  keeps refusing until the reset.
+- Re-run recovery after the 10-minute `KEPT_PENDING` window and for
+  entries the session ABANDONED, not only at app start.
+- Pass the same `PinClock` (`SYSTEM_CLOCK`, `CLOCK_BOOTTIME`) to the
+  session (`step_at`) and to recovery.
+- Keep `Gio.DBusCallFlags.NONE` on every NM call; never
+  `ALLOW_INTERACTIVE_AUTHORIZATION` (no polkit prompts from a background
+  pin).
+- Never put an exception object itself in a log line: log its type and the
+  D-Bus error name only (`log_nm_error`); messages can echo profile contents.
 - Hold an `flock` on the journal for every read-modify-write and the pin's
   lifetime; run all NM work in one serial worker thread with an overall time
   limit, never on the GTK main loop.

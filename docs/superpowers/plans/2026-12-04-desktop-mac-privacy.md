@@ -160,18 +160,26 @@ default False).
      written atomically.
    - Each entry holds the profile UUID, the `boot_id`, a random salt, the
      salted SHA-256 of the pinned value, the original policy keyword (`random`,
-     `stable` or unset; never an address) and the creation time. The MAC is
+     `stable` or unset; never an address), the creation time on
+     `CLOCK_BOOTTIME` (ages are measured on it, only within the same
+     `boot_id`) and on the wall clock (display only), whether NM confirmed
+     the pin, and whether NM was then seen marking it `Unsaved`. A profile
+     with an entry is never pinned again until that entry is resolved. The MAC is
      not stored in clear, but the hash only obscures it: a locally
      administered MAC has at most 46 free bits and the salt is stored beside
      the hash, so it can be brute-forced. This is not a security boundary.
    - The file is untrusted: on a schema failure it reads as empty and the
      failure is logged.
    - At startup, recovery works from the journal only:
-     - Another `boot_id`: drop the entry.
+     - Another `boot_id`: drop the entry. First READ the profile: if it still
+       holds the pinned value, another tool saved it to disk, so WARN once
+       (never edit).
      - Current value does not match the hash: someone else changed it. Leave
        it and drop the entry.
-     - Value matches and the profile is no longer Unsaved: the pin was saved to
-       disk. WARN only; never edit disk.
+     - Value matches and the profile is no longer Unsaved: if NM was seen
+       marking our pin Unsaved, the pin was saved to disk. WARN only; never
+       edit disk. If that was never seen, the flag cannot tell disk from
+       memory: keep the entry (`FLAG_UNRELIABLE`).
      - Value matches and the profile is Unsaved: revert in memory.
    - It never reverts a profile just because NM marks it Unsaved.
 5. **Revert triggers.** Revert on whichever comes first:
@@ -213,7 +221,12 @@ default False).
    survives reboots until the user resets it: revert detects this (the
    profile is no longer Unsaved), returns `PIN_PERSISTED`, writes nothing,
    and the session emits `WARN_PIN_PERSISTED` and keeps the journal entry so
-   the next start warns again. While a pin lasts the
+   the next start warns again. This ASSUMES that NM sets the Unsaved flag on
+   an in-memory `Update2` (unverified). `pin()` checks it after its own
+   write. If the flag was never seen, a revert that finds it clear returns
+   `UNSAVED_FLAG_UNRELIABLE` instead (no write, entry kept), because
+   otherwise every revert on such an NM would wrongly report a disk save.
+   While a pin lasts the
    profile presents one fixed MAC.
    Venues that share an SSID (chains, hotspot networks) can then link the
    device across sites, which is the tracking `random` exists to prevent. It

@@ -823,7 +823,11 @@ polkit rights. An in-memory pin lasts until a successful revert, the next app
 start (journal recovery runs only then) or a reboot. If another tool (for
 example GNOME Settings) saves the profile while it is pinned, the pin is on
 disk: it then survives reboots until the user resets the profile's MAC
-policy, and Gatepath only warns (it never edits disk). Turning the setting
+policy, and Gatepath only warns (it never edits disk). Detecting that
+assumes NetworkManager marks an in-memory change `Unsaved` (unverified).
+Gatepath checks this after its own pin. Where the flag is not seen, it
+cannot tell a disk save from an in-memory pin, so it neither warns nor
+reverts, and keeps the journal entry instead. Turning the setting
 off does not remove a pin already in place. While a pin lasts the profile
 presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
 lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
