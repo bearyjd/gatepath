@@ -155,7 +155,7 @@ class VpnHeuristicsTest {
         return result to calls
     }
 
-    private val tun1 = VpnIface("tun1", listOf("100.112.148.114", "fd7a:115c:a1e0:0:0:0:863a:9473"))
+    private val tun1 = VpnIface("tun1", listOf("100.64.0.5", "fd7a:115c:a1e0:0:0:0:5e75:0001"))
     private val tun0 = VpnIface("tun0", listOf("10.13.114.57"))
 
     @Test
@@ -193,7 +193,7 @@ class VpnHeuristicsTest {
 
     @Test
     fun `tailscale ula ipv6 address probes`() {
-        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e0::863a:9473"))))
+        assertEquals(true to 1, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e0::5e75:0001"))))
         assertEquals(true to 1, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e0:ab12::1%tun1"))))
         assertEquals(false to 0, resolve(VpnIface("tun1", listOf("fd7a:115c:a1e1::1"))))
     }

@@ -24,12 +24,12 @@ class PortalRedirectHintTest {
     fun `inspect labels scripted locations`() {
         val hint = PortalRedirectHint.inspect(
             null,
-            """<script>top.location.href="http://10.4.4.11/portal?client=secret"</script>""",
+            """<script>top.location.href="http://10.0.0.1/portal?client=secret"</script>""",
             base,
         )
 
         assertEquals(PortalProbeCapture.RedirectSignal.SCRIPTED_LOCATION, hint?.signal)
-        assertEquals("http://10.4.4.11/portal?client=secret", hint?.url)
+        assertEquals("http://10.0.0.1/portal?client=secret", hint?.url)
     }
 
     // ── Refresh header ──────────────────────────────────────────────────────
@@ -105,18 +105,18 @@ class PortalRedirectHintTest {
 
     @Test
     fun `field captured gateway response yields the real portal url`() {
-        // Verbatim body from an affected network (MACs and IP are from the
-        // capture; the gateway answers generate_204 with 200 and bounces via
+        // Representative body from an affected network (values are
+        // documentation placeholders; the gateway answers generate_204 with 200 and bounces via
         // script rather than a Refresh header or meta-refresh).
         val html =
             """<html><head></head><body><script type="text/javascript" language="javascript">""" +
-                """top.location.href="http://10.4.4.11:8088/portal/entry?cid=52:31:4E:D9:87:EC""" +
-                """&ap=28:87:BA:E5:D8:16&ssid=guest%40erlebniswald&clientIp=10.31.1.131""" +
+                """top.location.href="http://10.0.0.1:8088/portal/entry?cid=00:00:5E:00:53:01""" +
+                """&ap=00:00:5E:00:53:02&ssid=ExampleGuest&clientIp=10.0.0.23""" +
                 """&t=1785600822&rid=1&u=connectivitycheck.gstatic.com%2Fgenerate_204"</script></body></html>"""
         val hint = PortalRedirectHint.resolve(null, html, base)
         assertEquals(
-            "http://10.4.4.11:8088/portal/entry?cid=52:31:4E:D9:87:EC" +
-                "&ap=28:87:BA:E5:D8:16&ssid=guest%40erlebniswald&clientIp=10.31.1.131" +
+            "http://10.0.0.1:8088/portal/entry?cid=00:00:5E:00:53:01" +
+                "&ap=00:00:5E:00:53:02&ssid=ExampleGuest&clientIp=10.0.0.23" +
                 "&t=1785600822&rid=1&u=connectivitycheck.gstatic.com%2Fgenerate_204",
             hint,
         )

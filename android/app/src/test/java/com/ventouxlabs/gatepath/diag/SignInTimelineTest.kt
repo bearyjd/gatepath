@@ -98,12 +98,12 @@ class SignInTimelineTest {
     @Test
     fun `every recorded line is redacted on the way in`() {
         val t = SignInTimeline(network = "183", clock = clock)
-        t.record("Handling portal at https://guest:pw@zqqwqihz.gatewayauth.com/login?MA=12%3A34 for 12:34:56:78:9a:bc")
+        t.record("Handling portal at https://guest:pw@portal.example.net/login?MA=12%3A34 for 12:34:56:78:9a:bc")
         val out = t.render(meta)
         assertFalse(out.contains("pw@"))
         assertFalse(out.contains("MA="))
         assertFalse(out.contains("12:34:56:78:9a:bc"))
-        assertTrue(out.contains("https://zqqwqihz.gatewayauth.com"))
+        assertTrue(out.contains("https://portal.example.net"))
     }
 
     @Test
@@ -173,7 +173,7 @@ class SignInTimelineTest {
     fun `no recorded message template leaks a device identifier`() {
         val mac = "12:34:56:78:9a:bc"
         val relativeLocation = "/login.php?MA=12%3A34%3A56%3A78%3A9A%3ABC&SIP=172.20.9.99&tok=s3cr3t"
-        val fullUrl = "https://guest:pw@zqqwqihz.gatewayauth.com/login?MA=$mac&SIP=172.20.9.99&tok=s3cr3t"
+        val fullUrl = "https://guest:pw@portal.example.net/login?MA=$mac&SIP=172.20.9.99&tok=s3cr3t"
         val intentUrl = "intent://scan/#Intent;S.browser_fallback_url=https%3A%2F%2Fx%2F%3Ftok%3Ds3cr3t;end"
         val probeUrl = "http://connectivitycheck.gstatic.com/generate_204"
         val t = SignInTimeline(network = "183", clock = clock)
@@ -187,7 +187,7 @@ class SignInTimelineTest {
             "Page finished: ${LogRedaction.origin(relativeLocation)}",
             "Page failed to load: ${LogRedaction.origin(intentUrl)} (code=-10 net::ERR_UNKNOWN_URL_SCHEME)",
             "Followed off-domain navigation to ${LogRedaction.origin(intentUrl)}",
-            "Certificate refused for zqqwqihz.gatewayauth.com (primaryError=3)",
+            "Certificate refused for portal.example.net (primaryError=3)",
         ).forEach { t.record(it) }
         val out = t.render(meta)
         for (secret in listOf(mac, "12%3A34", "MA=", "SIP", "172.20.9.99", "s3cr3t", "tok", "pw@", "browser_fallback", "?")) {
