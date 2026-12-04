@@ -19,11 +19,16 @@ from gatepath.portal_monitor import (
     CaptiveReading,
     CaptiveState,
     NMSignalMonitor,
+    NMTriggered,
     start_nm_monitor,
     with_nm_portal_fallback,
 )
 
 CHECK_URL = "http://check.example/"
+
+
+def _url(value):  # type: ignore[no-untyped-def]
+    return value.url if isinstance(value, NMTriggered) else value
 
 
 def _VPN() -> bool:
@@ -56,7 +61,7 @@ def test_probe_url_wins_over_the_nm_fallback() -> None:
 def test_probe_none_and_nm_portal_returns_check_url() -> None:
     fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN)
 
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
 
 
 def test_probe_none_and_nm_not_captive_returns_none() -> None:
@@ -101,7 +106,7 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
     done = threading.Event()
 
     def on_nm(url: str) -> None:
-        detected.append(url)
+        detected.append(url.url)
         done.set()
 
     # Port 1 on loopback: connection refused, so the probe errors (the
@@ -165,7 +170,7 @@ def test_nm_trigger_fires_when_a_vpn_is_detected(monkeypatch) -> None:
     monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: ["tun0"])
     fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
 
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
 
 
 def test_no_vpn_does_not_spend_the_episode(monkeypatch) -> None:
@@ -179,7 +184,7 @@ def test_no_vpn_does_not_spend_the_episode(monkeypatch) -> None:
 
     assert fn() is None
     vpn["up"] = True
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
 
 
 def test_start_nm_monitor_routes_probe_urls_to_the_plain_callback(monkeypatch) -> None:

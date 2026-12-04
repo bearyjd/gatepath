@@ -284,16 +284,22 @@ def test_on_detected_never_raises_when_open_portal_raises() -> None:
 
 class _Outcomes:
     def __init__(self) -> None:
-        self.calls: List[str] = []
+        self.calls: List[tuple] = []
 
-    def opened(self) -> None:
-        self.calls.append("opened")
+    def opened(self, offer_id: int) -> None:
+        self.calls.append(("opened", offer_id))
 
-    def declined(self) -> None:
-        self.calls.append("declined")
+    def declined(self, offer_id: int) -> None:
+        self.calls.append(("declined", offer_id))
 
-    def skipped(self) -> None:
-        self.calls.append("skipped")
+    def skipped(self, offer_id: int) -> None:
+        self.calls.append(("skipped", offer_id))
+
+
+def _trigger(offer_id: int = 7):
+    from gatepath.portal_monitor import NMTriggered  # noqa: PLC0415
+
+    return NMTriggered("http://check.example/", offer_id)
 
 
 def _nm_launcher(open_portal, *, active=lambda: False, outcomes=None, detect_vpn=None):
@@ -311,6 +317,8 @@ def _nm_launcher(open_portal, *, active=lambda: False, outcomes=None, detect_vpn
 
 
 def test_nm_detection_passes_explicit_flag_and_report_to_open_portal() -> None:
+    from gatepath.nm_retrigger_gate import Outcome  # noqa: PLC0415
+
     seen: dict = {}
 
     def open_portal(url, session, *, nm_triggered=False, report=None):
@@ -318,11 +326,12 @@ def test_nm_detection_passes_explicit_flag_and_report_to_open_portal() -> None:
 
     launcher, outcomes = _nm_launcher(open_portal)
 
-    launcher.on_nm_detected("http://check.example/")
-    seen["report"]("opened")
+    launcher.on_nm_detected(_trigger())
+    seen["report"](Outcome.OPENED)
 
     assert seen["nm"] is True
-    assert outcomes.calls == ["opened"]
+    assert seen["url"] == "http://check.example/"
+    assert outcomes.calls == [("opened", 7)]
 
 
 def test_plain_detection_is_never_nm_triggered() -> None:
@@ -339,27 +348,29 @@ def test_plain_detection_is_never_nm_triggered() -> None:
     assert outcomes.calls == []
 
 
-def test_report_maps_each_outcome_once() -> None:
+def test_report_maps_each_outcome_once_bound_to_its_offer_id() -> None:
+    from gatepath.nm_retrigger_gate import Outcome  # noqa: PLC0415
+
     reports: list = []
 
     def open_portal(url, session, *, nm_triggered=False, report=None):
         reports.append(report)
 
     launcher, outcomes = _nm_launcher(open_portal)
-    launcher.on_nm_detected("http://check.example/")
+    launcher.on_nm_detected(_trigger(41))
     report = reports[0]
-    report("declined")
-    report("opened")  # a second report is ignored
+    report(Outcome.DECLINED)
+    report(Outcome.OPENED)  # a second report is ignored
 
-    assert outcomes.calls == ["declined"]
+    assert outcomes.calls == [("declined", 41)]
 
 
 def test_nm_detection_with_active_session_is_skipped_not_a_strike() -> None:
     launcher, outcomes = _nm_launcher(lambda *a, **k: None, active=lambda: True)
 
-    launcher.on_nm_detected("http://check.example/")
+    launcher.on_nm_detected(_trigger())
 
-    assert outcomes.calls == ["skipped"]
+    assert outcomes.calls == [("skipped", 7)]
 
 
 def test_nm_session_becoming_active_before_the_main_loop_is_skipped() -> None:
@@ -376,32 +387,36 @@ def test_nm_session_becoming_active_before_the_main_loop_is_skipped() -> None:
         on_declined=outcomes.declined,
     )
 
-    launcher.on_nm_detected("http://check.example/")
+    launcher.on_nm_detected(_trigger())
     state["active"] = True  # a probe-path session won the race
     scheduled[0]()
 
     assert opened == []
-    assert outcomes.calls == ["skipped"]
+    assert outcomes.calls == [("skipped", 7)]
 
 
 def test_nm_build_failure_is_declined(monkeypatch) -> None:
     launcher, outcomes = _nm_launcher(lambda *a, **k: None)
     monkeypatch.setattr(portal_launcher, "build_detected_session", lambda *a, **k: None)
 
-    launcher.on_nm_detected("http://check.example/")
+    launcher.on_nm_detected(_trigger())
 
-    assert outcomes.calls == ["declined"]
+    assert outcomes.calls == [("declined", 7)]
 
 
-def test_nm_open_portal_exception_is_declined_exactly_once() -> None:
+def test_nm_open_portal_exception_is_logged_declined_once_and_not_reraised(caplog) -> None:
+    import logging  # noqa: PLC0415
+
     def boom(*a, **k):
         raise RuntimeError("helper blew up")
 
     launcher, outcomes = _nm_launcher(boom)
 
-    launcher.on_nm_detected("http://check.example/")
+    with caplog.at_level(logging.ERROR):
+        launcher.on_nm_detected(_trigger())  # inline dispatch: must not raise
 
-    assert outcomes.calls == ["declined"]
+    assert outcomes.calls == [("declined", 7)]
+    assert any(r.exc_info for r in caplog.records)
 
 
 def test_nm_failure_before_dispatch_is_declined() -> None:
@@ -410,6 +425,6 @@ def test_nm_failure_before_dispatch_is_declined() -> None:
 
     launcher, outcomes = _nm_launcher(lambda *a, **k: None, active=boom)
 
-    launcher.on_nm_detected("http://check.example/")
+    launcher.on_nm_detected(_trigger())
 
-    assert outcomes.calls == ["declined"]
+    assert outcomes.calls == [("declined", 7)]

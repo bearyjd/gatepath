@@ -369,3 +369,51 @@ def test_repeated_nm_unreachable_warns_once_then_debug(caplog) -> None:
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
+
+
+def test_reading_carries_a_hashed_connection_token_and_device_state() -> None:
+    uuid = "9d1c2f7e-secret-uuid"
+    device = _FakeNMDeviceProxy(
+        DeviceType=NM_DEVICE_TYPE_WIFI,
+        Ip4Connectivity=NM_CONNECTIVITY_PORTAL,
+        Interface="wlan0",
+        State=100,
+        ActiveConnection="/ac/0",
+    )
+    lookup = _lookup_over({"/d/0": device})
+    sys.modules["dasbus.connection"].SystemMessageBus  # noqa: B018
+    module = sys.modules["dasbus.connection"]
+    previous = module.SystemMessageBus.get_proxy
+
+    def _get_proxy(self, service_name, object_path, interface_name):  # type: ignore[no-untyped-def]
+        if object_path == "/ac/0":
+            return _FakeNMDeviceProxy(Uuid=uuid)
+        return previous(self, service_name, object_path, interface_name)
+
+    module.SystemMessageBus.get_proxy = _get_proxy  # type: ignore[method-assign]
+
+    reading = lookup.read_captive_state()
+
+    ((iface, token, state),) = reading.links
+    assert (iface, state) == ("wlan0", 100)
+    assert token and uuid not in token and "secret" not in token
+
+
+def test_device_without_connection_properties_still_reads() -> None:
+    reading = _lookup_over({"/d/0": _wifi(NM_CONNECTIVITY_PORTAL)}).read_captive_state()
+
+    assert reading.interface == "wlan0"
+    ((iface, token, state),) = reading.links
+    assert (iface, token, state) == ("wlan0", "", 0)
+
+
+def test_unknown_reading_keeps_the_links_of_a_reconnecting_device() -> None:
+    from gatepath.portal_monitor import CaptiveState
+
+    device = _FakeNMDeviceProxy(
+        DeviceType=NM_DEVICE_TYPE_WIFI, Ip4Connectivity=1, Interface="wlan0", State=40
+    )
+    reading = _lookup_over({"/d/0": device}).read_captive_state()
+
+    assert reading.state is CaptiveState.UNKNOWN
+    assert {(i, st) for i, _t, st in reading.links} == {("wlan0", 40)}

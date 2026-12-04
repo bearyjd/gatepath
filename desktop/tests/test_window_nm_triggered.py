@@ -14,6 +14,7 @@ from typing import Optional
 import pytest
 
 from gatepath.desktop_isolation import EngageRefused, EngageSuccess
+from gatepath.nm_retrigger_gate import Outcome
 from gatepath.portal_launcher import build_detected_session
 from gatepath.portal_monitor import CaptiveInterfaceLookup
 
@@ -60,12 +61,13 @@ class _Isolation:
         self._never.wait(5)
 
 
-def _window(isolation, interface: Optional[str]):
+def _window(isolation, interface: Optional[str], *, vpn: bool = True):
     cls, app = _window_cls()
     win = cls(
         application=app,
         isolation=isolation,
         captive_interface_lookup=_Lookup(interface) if isolation is not None else None,
+        nm_vpn_active=lambda: vpn,
     )
     win.in_process_calls = []
     win._open_portal_in_process = win.in_process_calls.append  # type: ignore[method-assign]
@@ -80,9 +82,9 @@ def _session():
 
 class _Report:
     def __init__(self) -> None:
-        self.calls: list[str] = []
+        self.calls: list[Outcome] = []
 
-    def __call__(self, outcome: str) -> None:
+    def __call__(self, outcome: Outcome) -> None:
         self.calls.append(outcome)
 
 
@@ -91,7 +93,7 @@ def _prompted(win, report: _Report) -> None:
 
 
 def _assert_refused_without_in_process(win, report: _Report) -> None:
-    assert report.calls == ["declined"]
+    assert report.calls == [Outcome.DECLINED]
     assert win.in_process_calls == []
     assert win.is_session_active() is False
     assert win._vpn_banner.get_revealed() is True
@@ -136,7 +138,7 @@ def test_clicking_open_engages_and_reports_opened() -> None:
     win._on_nm_prompt_clicked(win._nm_prompt)
 
     assert iso.engaged == 1
-    assert report.calls == ["opened"]
+    assert report.calls == [Outcome.OPENED]
     assert win._mac_session == before + 1
     assert win._mac_banner.get_revealed() is False
     assert win._nm_prompt.get_revealed() is False
@@ -151,7 +153,7 @@ def test_dismissed_prompt_is_a_decline_and_does_not_engage() -> None:
 
     win._on_nm_prompt_expired()
 
-    assert report.calls == ["declined"]
+    assert report.calls == [Outcome.DECLINED]
     assert iso.engaged == 0
     assert win._nm_prompt.get_revealed() is False
 
@@ -165,7 +167,7 @@ def test_open_portal_with_live_session_is_skipped_and_leaves_banners_alone() -> 
 
     _prompted(win, report)
 
-    assert report.calls == ["skipped"]
+    assert report.calls == [Outcome.SKIPPED]
     assert win._mac_banner.get_revealed() is True
     assert win._mac_session == before
     assert win._nm_prompt.get_revealed() is False
@@ -180,7 +182,7 @@ def test_click_after_a_probe_session_started_is_skipped() -> None:
 
     win._on_nm_prompt_clicked(win._nm_prompt)
 
-    assert report.calls == ["skipped"]
+    assert report.calls == [Outcome.SKIPPED]
     assert iso.engaged == 0
 
 
@@ -206,14 +208,90 @@ def test_click_with_helper_refusal_does_not_open_in_process() -> None:
     assert iso.disengaged == 1
 
 
-def test_click_with_no_captive_interface_does_not_open_in_process() -> None:
-    win = _window(_Isolation(EngageRefused(stage="setup", reason="x", detail="")), None)
+def test_click_when_nm_no_longer_reports_portal_is_skipped_with_neutral_notice() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, None)
     report = _Report()
     _prompted(win, report)
 
     win._on_nm_prompt_clicked(win._nm_prompt)
 
-    _assert_refused_without_in_process(win, report)
+    assert report.calls == [Outcome.SKIPPED]
+    assert iso.engaged == 0
+    assert win._vpn_banner.get_revealed() is True
+    title = win._vpn_banner.get_title()
+    assert "no longer detected" in title and "VPN" not in title
+
+
+def test_click_time_vpn_recheck_skips_when_the_vpn_is_gone() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0", vpn=False)
+    report = _Report()
+    _prompted(win, report)
+
+    win._on_nm_prompt_clicked(win._nm_prompt)
+
+    assert report.calls == [Outcome.SKIPPED]
+    assert iso.engaged == 0
+    assert "VPN" not in win._vpn_banner.get_title()
+
+
+def test_exception_on_the_click_path_is_logged_declined_and_shown(caplog) -> None:
+    import logging
+
+    class _Exploding(_Isolation):
+        def engage(self, *_a, **_kw):
+            raise RuntimeError("dbus exploded")
+
+    win = _window(_Exploding(None), "wlan0")
+    report = _Report()
+    _prompted(win, report)
+
+    with caplog.at_level(logging.ERROR):
+        win._on_nm_prompt_clicked(win._nm_prompt)  # must not raise into GTK
+
+    assert report.calls == [Outcome.DECLINED]
+    assert any(r.exc_info for r in caplog.records)
+    assert win._vpn_banner.get_revealed() is True
+    assert win.in_process_calls == []
+
+
+def test_second_offer_is_skipped_and_never_stacks_over_a_pending_one() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0")
+    first, second = _Report(), _Report()
+    _prompted(win, first)
+
+    _prompted(win, second)
+
+    assert second.calls == [Outcome.SKIPPED]
+    assert first.calls == []
+    assert win._nm_prompt.get_revealed() is True
+    win._on_nm_prompt_clicked(win._nm_prompt)  # the first offer is still live
+    assert first.calls == [Outcome.OPENED]
+
+
+def test_closing_the_window_declines_a_pending_offer() -> None:
+    win = _window(_Isolation(EngageSuccess(netns_path="/x", pid=1)), "wlan0")
+    report = _Report()
+    _prompted(win, report)
+
+    win._on_close_request(win)
+
+    assert report.calls == [Outcome.DECLINED]
+    assert win._nm_prompt.get_revealed() is False
+
+
+def test_a_probe_path_open_clears_a_pending_nm_prompt() -> None:
+    iso = _Isolation(EngageSuccess(netns_path="/x", pid=1))
+    win = _window(iso, "wlan0")
+    report = _Report()
+    _prompted(win, report)
+
+    win.open_portal(URL, _session())  # probe path wins
+
+    assert report.calls == [Outcome.SKIPPED]
+    assert win._nm_prompt.get_revealed() is False
 
 
 def test_probe_triggered_refusal_still_falls_back_in_process() -> None:

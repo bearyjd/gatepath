@@ -16,10 +16,15 @@ from gatepath.portal_monitor import (
     CaptiveReading,
     CaptiveState,
     NMRetriggerGate,
+    NMTriggered,
     with_nm_portal_fallback,
 )
 
 CHECK_URL = "http://check.example/"
+
+
+def _url(value):  # type: ignore[no-untyped-def]
+    return value.url if isinstance(value, NMTriggered) else value
 
 CAPTIVE = CaptiveReading(CaptiveState.CAPTIVE, "wlan0", frozenset())
 CLEAR = CaptiveReading(CaptiveState.NOT_CAPTIVE, None, frozenset({"wlan0"}))
@@ -137,7 +142,7 @@ def test_second_signal_while_still_portal_does_not_retrigger() -> None:
         lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
     )
 
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
     gate.consume()  # the launcher opened a window
     assert fn() is None
     assert fn() is None
@@ -149,10 +154,10 @@ def test_launcher_refusal_leaves_the_episode_unspent() -> None:
         lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
     )
 
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
     assert fn() is None  # in flight: the open has not resolved yet
     gate.release()  # the launcher declined to open: the episode is unspent
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
 
 
 def test_production_style_lookup_unknown_mid_session_does_not_reopen() -> None:
@@ -171,7 +176,7 @@ def test_production_style_lookup_unknown_mid_session_does_not_reopen() -> None:
         vpn_active=lambda: True,
     )
 
-    assert fn() == CHECK_URL
+    assert _url(fn()) == CHECK_URL
     gate.consume()
     active["v"] = True
     assert fn() is None
@@ -246,7 +251,8 @@ def test_three_consecutive_declines_stop_triggering_and_log_once(caplog) -> None
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
 
 
-def test_rearm_after_three_strikes_resets_the_counter() -> None:
+def test_rearm_does_not_reset_the_strike_count_within_the_hour() -> None:
+    """The network must not be able to reset the 3-strike stop by faking FULL."""
     clock = _Clock()
     gate = NMRetriggerGate(clock=clock)
     for _ in range(3):
@@ -254,14 +260,12 @@ def test_rearm_after_three_strikes_resets_the_counter() -> None:
         gate.decline()
         clock.now += 301
     assert gate.observe(CAPTIVE) is None
-    clock.now += 3600  # keep the hourly budget out of this test
 
     gate.observe(CLEAR)
-    gate.observe(CLEAR)  # NM left PORTAL twice: re-armed
+    gate.observe(CLEAR)  # NM "left PORTAL" twice: re-armed, strikes stay
+    assert gate.observe(CAPTIVE) is None
+    clock.now += 3600  # only the rolling hour ages the strikes out
     assert gate.observe(CAPTIVE) == "wlan0"
-    gate.decline()
-    clock.now += 301
-    assert gate.observe(CAPTIVE) == "wlan0"  # strikes started over: 1, not 4
 
 
 def test_successful_open_resets_the_decline_counter() -> None:
@@ -400,3 +404,123 @@ def test_vpn_is_checked_before_any_nm_lookup() -> None:
 
     assert fn() is None
     assert lookup.calls == 0
+
+
+# ── round 4: connection-aware latch, offer ids, VPN-down release ────────
+
+
+def _links(token: str, state: int = 100, iface: str = "wlan0"):
+    return frozenset({(iface, token, state)})
+
+
+def _captive(links=frozenset()):  # type: ignore[no-untyped-def]
+    return CaptiveReading(CaptiveState.CAPTIVE, "wlan0", frozenset(), links)
+
+
+def _spent_on(clock: _Clock, token: str) -> NMRetriggerGate:
+    gate = NMRetriggerGate(clock=clock)
+    assert gate.observe(_captive(_links(token))) == "wlan0"
+    gate.consume()
+    clock.now += 100
+    return gate
+
+
+def test_latch_is_released_when_the_active_connection_changes() -> None:
+    clock = _Clock()
+    gate = _spent_on(clock, "conn-A")
+
+    assert gate.observe(_captive(_links("conn-A"))) is None
+    assert gate.observe(_captive(_links("conn-B"))) == "wlan0"
+
+
+def test_latch_is_released_by_disconnect_then_activate() -> None:
+    clock = _Clock()
+    gate = _spent_on(clock, "conn-A")
+
+    assert gate.observe(_captive(_links("conn-A", state=30))) is None
+    assert gate.observe(_captive(_links("conn-A", state=100))) == "wlan0"
+
+
+def test_unknown_reading_still_carries_the_connection_change() -> None:
+    clock = _Clock()
+    gate = _spent_on(clock, "conn-A")
+
+    unknown = CaptiveReading(CaptiveState.UNKNOWN, None, frozenset(), _links("conn-B", 40))
+    assert gate.observe(unknown) is None
+    assert gate.observe(_captive(_links("conn-B"))) == "wlan0"
+
+
+def test_latch_expires_after_the_safety_window_but_budget_still_caps() -> None:
+    clock = _Clock()
+    gate = _spent_on(clock, "conn-A")
+    clock.now += 1790
+    assert gate.observe(_captive(_links("conn-A"))) is None
+    clock.now += 20  # 30 min after the latch
+    assert gate.observe(_captive(_links("conn-A"))) == "wlan0"
+
+    gate2 = NMRetriggerGate(clock=clock, budget_max=1)
+    assert gate2.observe(_captive(_links("conn-A"))) == "wlan0"
+    gate2.consume()
+    clock.now += 1900
+    assert gate2.observe(_captive(_links("conn-A"))) is None  # budget, not latch
+
+
+def test_vpn_going_away_releases_the_latch() -> None:
+    clock = _Clock()
+    gate = _spent_on(clock, "conn-A")
+
+    assert gate.observe(_captive()) is None
+    gate.vpn_down()
+    assert gate.observe(_captive()) == "wlan0"
+
+
+def test_fallback_releases_the_latch_when_the_vpn_goes_away() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    vpn = {"up": True}
+    fn = with_nm_portal_fallback(
+        lambda: None,
+        _SeqLookup(CAPTIVE),
+        CHECK_URL,
+        gate,
+        vpn_active=lambda: vpn["up"],
+    )
+
+    assert _url(fn()) == CHECK_URL
+    gate.consume()
+    clock.now += 100
+    assert fn() is None
+    vpn["up"] = False
+    assert fn() is None  # VPN gone: no offer, latch released
+    vpn["up"] = True
+    assert _url(fn()) == CHECK_URL  # network B on the same wlan0
+
+
+def test_late_release_and_decline_are_bound_to_their_own_offer() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock)
+    first = gate.observe_offer(CAPTIVE)
+    clock.now += 301  # the first offer's in-flight mark expired
+    second = gate.observe_offer(CAPTIVE)
+    assert first is not None and second is not None
+    assert first[1] != second[1]
+
+    gate.release(first[1])  # late report from the first offer
+    assert gate.observe(CAPTIVE) is None  # the second is still in flight
+    gate.decline(first[1])
+    assert gate.observe(CAPTIVE) is None
+    gate.release(second[1])
+    clock.now += 301
+    assert gate.observe(CAPTIVE) == "wlan0"
+
+
+def test_late_consume_still_spends_the_budget_and_the_interface() -> None:
+    clock = _Clock()
+    gate = NMRetriggerGate(clock=clock, budget_max=1)
+    first = gate.observe_offer(CAPTIVE)
+    clock.now += 301
+    gate.release(first[1])
+    gate.consume(first[1])  # the window really opened, late
+    clock.now += 3000
+
+    assert gate.observe(CAPTIVE) is None
