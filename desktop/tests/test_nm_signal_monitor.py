@@ -37,11 +37,15 @@ class FakeNMConnectivitySignals(NMConnectivitySignals):
 
     def __init__(self) -> None:
         self._active_callback: Optional[Callable[[], None]] = None
+        self.recheck: Optional[Callable[[], None]] = None
         self.subscribe_count = 0
         self.last_subscription: Optional[FakeSubscription] = None
 
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
+    def subscribe(
+        self, callback: Callable[[], None], recheck: Optional[Callable[[], None]] = None
+    ) -> Subscription:
         self._active_callback = callback
+        self.recheck = recheck
         self.subscribe_count += 1
         self.last_subscription = FakeSubscription(self)
         return self.last_subscription
@@ -264,3 +268,38 @@ def test_start_nm_monitor_public_two_arg_form_still_works() -> None:
         assert signals.subscribe_count == 1
     finally:
         monitor.stop()
+
+
+def test_recheck_routes_an_nm_offer_but_drops_a_plain_probe_url() -> None:
+    # A safety re-read must never auto-open a plain probe URL: a user who
+    # closed the window without signing in would get it back every 20 s.
+    from gatepath.portal_monitor import NMTriggered
+
+    results: List[object] = ["http://portal.example/login", NMTriggered("http://c/", 1, "wlp-synth0")]
+    signals = FakeNMConnectivitySignals()
+    detected: List[object] = []
+    monitor = NMSignalMonitor(signals, lambda: results.pop(0), detected.append)
+    monitor.start()
+    assert signals.recheck is not None
+
+    signals.recheck()
+    _join_worker(monitor)
+    signals.recheck()
+    _join_worker(monitor)
+
+    assert detected == [NMTriggered("http://c/", 1, "wlp-synth0")]
+
+
+def test_recheck_shares_the_in_flight_debounce() -> None:
+    signals = FakeNMConnectivitySignals()
+    probe = BlockingProbe(None)
+    monitor = NMSignalMonitor(signals, probe, lambda _u: None)
+    monitor.start()
+
+    signals.fire()
+    assert probe.entered.wait(timeout=5)
+    signals.recheck()
+    probe.gate.set()
+    _join_worker(monitor)
+
+    assert probe.calls == 1

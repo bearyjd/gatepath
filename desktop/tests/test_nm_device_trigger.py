@@ -36,24 +36,33 @@ class _Rig:
         bus: Optional[FakeBus] = None,
         on_offer: Optional[Callable[["_Rig", NMTriggered], None]] = None,
         wrap: Optional[Callable[[Callable[[], object]], Callable[[], object]]] = None,
+        probe_url: Optional[str] = None,
+        vpn: bool = True,
     ) -> None:
         self.sched = FakeScheduler()
         self.bus = bus or FakeBus()
         self.lookup = DeviceLookup()
         self.gate = NMRetriggerGate(clock=self.sched.clock)
         self.offers: List[float] = []
+        self.opened: List[float] = []  # plain probe URLs (auto-open path)
         self._on_offer = on_offer
         probe = with_nm_portal_fallback(
-            lambda: None, self.lookup, CHECK_URL, self.gate, vpn_active=lambda: True
+            lambda: probe_url, self.lookup, CHECK_URL, self.gate, vpn_active=lambda: vpn
         )
         signals = DbusNMConnectivitySignals(
-            bus=self.bus, scheduler=self.sched, clock=self.sched.clock
+            bus=self.bus,
+            scheduler=self.sched,
+            clock=self.sched.clock,
+            device_type_reader=lambda path, done: done(2),
         )
         self.monitor = NMSignalMonitor(signals, wrap(probe) if wrap else probe, self._detected)
         self.monitor.start()
 
     def _detected(self, item) -> None:  # type: ignore[no-untyped-def]
-        assert isinstance(item, NMTriggered) and item.interface == IFACE
+        if not isinstance(item, NMTriggered):
+            self.opened.append(self.sched.now)
+            return
+        assert item.interface == IFACE
         self.offers.append(self.sched.now)
         if self._on_offer is not None:
             self._on_offer(self, item)
@@ -185,6 +194,24 @@ def test_rereads_while_an_offer_is_pending_add_no_offer_or_spend() -> None:
 
     assert rig.offers == [0.0]
     assert rig.gate._attempts == ()  # noqa: SLF001
+
+
+def test_closing_the_window_without_login_is_not_reopened_by_rereads() -> None:
+    # No VPN: the HTTP probe finds the portal, so the plain path auto-opens.
+    # After the user closes the window (still captive), safety re-reads must
+    # not reopen it; only a real NM signal may.
+    rig = _Rig(probe_url="http://portal.example/login", vpn=False)
+    rig.activate()
+    rig.device(3)
+    rig.settle()
+    assert rig.opened == [0.0]
+
+    rig.advance(600)
+    assert rig.opened == [0.0]
+
+    rig.device(2)
+    rig.settle()
+    assert rig.opened == [0.0, 600.0]
 
 
 # ── flood: event volume rises, the gate still bounds OFFERS ──────────────

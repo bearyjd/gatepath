@@ -90,7 +90,7 @@ class _Signals:
     def __init__(self) -> None:
         self.callback: Optional[Callable[[], None]] = None
 
-    def subscribe(self, callback: Callable[[], None]):
+    def subscribe(self, callback: Callable[[], None], recheck=None):  # type: ignore[no-untyped-def]
         self.callback = callback
 
         class _Sub:

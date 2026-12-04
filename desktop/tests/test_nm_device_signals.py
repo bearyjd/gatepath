@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import List
+from typing import List, Optional
 
-from gatepath.nm_device_signals import RecheckTimer, parse_device_change
+from gatepath.nm_device_signals import parse_device_change
+from gatepath.nm_recheck_timer import RecheckTimer
 from gatepath.portal_monitor import DbusNMConnectivitySignals
 from tests.nm_device_fakes import (
     ACTIVE_CONNECTION,
@@ -18,10 +19,36 @@ from tests.nm_device_fakes import (
 )
 
 
-def _subscribe(bus: FakeBus, sched: FakeScheduler):  # type: ignore[no-untyped-def]
+class TypeReader:
+    """Fake async DeviceType reader: answers from ``types`` (default Wi-Fi)."""
+
+    def __init__(self, types: Optional[dict] = None) -> None:
+        self.types = types or {}
+        self.reads: List[str] = []
+
+    def __call__(self, path: str, done) -> None:  # type: ignore[no-untyped-def]
+        self.reads.append(path)
+        done(self.types.get(path, 2))
+
+
+def _subscribe_full(bus: FakeBus, sched: FakeScheduler, reader: Optional[TypeReader] = None):  # type: ignore[no-untyped-def]
+    """Subscribe with a recheck, then drain the one-shot initial check so
+    tests start clean. Returns (signals, subscription, calls, rechecks)."""
     calls: List[float] = []
-    signals = DbusNMConnectivitySignals(bus=bus, scheduler=sched, clock=sched.clock)
-    sub = signals.subscribe(lambda: calls.append(sched.now))
+    rechecks: List[float] = []
+    signals = DbusNMConnectivitySignals(
+        bus=bus, scheduler=sched, clock=sched.clock, device_type_reader=reader or TypeReader()
+    )
+    sub = signals.subscribe(
+        lambda: calls.append(sched.now), recheck=lambda: rechecks.append(sched.now)
+    )
+    sched.run_idle()
+    calls.clear()
+    return signals, sub, calls, rechecks
+
+
+def _subscribe(bus: FakeBus, sched: FakeScheduler):  # type: ignore[no-untyped-def]
+    signals, sub, calls, _ = _subscribe_full(bus, sched)
     return signals, sub, calls
 
 
@@ -240,118 +267,6 @@ def test_unsubscribe_swallows_disconnect_errors() -> None:
     sub.unsubscribe()
 
 
-# ── safety re-read timer ────────────────────────────────────────────────
-
-
-def _timer(sched: FakeScheduler, calls: List[float]) -> RecheckTimer:
-    return RecheckTimer(lambda: calls.append(sched.now), sched, clock=sched.clock)
-
-
-def test_timer_rereads_every_20s_and_stops_after_the_window() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-
-    sched.advance(1000)
-
-    assert calls == [float(t) for t in range(20, 300, 20)]
-    assert not timer.armed and sched.timeouts == {}
-
-
-def test_timer_not_armed_without_activation() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"Ip4Connectivity": 2})
-
-    assert not timer.armed and sched.timeouts == {}
-
-
-def test_timer_stops_once_the_device_reads_full() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 1})
-    sched.advance(45)
-    timer.note(DEVICE_PATH, {"Ip4Connectivity": 4})
-
-    sched.advance(200)
-
-    assert calls == [20.0, 40.0]
-    assert not timer.armed and sched.timeouts == {}
-
-
-def test_timer_stops_when_the_device_leaves_activated() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 2})
-    sched.advance(25)
-    timer.note(DEVICE_PATH, {"State": 30})
-
-    sched.advance(200)
-
-    assert calls == [20.0]
-    assert not timer.armed
-
-
-def test_connectivity_flapping_does_not_extend_the_window() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 1})
-    for step in range(60):  # 600 s of PORTAL/LIMITED flaps
-        timer.note(DEVICE_PATH, {"Ip4Connectivity": 2 if step % 2 else 3})
-        sched.advance(10)
-
-    assert max(calls) < 300.0
-    assert not timer.armed and sched.timeouts == {}
-
-
-def test_reactivation_opens_a_fresh_bounded_window() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-    sched.advance(1000)
-    timer.note(DEVICE_PATH, {"ActiveConnection": ACTIVE_CONNECTION})
-
-    sched.advance(1000)
-
-    assert len(calls) == 28  # two windows of 14 ticks
-    assert sched.timeouts == {}
-
-
-def test_timer_holds_a_single_source() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    for _ in range(50):
-        timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-
-    assert len(sched.timeouts) == 1
-
-
-def test_stopped_timer_never_rearms_or_fires() -> None:
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-    timer.stop()
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-    assert not timer.armed
-    timer.stop()
-
-    sched.advance(600)
-
-    assert calls == [] and sched.timeouts == {} and sched.bad_removes == []
-
-
-def test_tick_after_stop_returns_false() -> None:
-    # A tick already dispatched by the main loop when stop() runs.
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
-    timer.note(DEVICE_PATH, {"State": 100, "Ip4Connectivity": 3})
-    ((_, fn, _),) = sched.timeouts.values()
-    timer.stop()
-
-    assert fn() is False
-    assert calls == []
-
-
 def test_real_glib_variant_parses_to_native_types_and_arms_the_timer() -> None:
     import pytest
 
@@ -376,7 +291,129 @@ def test_real_glib_variant_parses_to_native_types_and_arms_the_timer() -> None:
 
     assert changed == {"Ip4Connectivity": 2, "State": 100, "ActiveConnection": ACTIVE_CONNECTION}
     assert is_relevant(changed)
-    sched, calls = FakeScheduler(), []
-    timer = _timer(sched, calls)
+    sched = FakeScheduler()
+    timer = RecheckTimer(lambda: None, sched, clock=sched.clock)
+    timer.note_type(DEVICE_PATH, 2)
     timer.note(DEVICE_PATH, changed)
     assert timer.armed
+
+
+# ── initial check, recheck routing, device types ────────────────────────
+
+
+def test_subscribe_runs_one_initial_check() -> None:
+    # Already connected at start: no signal will come, so check once.
+    bus, sched = FakeBus(), FakeScheduler()
+    signals = DbusNMConnectivitySignals(bus=bus, scheduler=sched, clock=sched.clock)
+    calls: List[int] = []
+    signals.subscribe(lambda: calls.append(1))
+
+    sched.run_idle()
+    sched.run_idle()
+
+    assert calls == [1]
+
+
+def test_safety_ticks_call_recheck_never_the_signal_callback() -> None:
+    bus, sched = FakeBus(), FakeScheduler()
+    _, _, calls, rechecks = _subscribe_full(bus, sched)
+    _activate(bus)
+    bus.connection.emit({"Ip4Connectivity": 3})
+    sched.run_idle()
+    assert calls == [0.0]
+
+    sched.advance(100)
+
+    assert calls == [0.0]
+    assert rechecks == [20.0, 40.0, 60.0, 80.0, 100.0]
+
+
+def test_a_signal_in_the_same_idle_as_a_tick_wins() -> None:
+    bus, sched = FakeBus(), FakeScheduler()
+    _, _, calls, rechecks = _subscribe_full(bus, sched)
+    _activate(bus)
+    bus.connection.emit({"Ip4Connectivity": 3})
+    sched.run_idle()
+    calls.clear()
+    ((_, tick, _),) = sched.timeouts.values()
+
+    tick()  # queues a recheck
+    bus.proxy.StateChanged.fire(60)  # then a real signal before the idle runs
+    sched.run_idle()
+
+    assert calls == [0.0] and rechecks == []
+
+
+def test_without_a_recheck_no_timer_and_no_type_reads() -> None:
+    bus, sched, reader = FakeBus(), FakeScheduler(), TypeReader()
+    signals = DbusNMConnectivitySignals(
+        bus=bus, scheduler=sched, clock=sched.clock, device_type_reader=reader
+    )
+    signals.subscribe(lambda: None)
+    _activate(bus)
+    bus.connection.emit({"Ip4Connectivity": 3})
+
+    assert sched.timeouts == {} and reader.reads == []
+
+
+def test_device_type_is_read_once_per_device() -> None:
+    bus, sched, reader = FakeBus(), FakeScheduler(), TypeReader()
+    _subscribe_full(bus, sched, reader)
+    for _ in range(5):
+        _activate(bus)
+        bus.connection.emit({"Ip4Connectivity": 3})
+
+    assert reader.reads == [DEVICE_PATH]
+
+
+def test_non_wifi_device_signals_wake_but_never_arm_the_timer() -> None:
+    # A VPN (tun/WireGuard) or wired device is an NM Device too.
+    bus, sched = FakeBus(), FakeScheduler()
+    _, _, calls, _ = _subscribe_full(bus, sched, TypeReader({DEVICE_PATH: 29}))
+    _activate(bus)
+    bus.connection.emit({"Ip4Connectivity": 3})
+    sched.run_idle()
+
+    assert calls == [0.0]
+    assert sched.timeouts == {}
+
+
+def test_only_numbered_device_paths_are_accepted() -> None:
+    params = ("org.freedesktop.NetworkManager.Device", {"Ip4Connectivity": 2}, [])
+    base = "/org/freedesktop/NetworkManager/Devices/"
+
+    assert parse_device_change(base + "12", params) == {"Ip4Connectivity": 2}
+    for bad in (base, base + "x", base + "1/2", base + "1 ", base + "../Settings"):
+        assert parse_device_change(bad, params) is None
+
+
+def test_raising_signal_callback_is_logged_and_the_idle_ends(caplog) -> None:
+    bus, sched = FakeBus(), FakeScheduler()
+    signals = DbusNMConnectivitySignals(bus=bus, scheduler=sched, clock=sched.clock)
+
+    def boom() -> None:
+        raise RuntimeError("monitor dispatch failed")
+
+    signals.subscribe(boom)
+    ((_, run),) = sched.idles.items()
+
+    with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
+        assert run() is False
+
+    assert any("callback failed" in r.message for r in caplog.records)
+
+
+def test_raising_timer_update_is_logged_and_still_triggers(caplog, monkeypatch) -> None:
+    def boom(self, path, changed):  # type: ignore[no-untyped-def]
+        raise RuntimeError("timer broke")
+
+    monkeypatch.setattr(RecheckTimer, "note", boom)
+    bus, sched = FakeBus(), FakeScheduler()
+    _, _, calls, _ = _subscribe_full(bus, sched)
+
+    with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
+        bus.connection.emit({"Ip4Connectivity": 2})
+    sched.run_idle()
+
+    assert any("timer update failed" in r.message for r in caplog.records)
+    assert calls == [0.0]

@@ -1,32 +1,44 @@
 """NetworkManager connectivity-change signals for the event-driven monitor.
 
 Stdlib only at import time; dasbus and GLib are imported lazily, and only when
-no bus or scheduler is injected. Re-exported by ``portal_monitor``.
+no bus, scheduler or type reader is injected. Re-exported by ``portal_monitor``.
 
-Two sources feed one zero-argument callback:
+Two signal sources feed the subscriber's ``callback``:
 
 - the manager's ``StateChanged`` (global NMState), and
 - ``org.freedesktop.DBus.Properties.PropertiesChanged`` for interface
-  ``org.freedesktop.NetworkManager.Device`` on any device object. A real NM
-  capture showed a device's ``Ip4Connectivity`` going to LIMITED with the
-  manager state staying at CONNECTED_SITE (60) and no manager ``StateChanged``,
-  so the manager signal alone can miss a device-only connectivity change.
+  ``org.freedesktop.NetworkManager.Device`` on any numbered device object. A
+  real NM capture showed a device's ``Ip4Connectivity`` going to LIMITED with
+  the manager state staying at CONNECTED_SITE (60) and no manager
+  ``StateChanged``, so the manager signal alone can miss a device-only change.
 
-Each signal is only a *trigger*: ``NMSignalMonitor`` re-probes and the NM
-retrigger gate decides. Bursts are coalesced into one callback per main-loop
-idle, and a bounded safety re-read covers a missed signal: while a device that
-activated in the last ``window`` seconds is ACTIVATED and its last reported
-``Ip4Connectivity`` is not FULL, the callback also runs every ``interval``
-seconds. The window is anchored only on activation or a connection change, so
-connectivity flapping cannot extend it.
+``callback`` also runs once right after subscribing, so a network that is
+already captive when the app starts is evaluated. Each signal is only a
+*trigger*: ``NMSignalMonitor`` re-probes and the NM retrigger gate decides.
+Bursts are coalesced into one call per main-loop idle.
+
+A separate ``recheck`` (if given) is driven by the bounded safety re-read in
+:py:mod:`gatepath.nm_recheck_timer`. It is kept apart from ``callback`` because
+a re-read may only lead to an NM offer through the gate, never auto-open a
+plain probe URL; when a signal and a re-read land in the same idle, the signal
+wins.
+
+Sender pinning: the device subscription matches sender
+``org.freedesktop.NetworkManager``. Gio only enforces that pin against spoofing
+by other local processes from GLib 2.80.1 (CVE-2024-34397) or a distro
+backport; on an older GLib any local process can wake a check or a re-read,
+which the coalescing, the re-read caps and the gate reduce to noise.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable, Optional, Protocol
+
+from gatepath.nm_recheck_timer import RecheckTimer
 
 # Same logger name as portal_monitor (as nm_retrigger_gate does), so log
 # filters and caplog assertions keep matching after the extraction.
@@ -35,16 +47,13 @@ logger = logging.getLogger("gatepath.portal_monitor")
 NM_BUS_NAME = "org.freedesktop.NetworkManager"
 NM_OBJECT_PATH = "/org/freedesktop/NetworkManager"
 NM_DEVICE_INTERFACE = "org.freedesktop.NetworkManager.Device"
-NM_DEVICES_PREFIX = "/org/freedesktop/NetworkManager/Devices/"
 DBUS_PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties"
-
-_CONNECTIVITY_FULL = 4
+_DEVICE_PATH = re.compile(r"/org/freedesktop/NetworkManager/Devices/[0-9]+")
 _DEVICE_STATE_ACTIVATED = 100
+_TYPE_READ_TIMEOUT_MS = 5000
 
-# Safety re-read cadence and bound (seconds).
-RECHECK_INTERVAL_SECONDS = 20
-RECHECK_WINDOW_SECONDS = 300.0
-_WATCHED = frozenset({"Ip4Connectivity", "State", "ActiveConnection"})
+# (device path, done) -> None; done(DeviceType or None) may run later.
+DeviceTypeReader = Callable[[str, Callable[[Optional[int]], None]], None]
 
 
 class Subscription(Protocol):
@@ -84,15 +93,50 @@ class GLibScheduler:
         GLib.source_remove(source_id)
 
 
+def gio_device_type_reader(connection) -> DeviceTypeReader:  # type: ignore[no-untyped-def]
+    """Async ``DeviceType`` read over a Gio connection (never blocks the loop)."""
+
+    def read(path: str, done: Callable[[Optional[int]], None]) -> None:
+        from gi.repository import GLib  # noqa: PLC0415
+
+        def finish(conn, result) -> None:  # type: ignore[no-untyped-def]
+            try:
+                (value,) = conn.call_finish(result).unpack()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("NM DeviceType read failed for %s: %s", path, exc)
+                value = None
+            done(value if isinstance(value, int) else None)
+
+        try:
+            connection.call(
+                NM_BUS_NAME,
+                path,
+                DBUS_PROPERTIES_INTERFACE,
+                "Get",
+                GLib.Variant("(ss)", (NM_DEVICE_INTERFACE, "DeviceType")),
+                GLib.VariantType.new("(v)"),
+                0,
+                _TYPE_READ_TIMEOUT_MS,
+                None,
+                finish,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NM DeviceType read not started for %s: %s", path, exc)
+            done(None)
+
+    return read
+
+
 def parse_device_change(path: object, parameters: object) -> Optional[dict[str, Any]]:
     """The changed-properties dict of a Device ``PropertiesChanged``, or None.
 
     *parameters* is a GLib variant (``unpack()``-able) or an already-unpacked
     ``(interface, changed, invalidated)`` tuple. Anything malformed, from a
-    non-device path, or for another interface is None. Never raises.
+    path other than ``/org/freedesktop/NetworkManager/Devices/<n>``, or for
+    another interface is None. Never raises.
     """
     try:
-        if not isinstance(path, str) or not path.startswith(NM_DEVICES_PREFIX):
+        if not isinstance(path, str) or not _DEVICE_PATH.fullmatch(path):
             return None
         unpacked = parameters.unpack() if hasattr(parameters, "unpack") else parameters
         if not isinstance(unpacked, tuple) or len(unpacked) < 2:
@@ -114,123 +158,29 @@ def is_relevant(changed: dict[str, Any]) -> bool:
     )
 
 
-class _DeviceWatch:
-    """Per-device state for the safety re-read: (activated, connectivity, deadline)."""
-
-    __slots__ = ("activated", "connectivity", "deadline")
-
-    def __init__(self) -> None:
-        self.activated = False
-        self.connectivity: Optional[int] = None
-        self.deadline = 0.0
-
-
-class RecheckTimer:
-    """Bounded safety re-read, driven by device property changes.
-
-    Runs *callback* every ``interval`` seconds while some device is ACTIVATED,
-    its last reported ``Ip4Connectivity`` is not FULL, and it activated (or
-    changed connection) less than ``window`` seconds ago. Holds at most one
-    main-loop source; :py:meth:`stop` removes it and nothing re-arms after.
-    """
+class _Coalescer:
+    """Collapses triggers into one call on the next idle: ``callback`` if any
+    signal arrived, otherwise ``recheck``."""
 
     def __init__(
         self,
         callback: Callable[[], None],
+        recheck: Callable[[], None],
         scheduler: Scheduler,
-        *,
-        interval: int = RECHECK_INTERVAL_SECONDS,
-        window: float = RECHECK_WINDOW_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._callback = callback
-        self._scheduler = scheduler
-        self._interval = interval
-        self._window = window
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._devices: dict[str, _DeviceWatch] = {}
-        self._source: Optional[int] = None
-        self._stopped = False
-
-    def note(self, path: str, changed: dict[str, Any]) -> None:
-        """Record one device's changed properties; arm the timer if needed.
-
-        Disarming is lazy: the next tick sees nothing pending and stops.
-        """
-        with self._lock:
-            if self._stopped or not changed.keys() & _WATCHED:
-                return
-            watch = self._devices.setdefault(path, _DeviceWatch())
-            now = self._clock()
-            state = changed.get("State")
-            if isinstance(state, int):
-                watch.activated = state == _DEVICE_STATE_ACTIVATED
-                if watch.activated:
-                    watch.deadline = now + self._window
-            connection = changed.get("ActiveConnection")
-            if isinstance(connection, str) and connection not in ("", "/"):
-                watch.connectivity = None
-                watch.deadline = now + self._window
-            connectivity = changed.get("Ip4Connectivity")
-            if isinstance(connectivity, int):
-                watch.connectivity = connectivity
-            if self._pending(now) and self._source is None:
-                self._source = self._scheduler.timeout(self._interval, self._tick)
-
-    def stop(self) -> None:
-        """Remove the timer source. Idempotent; nothing re-arms afterwards."""
-        with self._lock:
-            self._stopped = True
-            source, self._source = self._source, None
-        if source is not None:
-            self._remove(source)
-
-    @property
-    def armed(self) -> bool:
-        return self._source is not None
-
-    def _pending(self, now: float) -> bool:
-        return any(
-            w.activated and w.connectivity != _CONNECTIVITY_FULL and now < w.deadline
-            for w in self._devices.values()
-        )
-
-    def _tick(self) -> bool:
-        with self._lock:
-            if self._stopped or not self._pending(self._clock()):
-                # Returning False destroys the source, so forget its id:
-                # removing a dead id again would be a GLib-CRITICAL.
-                self._source = None
-                return False
-        try:
-            self._callback()
-        except Exception as exc:  # noqa: BLE001 — runs from the main loop
-            logger.warning("NM safety re-read failed: %s", exc)
-        return True
-
-    def _remove(self, source: int) -> None:
-        try:
-            self._scheduler.remove(source)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("NM re-read timer removal raised: %s", exc)
-
-
-class _Coalescer:
-    """Collapses a burst of triggers into one callback on the next idle."""
-
-    def __init__(self, callback: Callable[[], None], scheduler: Scheduler) -> None:
-        self._callback = callback
+        self._recheck = recheck
         self._scheduler = scheduler
         self._lock = threading.Lock()
         self._source: Optional[int] = None
+        self._signal = False
         self._stopped = False
 
-    def trigger(self) -> None:
-        with self._lock:
-            if self._stopped or self._source is not None:
-                return
-            self._source = self._scheduler.idle(self._run)
+    def signal(self) -> None:
+        self._queue(signal=True)
+
+    def recheck(self) -> None:
+        self._queue(signal=False)
 
     def stop(self) -> None:
         with self._lock:
@@ -242,13 +192,22 @@ class _Coalescer:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("NM signal idle removal raised: %s", exc)
 
+    def _queue(self, *, signal: bool) -> None:
+        with self._lock:
+            if self._stopped:
+                return
+            self._signal = self._signal or signal
+            if self._source is None:
+                self._source = self._scheduler.idle(self._run)
+
     def _run(self) -> bool:
         with self._lock:
             self._source = None
+            signal, self._signal = self._signal, False
             if self._stopped:
                 return False
         try:
-            self._callback()
+            (self._callback if signal else self._recheck)()
         except Exception as exc:  # noqa: BLE001 — runs from the main loop
             logger.warning("NM connectivity callback failed: %s", exc)
         return False
@@ -282,6 +241,7 @@ class DbusNMConnectivitySignals:
         *,
         scheduler: Optional[Scheduler] = None,
         clock: Callable[[], float] = time.monotonic,
+        device_type_reader: Optional[DeviceTypeReader] = None,
     ) -> None:
         if bus is None:
             try:
@@ -293,21 +253,33 @@ class DbusNMConnectivitySignals:
         self._proxy = None  # constructed on first subscribe
         self._scheduler = scheduler or GLibScheduler()
         self._clock = clock
+        self._type_reader = device_type_reader
         self._device_warned = False
 
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
+    def subscribe(
+        self,
+        callback: Callable[[], None],
+        recheck: Optional[Callable[[], None]] = None,
+    ) -> Subscription:
+        """Subscribe *callback* to NM signals; *recheck*, if given, also gets
+        the bounded safety re-read (without it, no re-read runs)."""
         if self._proxy is None:
             self._proxy = self._bus.get_proxy(NM_BUS_NAME, NM_OBJECT_PATH)
-        coalescer = _Coalescer(callback, self._scheduler)
-        timer = RecheckTimer(coalescer.trigger, self._scheduler, clock=self._clock)
+        coalescer = _Coalescer(callback, recheck or (lambda: None), self._scheduler)
+        timer = (
+            RecheckTimer(coalescer.recheck, self._scheduler, clock=self._clock)
+            if recheck is not None
+            else None
+        )
 
         def on_manager_state(_state: int) -> None:
             # The NMState argument is ignored: the probe is authoritative.
-            coalescer.trigger()
+            coalescer.signal()
 
         proxy = self._proxy
         handler_id = proxy.StateChanged.connect(on_manager_state)
         device = self._subscribe_devices(coalescer, timer)
+        coalescer.signal()  # one initial check: already connected at start
 
         def release() -> None:
             try:
@@ -320,31 +292,30 @@ class DbusNMConnectivitySignals:
                     connection.signal_unsubscribe(device_id)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("device signal unsubscribe raised: %s", exc)
-            timer.stop()
+            if timer is not None:
+                timer.stop()
             coalescer.stop()
 
         return _Subscription(release)
 
     def _subscribe_devices(
-        self, coalescer: _Coalescer, timer: RecheckTimer
+        self, coalescer: _Coalescer, timer: Optional[RecheckTimer]
     ) -> Optional[tuple[Any, int]]:
-        def on_properties_changed(_conn, _sender, path, _iface, _signal, params):  # type: ignore[no-untyped-def]
-            changed = parse_device_change(path, params)
-            if changed is None:
-                return
-            try:
-                # Every change, not only relevant ones: State leaving
-                # ACTIVATED must disarm the re-read.
-                timer.note(path, changed)
-            except Exception as exc:  # noqa: BLE001 — never raise into GLib
-                logger.warning("NM re-read timer update failed: %s", exc)
-            if is_relevant(changed):
-                coalescer.trigger()
-
         try:
             connection = self._bus.connection
+            reader = self._type_reader or gio_device_type_reader(connection)
+
+            def on_properties_changed(_conn, _sender, path, _iface, _signal, params):  # type: ignore[no-untyped-def]
+                changed = parse_device_change(path, params)
+                if changed is None:
+                    return
+                if timer is not None:
+                    self._note(timer, reader, path, changed)
+                if is_relevant(changed):
+                    coalescer.signal()
+
             # arg0 pins the Device interface; object_path=None because Gio
-            # matches paths exactly, so the Devices/ prefix is checked above.
+            # matches paths exactly, so the device path is checked above.
             device_id = connection.signal_subscribe(
                 NM_BUS_NAME,
                 DBUS_PROPERTIES_INTERFACE,
@@ -364,3 +335,17 @@ class DbusNMConnectivitySignals:
                 )
             return None
         return connection, device_id
+
+    @staticmethod
+    def _note(
+        timer: RecheckTimer, reader: DeviceTypeReader, path: str, changed: dict[str, Any]
+    ) -> None:
+        """Feed the re-read timer; never raises into the GLib dispatcher."""
+        try:
+            # Every change, not only relevant ones: State leaving ACTIVATED or
+            # dropping to DISCONNECTED must reach the timer.
+            timer.note(path, changed)
+            if timer.claim_type_read(path):
+                reader(path, lambda device_type: timer.note_type(path, device_type))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("NM re-read timer update failed: %s", exc)

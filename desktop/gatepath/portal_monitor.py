@@ -143,8 +143,13 @@ class NMConnectivitySignals(Protocol):
     *trigger*; :py:class:`NMSignalMonitor` re-probes to confirm captivity.
     """
 
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
-        """Register a connectivity-change callback.
+    def subscribe(
+        self,
+        callback: Callable[[], None],
+        recheck: Optional[Callable[[], None]] = None,
+    ) -> Subscription:
+        """Register a connectivity-change callback, and optionally a *recheck*
+        for the bounded safety re-read (results may only become NM offers).
 
         Returns a :py:class:`Subscription` whose :py:meth:`unsubscribe` MUST
         be called to release the underlying handler.
@@ -184,7 +189,9 @@ class NMSignalMonitor:
         """Subscribe to connectivity-change signals. Idempotent."""
         if self._subscription is not None:
             return
-        self._subscription = self._signals.subscribe(self._on_connectivity_change)
+        self._subscription = self._signals.subscribe(
+            self._on_connectivity_change, recheck=self._on_recheck
+        )
         logger.info("NM-signal portal monitor started")
 
     def stop(self) -> None:
@@ -194,7 +201,13 @@ class NMSignalMonitor:
             self._subscription = None
         logger.info("NM-signal portal monitor stopped")
 
-    def _on_connectivity_change(self) -> None:
+    def _on_recheck(self) -> None:
+        """Bounded safety re-read: like a signal, but only an NM offer (which
+        the gate bounds) is reported. A plain probe URL is dropped, so a sign-in
+        window the user closed is not reopened every re-read."""
+        self._on_connectivity_change(nm_only=True)
+
+    def _on_connectivity_change(self, nm_only: bool = False) -> None:
         """Signal handler (runs on the GLib main loop in production).
 
         Must never raise (it fires from a signal handler) and must never
@@ -207,6 +220,7 @@ class NMSignalMonitor:
                 self._probe_in_flight = True
             worker = threading.Thread(
                 target=self._probe_worker,
+                args=(nm_only,),
                 name="gatepath-nm-probe",
                 daemon=True,
             )
@@ -219,10 +233,13 @@ class NMSignalMonitor:
             with self._lock:
                 self._probe_in_flight = False
 
-    def _probe_worker(self) -> None:
+    def _probe_worker(self, nm_only: bool = False) -> None:
         """Run the probe off the main loop; report a detected portal URL."""
         try:
             portal_url = self._probe_fn()
+            if nm_only and portal_url is not None and not isinstance(portal_url, NMTriggered):
+                logger.debug("Safety re-read found a probe URL; left to NM signals")
+                return
             if portal_url is not None:
                 logger.info(
                     "Portal detected via NM-signal probe: host=%s",
