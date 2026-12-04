@@ -140,9 +140,20 @@ class PinResult:
     outcome: PinOutcome
 
 
+class Observed(enum.Enum):
+    """What a revert found in the profile before deciding."""
+
+    PIN = "pin"  # our pinned value: reverted (or the revert's Update2 failed)
+    ORIGINAL = "original"  # the pre-pin value: the pin may never have landed,
+    # or its Update2 may still be pending in NM (polkit is asynchronous)
+    OTHER = "other"  # a third party changed it
+    UNKNOWN = "unknown"  # could not read
+
+
 @dataclass(frozen=True)
 class RevertResult:
     outcome: RevertOutcome
+    observed: Observed = Observed.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -298,16 +309,40 @@ class NMProfilePinner:
             if _WIRELESS not in current:
                 logger.warning("MAC pin: profile has no Wi-Fi section; not reverting")
                 return RevertResult(RevertOutcome.NOT_WIFI)
-            if not matches(self._assigned(current)):
-                logger.warning("MAC pin: value changed since the pin; leaving it alone")
-                return RevertResult(RevertOutcome.VALUE_CHANGED)
+            assigned = self._assigned(current)
+            cloned = self._cloned_text(current)
+            if not (matches(assigned) and (cloned is None or matches(cloned))):
+                return self._not_ours(assigned, cloned, original_policy)
             packed = None if original_policy is None else self._t.pack_string(original_policy)
-            self._t.update2(settings_path, _with_assigned(current, packed), PIN_UPDATE2_FLAGS)
+            update = _with_assigned(current, packed)
         except Exception as exc:  # noqa: BLE001
-            _log_nm_error("revert", exc)
+            _log_nm_error("revert (read)", exc)
             return RevertResult(RevertOutcome.NM_ERROR)
+        try:
+            self._t.update2(settings_path, update, PIN_UPDATE2_FLAGS)
+        except Exception as exc:  # noqa: BLE001
+            _log_nm_error("revert (Update2)", exc)
+            return RevertResult(RevertOutcome.NM_ERROR, Observed.PIN)
         logger.info("MAC pin: reverted in memory")
-        return RevertResult(RevertOutcome.REVERTED)
+        return RevertResult(RevertOutcome.REVERTED, Observed.PIN)
+
+    def _cloned_text(self, settings: Settings) -> Optional[str]:
+        """The legacy byte-array ``cloned-mac-address`` as colon hex, or None
+        if absent. NM mirrors an explicit assigned MAC into it."""
+        value = self._t.unpack(settings.get(_WIRELESS, {}).get(_CLONED))
+        if isinstance(value, (bytes, bytearray, list, tuple)) and len(value) > 0:
+            return ":".join(f"{b:02x}" for b in bytes(value))
+        return None
+
+    @staticmethod
+    def _not_ours(
+        assigned: Optional[str], cloned: Optional[str], original_policy: Optional[str]
+    ) -> RevertResult:
+        if assigned == original_policy and cloned is None:
+            logger.info("MAC pin: profile shows the original value; pin not (yet) applied")
+            return RevertResult(RevertOutcome.VALUE_CHANGED, Observed.ORIGINAL)
+        logger.warning("MAC pin: value changed by someone else; leaving it alone")
+        return RevertResult(RevertOutcome.VALUE_CHANGED, Observed.OTHER)
 
     def read_state(self, profile_uuid: str) -> ProfileState:
         """Current assigned value and the Unsaved flag, for startup recovery."""

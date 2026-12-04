@@ -448,3 +448,60 @@ def test_read_state_deleted_profile_is_gone_not_an_error() -> None:
             raise ConnectionNotFound("org.freedesktop.NetworkManager.Settings.InvalidConnection")
 
     assert NMProfilePinner(Gone()).read_state(UUID).outcome is ReadOutcome.PROFILE_GONE
+
+
+# ── revert reports what it saw (pin / original / other) ────────────────────
+
+
+def test_revert_seeing_the_original_reports_original_not_a_change() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t = FakeTransport()  # never pinned: still "random"
+    result = NMProfilePinner(t).revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.VALUE_CHANGED
+    assert result.observed is Observed.ORIGINAL
+    assert t.updates == []
+
+
+def test_revert_seeing_unset_original_reports_original() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t = FakeTransport(assigned=None)
+    result = NMProfilePinner(t).revert("/settings/1", lambda v: v == MAC, None)
+    assert result.observed is Observed.ORIGINAL
+
+
+def test_revert_seeing_a_third_party_value_reports_other() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t, pinner = _pinned()
+    t.settings["802-11-wireless"]["assigned-mac-address"] = Opaque("stable")
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.VALUE_CHANGED
+    assert result.observed is Observed.OTHER
+
+
+def test_revert_success_reports_pin() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    _, pinner = _pinned()
+    assert pinner.revert("/settings/1", lambda v: v == MAC, "random").observed is Observed.PIN
+
+
+def test_revert_strips_only_the_nm_mirror_of_the_pin() -> None:
+    t, pinner = _pinned()
+    t.settings["802-11-wireless"]["cloned-mac-address"] = Opaque(bytes.fromhex(MAC.replace(":", "")))
+    assert pinner.revert("/settings/1", lambda v: v == MAC, "random").outcome is RevertOutcome.REVERTED
+    assert "cloned-mac-address" not in t.updates[-1][1]["802-11-wireless"]
+
+
+def test_revert_leaves_a_third_party_legacy_cloned_mac_alone() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t, pinner = _pinned()
+    t.settings["802-11-wireless"]["cloned-mac-address"] = Opaque(b"\x02\x00\x5e\x10\x00\x99")
+    before = len(t.updates)
+    result = pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.outcome is RevertOutcome.VALUE_CHANGED
+    assert result.observed is Observed.OTHER
+    assert len(t.updates) == before
