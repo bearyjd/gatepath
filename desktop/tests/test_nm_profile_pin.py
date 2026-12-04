@@ -281,3 +281,18 @@ def test_read_state_saved_profile() -> None:
 def test_read_state_profile_gone() -> None:
     t = FakeTransport(fail=frozenset({"by_uuid"}))
     assert NMProfilePinner(t).read_state(UUID).outcome is ReadOutcome.NM_ERROR
+
+
+def test_read_source_never_reads_address_unless_activated() -> None:
+    class Recording(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__(state=70)
+            self.props: list[str] = []
+
+        def get_property(self, path: str, interface: str, name: str) -> object:
+            self.props.append(name)
+            return super().get_property(path, interface, name)
+
+    t = Recording()
+    assert NMProfilePinner(t).read_source("wlan0").outcome is ReadOutcome.NOT_ACTIVATED
+    assert "HwAddress" not in t.props

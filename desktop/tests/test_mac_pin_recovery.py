@@ -144,3 +144,8 @@ def test_input_journal_not_mutated() -> None:
     journal = _journal()
     recover(journal, BOOT, FakePinner())
     assert len(journal.entries) == 1
+
+
+def test_mismatch_on_saved_profile_is_left_alone_not_warned() -> None:
+    pinner = FakePinner(value=OTHER_MAC, unsaved=False)
+    assert _only(recover(_journal(), BOOT, pinner)) is RecoveryStatus.LEFT_ALONE_CHANGED
