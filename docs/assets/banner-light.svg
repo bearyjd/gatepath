@@ -30,6 +30,6 @@
   <text x="300" y="128" font-family="'Fira Code', 'DejaVu Sans Mono', ui-monospace, monospace" font-size="20" letter-spacing="5" fill="#4A566C">CAPTIVE PORTAL HANDLER</text>
   <text x="300" y="206" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-weight="800" font-size="78" fill="#10182B">Gatepath</text>
   <text x="300" y="252" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-size="27" fill="#44516B">Sign in without lowering your guard</text>
-  <text x="300" y="290" font-family="'Fira Code', 'DejaVu Sans Mono', ui-monospace, monospace" font-size="22" fill="#7C8AA6">Android · Linux desktop · GPL-3.0</text>
+  <text x="300" y="290" font-family="'Fira Code', 'DejaVu Sans Mono', ui-monospace, monospace" font-size="22" fill="#7C8AA6">Android · Linux desktop · GPL-3.0-or-later</text>
   </g>
 </svg>

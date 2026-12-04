@@ -9,7 +9,7 @@
 
 [![Android build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/android.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=android)](https://github.com/bearyjd/gatepath/actions/workflows/android.yml)
 [![Desktop build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/desktop.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=desktop)](https://github.com/bearyjd/gatepath/actions/workflows/desktop.yml)
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=for-the-badge)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/bearyjd/gatepath?style=for-the-badge)](https://github.com/bearyjd/gatepath/releases)
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
@@ -20,8 +20,8 @@
 </div>
 <!-- glowup:hero end -->
 
-A captive-portal sign-in handler for **Android** and **Linux desktop** that keeps
-the rest of your security setup intact.
+A captive-portal sign-in handler for **Android** and **Linux desktop** that finishes
+sign-in in an isolated window instead of weakening your VPN or system setup.
 
 When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
 HTTP traffic until you authenticate through their portal page. Gatepath gives you a
@@ -183,16 +183,17 @@ built by this repository's release workflow.
 | App      | What you get | Notes |
 |----------|--------------|-------|
 | Android  | `.apk` and `.aab` | Release-signed. Updates are manual for now. F-Droid is a goal, not yet published. |
-| Desktop  | `.flatpak` bundle; `gatepath-netns-helper.raw` (systemd sysext) | The sysext carries only the helper and needs the desktop app and its GTK/WebKit runtime on the host. Neither is in a store; Flathub is a goal, not yet published. |
+| Desktop  | `.flatpak` bundle; `gatepath-netns-helper.raw` (systemd sysext) | The sysext carries only the helper and needs the desktop app and its GTK/WebKit runtime on the host. Neither the Flatpak nor the sysext is in a store; Flathub is a goal, not yet published. |
 | Desktop, native | RPM, built from source | Not attached to releases yet. Build it with `desktop/gatepath-netns-helper/packaging/build-rpm.sh` (see [`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md)). It installs the whole desktop app plus the helper, and is the route that gives you the isolation described above. |
 
 ## License
 
-GPL-3.0, see [`LICENSE`](LICENSE).
+GPL-3.0-or-later; the license text is in [`LICENSE`](LICENSE).
 
 ## Status
 
-Released: see [`CHANGELOG.md`](CHANGELOG.md) for the current version. The Android
+Released: see [`CHANGELOG.md`](CHANGELOG.md) and the
+[Releases page](https://github.com/bearyjd/gatepath/releases) for the latest version. The Android
 app is the more complete of the two. The desktop native helper is proven on
 virtual Wi-Fi radios only; a run on a physical card is still pending. Open
 limitations are tracked in [`docs/BLOCKERS.md`](docs/BLOCKERS.md), and what is

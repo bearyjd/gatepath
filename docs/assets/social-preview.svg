@@ -33,7 +33,7 @@
   <text x="588" y="322" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-weight="800" font-size="84" fill="#F4F7FF">Gatepath</text>
   <text x="588" y="374" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-size="30" fill="#AEB9D6">Sign in without lowering your guard</text>
   <rect x="588" y="402" width="652" height="2" rx="1" fill="#4E5B72" opacity="0.40"/>
-  <text x="588" y="446" font-family="'Fira Code', 'DejaVu Sans Mono', ui-monospace, monospace" font-size="25" fill="#6E7A9C">Android · Linux desktop · GPL-3.0</text>
-  <text x="588" y="486" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-size="22" fill="#52607F">Isolated sign-in · VPN stays armed · Wiped on close</text>
+  <text x="588" y="446" font-family="'Fira Code', 'DejaVu Sans Mono', ui-monospace, monospace" font-size="25" fill="#6E7A9C">Android · Linux desktop · GPL-3.0-or-later</text>
+  <text x="588" y="486" font-family="Cantarell, 'Segoe UI', 'Noto Sans', sans-serif" font-size="22" fill="#52607F">Isolated sign-in · Wiped on close · VPN-aware</text>
   </g>
 </svg>
