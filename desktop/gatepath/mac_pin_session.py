@@ -1,35 +1,42 @@
 """Sequencing contract for one opt-in MAC pin session (pure). NOT WIRED.
 
+Two lifecycles are tracked separately: the netns (``phase``, ``setup_done``,
+``disengaged``) and the pin (``pin``). A revert never ends the netns
+lifecycle, and the netns ending never forgets an owed revert.
+
 The caller has already read the device while ACTIVATED (before setup) and
 :py:func:`gatepath.mac_pin_policy.decide_pin` allowed the pin. Then:
 
-1. ``SETUP`` (helper SetupCaptive). A refusal here needs NO revert: nothing
-   is pinned yet.
+1. ``SETUP`` (helper SetupCaptive). A refusal needs no revert and no teardown.
 2. ``WRITE_JOURNAL`` then ``PIN`` then ``LAUNCH``. The journal comes first so
    a crash after the pin is always recoverable.
    - Journal failure: skip the pin.
    - Pin definitely not applied (``PIN_FAILED``): clear the journal entry.
-   - Pin ambiguous (Update2 raised; NM may have applied it): keep the entry
-     and compare-and-revert BEFORE launching. A revert that reports the value
-     restored or never pinned clears the entry; a failed revert keeps it and
-     the session continues as if pinned.
-   In every case the portal still launches; unpinned, the Stage 1 handoff
-   warning still applies.
+   - Pin AMBIGUOUS (Update2 raised): the pin is POSSIBLY applied, now or
+     later: NM authorises Update2 asynchronously, so a request the client
+     gave up on can still land after the compare-and-revert has looked.
+     The entry is kept and a compare-and-revert runs before launch. Only
+     ``REVERT_OK`` (our value found and reverted) or ``REVERT_SAW_OTHER`` (a
+     third party changed it) clear the entry. ``REVERT_SAW_ORIGINAL`` and
+     ``REVERT_FAILED`` are inconclusive: the pin stays owed (possibly pinned,
+     never "never pinned") and the triggers below revert it later.
 3. A launch refusal: ``REVERT`` (if owed) and ``DISENGAGE``.
-4. Revert on whichever comes first: the device ACTIVATED again on the pinned
-   profile, a different profile activates, the bounded
-   :py:data:`PIN_MAX_SECONDS` timeout (counted from the pin, so it also covers
-   a launch that never reports; injectable clock via ``now``), or app shutdown.
-   Shutdown also emits ``DISENGAGE`` once setup has succeeded; disengaging an
-   already torn-down netns returns a typed refusal and is harmless.
-5. Every ``REVERT`` is answered by a revert-result event. The journal entry is
-   cleared (``CLEAR_JOURNAL``) only after ``REVERT_OK`` or
-   ``REVERT_VALUE_CHANGED``; after ``REVERT_FAILED`` it stays for startup
-   recovery.
+4. An owed pin is reverted on whichever comes first: the device ACTIVATED
+   again on the pinned profile, a different profile activates, the deadline
+   (:py:data:`PIN_MAX_SECONDS` from the pin; :py:data:`REVERT_RETRY_SECONDS`
+   after an inconclusive revert), or app shutdown. After
+   :py:data:`MAX_REVERT_ATTEMPTS` inconclusive reverts the session gives up
+   and leaves the journal entry to startup recovery.
+5. Shutdown emits ``DISENGAGE`` exactly once if setup succeeded and nothing
+   disengaged yet (disengaging an already torn-down netns returns a typed
+   refusal and is harmless). It never sends a second ``REVERT`` while one is
+   in flight.
 
-NEVER revert on the 20 s "unknown" handoff result (``HANDOFF_UNKNOWN``): NM
-may still reconnect afterwards and needs the pin then. Events that do not fit
-the current phase are ignored.
+Executor contract: every ``PIN`` and ``REVERT`` action must produce exactly
+one result event (:py:func:`pin_event` / :py:func:`revert_event`); the
+journal entry is cleared only on ``CLEAR_JOURNAL``. NEVER revert on the 20 s
+"unknown" handoff result (``HANDOFF_UNKNOWN``). Events that do not fit the
+current state are ignored.
 """
 
 from __future__ import annotations
@@ -39,9 +46,15 @@ import enum
 from dataclasses import dataclass
 from typing import Optional
 
+from gatepath.nm_profile_pin import Observed, PinOutcome, PinResult, RevertOutcome, RevertResult
+
 #: Upper bound on how long a pin may stay in place, counted from the pin: the
 #: portal window's 10 min auto-close plus a margin for the handoff.
 PIN_MAX_SECONDS = 15 * 60.0
+#: Delay before retrying an inconclusive revert (an Update2 may be pending).
+REVERT_RETRY_SECONDS = 30.0
+#: Reverts attempted before leaving the entry to startup recovery.
+MAX_REVERT_ATTEMPTS = 5
 
 
 class Phase(enum.Enum):
@@ -51,8 +64,16 @@ class Phase(enum.Enum):
     RESOLVING = "resolving"
     LAUNCHING = "launching"
     LIVE = "live"
-    REVERTING = "reverting"
-    FINISHED = "finished"
+    ENDED = "ended"
+
+
+class PinState(enum.Enum):
+    NONE = "none"  # nothing pinned, no journal entry outstanding
+    IN_FLIGHT = "in_flight"  # PIN issued
+    OWED = "owed"  # pinned or possibly pinned; a revert is owed
+    REVERTING = "reverting"  # REVERT issued
+    RELEASED = "released"  # journal entry cleared
+    ABANDONED = "abandoned"  # gave up; entry left to startup recovery
 
 
 class Event(enum.Enum):
@@ -64,7 +85,8 @@ class Event(enum.Enum):
     PIN_FAILED = "pin_failed"
     PIN_AMBIGUOUS = "pin_ambiguous"
     REVERT_OK = "revert_ok"
-    REVERT_VALUE_CHANGED = "revert_value_changed"
+    REVERT_SAW_ORIGINAL = "revert_saw_original"
+    REVERT_SAW_OTHER = "revert_saw_other"
     REVERT_FAILED = "revert_failed"
     LAUNCH_OK = "launch_ok"
     LAUNCH_REFUSED = "launch_refused"
@@ -85,106 +107,143 @@ class Action(enum.Enum):
     DISENGAGE = "disengage"
 
 
+_TERMINAL_PIN = frozenset({PinState.NONE, PinState.RELEASED, PinState.ABANDONED})
+
+
 @dataclass(frozen=True)
 class PinSession:
     phase: Phase
-    pinned: bool = False
+    pin: PinState = PinState.NONE
     deadline: Optional[float] = None
     setup_done: bool = False
+    disengaged: bool = False
+    attempts: int = 0
 
     @property
-    def revert_owed(self) -> bool:
-        # PINNING / RESOLVING: an Update2 may already have reached NM.
-        return self.pinned or self.phase in (Phase.PINNING, Phase.RESOLVING)
+    def finished(self) -> bool:
+        return self.phase is Phase.ENDED and self.pin in _TERMINAL_PIN
 
 
 Transition = tuple[PinSession, tuple[Action, ...]]
-
-_REVERT_DONE = frozenset({Event.REVERT_OK, Event.REVERT_VALUE_CHANGED})
-_LIVE_REVERT_EVENTS = frozenset({Event.PINNED_PROFILE_ACTIVATED, Event.OTHER_PROFILE_ACTIVATED})
 
 
 def start() -> Transition:
     return PinSession(phase=Phase.SETTING_UP), (Action.SETUP,)
 
 
-def _to(session: PinSession, phase: Phase, *actions: Action, **changes: object) -> Transition:
-    return dataclasses.replace(session, phase=phase, **changes), actions
+def pin_event(result: PinResult) -> Event:
+    if result.outcome is PinOutcome.PINNED:
+        return Event.PIN_OK
+    if result.outcome is PinOutcome.AMBIGUOUS:
+        return Event.PIN_AMBIGUOUS
+    return Event.PIN_FAILED  # NOT_APPLIED, PROFILE_CHANGED, NOT_WIFI: never sent
 
 
-def _finish(session: PinSession, *after: Action) -> Transition:
-    if session.revert_owed:
-        return _to(session, Phase.REVERTING, Action.REVERT, *after, pinned=False)
-    return _to(session, Phase.FINISHED, *after, pinned=False)
+def revert_event(result: RevertResult) -> Event:
+    if result.outcome is RevertOutcome.REVERTED:
+        return Event.REVERT_OK
+    if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.OTHER:
+        return Event.REVERT_SAW_OTHER
+    if result.outcome is RevertOutcome.VALUE_CHANGED and result.observed is Observed.ORIGINAL:
+        return Event.REVERT_SAW_ORIGINAL
+    return Event.REVERT_FAILED  # inconclusive: keep the entry, stay owed
 
 
-def _early(session: PinSession, event: Event, now: float) -> Optional[Transition]:
-    """SETTING_UP, JOURNALING and PINNING."""
-    table = {
-        (Phase.SETTING_UP, Event.SETUP_REFUSED): (Phase.FINISHED, ()),
-        (Phase.JOURNALING, Event.JOURNAL_OK): (Phase.PINNING, (Action.PIN,)),
-        (Phase.JOURNALING, Event.JOURNAL_FAILED): (Phase.LAUNCHING, (Action.LAUNCH,)),
-        (Phase.PINNING, Event.PIN_FAILED): (Phase.LAUNCHING, (Action.CLEAR_JOURNAL, Action.LAUNCH)),
-        (Phase.PINNING, Event.PIN_AMBIGUOUS): (Phase.RESOLVING, (Action.REVERT,)),
-    }
-    if (session.phase, event) == (Phase.SETTING_UP, Event.SETUP_OK):
-        return _to(session, Phase.JOURNALING, Action.WRITE_JOURNAL, setup_done=True)
-    if (session.phase, event) == (Phase.PINNING, Event.PIN_OK):
-        return _to(session, Phase.LAUNCHING, Action.LAUNCH, pinned=True, deadline=now + PIN_MAX_SECONDS)
-    planned = table.get((session.phase, event))
-    return None if planned is None else _to(session, planned[0], *planned[1])
+def _with(session: PinSession, *actions: Action, **changes: object) -> Transition:
+    return dataclasses.replace(session, **changes), actions
 
 
-def _resolving(session: PinSession, event: Event, now: float) -> Optional[Transition]:
-    if event in _REVERT_DONE:
-        return _to(session, Phase.LAUNCHING, Action.CLEAR_JOURNAL, Action.LAUNCH)
-    if event is Event.REVERT_FAILED:
-        return _to(session, Phase.LAUNCHING, Action.LAUNCH, pinned=True, deadline=now + PIN_MAX_SECONDS)
-    return None
+def _start_revert(session: PinSession) -> Transition:
+    return _with(session, Action.REVERT, pin=PinState.REVERTING, attempts=session.attempts + 1)
 
 
-def _expired(session: PinSession, event: Event, now: float) -> bool:
-    return event is Event.TICK and session.deadline is not None and now >= session.deadline
+def _launch_if_resolving(transition: Transition) -> Transition:
+    session, actions = transition
+    if session.phase is Phase.RESOLVING:
+        return _with(session, *actions, Action.LAUNCH, phase=Phase.LAUNCHING)
+    return transition
 
 
-def _launching(session: PinSession, event: Event, now: float) -> Optional[Transition]:
-    if event is Event.LAUNCH_REFUSED:
-        return _finish(session, Action.DISENGAGE)
+def _on_pin_result(session: PinSession, event: Event, now: float) -> Optional[Transition]:
+    if session.pin is not PinState.IN_FLIGHT:
+        return None
+    if event is Event.PIN_OK:
+        result = _with(session, pin=PinState.OWED, deadline=now + PIN_MAX_SECONDS)
+    elif event is Event.PIN_FAILED:
+        result = _with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED)
+    else:
+        result = _start_revert(dataclasses.replace(session, deadline=now + PIN_MAX_SECONDS))
+        if session.phase is Phase.PINNING:
+            return _with(result[0], *result[1], phase=Phase.RESOLVING)
+        return result
+    if session.phase is Phase.PINNING:
+        return _with(result[0], *result[1], Action.LAUNCH, phase=Phase.LAUNCHING)
+    return result
+
+
+def _on_revert_result(session: PinSession, event: Event, now: float) -> Optional[Transition]:
+    if session.pin is not PinState.REVERTING:
+        return None
+    if event in (Event.REVERT_OK, Event.REVERT_SAW_OTHER):
+        return _launch_if_resolving(_with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED))
+    if session.attempts >= MAX_REVERT_ATTEMPTS:
+        return _launch_if_resolving(_with(session, pin=PinState.ABANDONED, deadline=None))
+    delay = PIN_MAX_SECONDS if session.phase is Phase.RESOLVING else REVERT_RETRY_SECONDS
+    return _launch_if_resolving(_with(session, pin=PinState.OWED, deadline=now + delay))
+
+
+def _on_launch_result(session: PinSession, event: Event) -> Optional[Transition]:
+    if session.phase is not Phase.LAUNCHING:
+        return None
     if event is Event.LAUNCH_OK:
-        return _to(session, Phase.LIVE)
-    return _finish(session) if _expired(session, event, now) else None
+        return _with(session, phase=Phase.LIVE)
+    revert, actions = _start_revert(session) if session.pin is PinState.OWED else (session, ())
+    return _with(revert, *actions, Action.DISENGAGE, phase=Phase.ENDED, disengaged=True)
 
 
-def _live(session: PinSession, event: Event, now: float) -> Optional[Transition]:
-    if event in _LIVE_REVERT_EVENTS or _expired(session, event, now):
-        return _finish(session)
+def _on_trigger(session: PinSession, event: Event, now: float) -> Optional[Transition]:
+    if session.pin is not PinState.OWED:
+        return None
+    if event is Event.TICK and (session.deadline is None or now < session.deadline):
+        return None
+    return _start_revert(session)
+
+
+def _on_shutdown(session: PinSession) -> Transition:
+    owed = session.pin in (PinState.OWED, PinState.IN_FLIGHT)
+    revert, actions = _start_revert(session) if owed else (session, ())
+    teardown = session.setup_done and not session.disengaged
+    extra = (Action.DISENGAGE,) if teardown else ()
+    return _with(revert, *actions, *extra, phase=Phase.ENDED, disengaged=session.disengaged or teardown)
+
+
+def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
+    key = (session.phase, event)
+    if key == (Phase.SETTING_UP, Event.SETUP_OK):
+        return _with(session, Action.WRITE_JOURNAL, phase=Phase.JOURNALING, setup_done=True)
+    if key == (Phase.SETTING_UP, Event.SETUP_REFUSED):
+        return _with(session, phase=Phase.ENDED)
+    if key == (Phase.JOURNALING, Event.JOURNAL_OK):
+        return _with(session, Action.PIN, phase=Phase.PINNING, pin=PinState.IN_FLIGHT)
+    if key == (Phase.JOURNALING, Event.JOURNAL_FAILED):
+        return _with(session, Action.LAUNCH, phase=Phase.LAUNCHING)
     return None
-
-
-def _reverting(session: PinSession, event: Event, now: float) -> Optional[Transition]:
-    if event in _REVERT_DONE:
-        return _to(session, Phase.FINISHED, Action.CLEAR_JOURNAL)
-    if event is Event.REVERT_FAILED:
-        return _to(session, Phase.FINISHED)
-    return None
-
-
-_HANDLERS = {
-    Phase.SETTING_UP: _early,
-    Phase.JOURNALING: _early,
-    Phase.PINNING: _early,
-    Phase.RESOLVING: _resolving,
-    Phase.LAUNCHING: _launching,
-    Phase.LIVE: _live,
-    Phase.REVERTING: _reverting,
-}
 
 
 def step(session: PinSession, event: Event, now: float) -> Transition:
     """Apply one event. Returns the new session and the actions to run, in order."""
-    if session.phase is Phase.FINISHED or event is Event.HANDOFF_UNKNOWN:
+    if session.finished or event is Event.HANDOFF_UNKNOWN:
         return session, ()
-    if event is Event.APP_SHUTDOWN and session.phase is not Phase.REVERTING:
-        return _finish(session, *((Action.DISENGAGE,) if session.setup_done else ()))
-    result = _HANDLERS[session.phase](session, event, now)
+    if event is Event.APP_SHUTDOWN:
+        result: Optional[Transition] = _on_shutdown(session)
+    elif event in (Event.PIN_OK, Event.PIN_FAILED, Event.PIN_AMBIGUOUS):
+        result = _on_pin_result(session, event, now)
+    elif event in (Event.REVERT_OK, Event.REVERT_SAW_OTHER, Event.REVERT_SAW_ORIGINAL, Event.REVERT_FAILED):
+        result = _on_revert_result(session, event, now)
+    elif event in (Event.LAUNCH_OK, Event.LAUNCH_REFUSED):
+        result = _on_launch_result(session, event)
+    elif event in (Event.PINNED_PROFILE_ACTIVATED, Event.OTHER_PROFILE_ACTIVATED, Event.TICK):
+        result = _on_trigger(session, event, now)
+    else:
+        result = _on_sequence(session, event)
     return result if result is not None else (session, ())
