@@ -14,6 +14,11 @@ import logging
 import threading
 from typing import Callable, Optional, Protocol, runtime_checkable
 
+from gatepath.nm_device_signals import (  # noqa: F401 — re-exported
+    NM_BUS_NAME,
+    NM_OBJECT_PATH,
+    DbusNMConnectivitySignals,
+)
 from gatepath.nm_retrigger_gate import (
     CaptiveReading,
     CaptiveState,
@@ -118,10 +123,11 @@ class Subscription(Protocol):
 class NMConnectivitySignals(Protocol):
     """Surface for subscribing to NetworkManager connectivity-change signals.
 
-    Real impl (added in a later task) is a lazy-dasbus subscriber to NM's
-    manager ``StateChanged`` signal; tests inject a fake. The ``callback``
-    fires — on the GLib main loop in production — whenever NM's overall
-    connectivity state changes. It takes no arguments: the signal is only a
+    Real impl is :py:class:`DbusNMConnectivitySignals` (manager
+    ``StateChanged`` plus per-device connectivity changes); tests inject a
+    fake. The ``callback`` fires — on the GLib main loop in production — when
+    NM's global state or a device's ``Ip4Connectivity`` changes, and on a
+    bounded safety re-read. It takes no arguments: the signal is only a
     *trigger*; :py:class:`NMSignalMonitor` re-probes to confirm captivity.
     """
 
@@ -215,70 +221,13 @@ class NMSignalMonitor:
                 self._probe_in_flight = False
 
 
-# ── Production NMConnectivitySignals impl (lazy dasbus import) ───────────
+# ── Production NMConnectivitySignals impl ─────────────────────────────────
 #
-# NM's manager emits ``StateChanged(state: u)`` whenever the overall NMState
-# changes. We deliberately IGNORE the ``state`` argument: NMState numeric
-# semantics vary and can't be exercised against real NM here, and the probe
-# (portal_probe.probe) is the authoritative captive check. The signal is only
-# a *trigger*; NMSignalMonitor re-probes on every transition to confirm.
-
-NM_BUS_NAME = "org.freedesktop.NetworkManager"
-NM_OBJECT_PATH = "/org/freedesktop/NetworkManager"
-
-
-class DbusNMConnectivitySignals:
-    """System-bus subscription to NM manager ``StateChanged``.
-
-    Lazy dasbus import (mirrors :py:class:`desktop_isolation.DbusIsolationSignals`):
-    constructing this with no injected bus raises ``RuntimeError`` if dasbus or
-    the bus is unavailable, so :py:func:`start_nm_monitor` can fall back to
-    polling. Not unit-tested against a real bus — same posture as
-    ``DbusIsolationSignals`` (only the integration harness exercises live
-    signal delivery); the subscribe/adapter/unsubscribe wiring IS unit-tested
-    with a fake bus.
-    """
-
-    def __init__(self, bus=None) -> None:  # type: ignore[no-untyped-def]
-        """Construct a signals subscriber.
-
-        ``bus`` is an optional dasbus message-bus instance; ``None`` (the
-        default) uses the system bus. Tests inject a fake bus to exercise the
-        signal-subscription path headless.
-        """
-        if bus is None:
-            try:
-                from dasbus.connection import SystemMessageBus  # noqa: PLC0415
-            except ImportError as exc:
-                raise RuntimeError(f"dasbus not available: {exc}") from exc
-            bus = SystemMessageBus()
-        self._bus = bus
-        self._proxy = None  # constructed on first subscribe
-
-    def subscribe(self, callback: Callable[[], None]) -> Subscription:
-        if self._proxy is None:
-            self._proxy = self._bus.get_proxy(NM_BUS_NAME, NM_OBJECT_PATH)
-
-        def adapter(state: int) -> None:
-            # Drop the NMState arg: the probe is authoritative (see note above).
-            callback()
-
-        # dasbus signals: the proxy exposes the signal as an attribute that
-        # supports `.connect(handler)` returning a handler ID; disconnect via
-        # `.disconnect(id)`. Matches DbusIsolationSignals.
-        signal = self._proxy.StateChanged
-        handler_id = signal.connect(adapter)
-
-        proxy = self._proxy
-
-        class _DbusSubscription:
-            def unsubscribe(self) -> None:
-                try:
-                    proxy.StateChanged.disconnect(handler_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("signal disconnect raised: %s", exc)
-
-        return _DbusSubscription()
+# Lives in ``nm_device_signals`` (re-exported here): the manager's
+# ``StateChanged`` plus per-device ``PropertiesChanged`` for ``Ip4Connectivity``
+# / ``State`` / ``ActiveConnection``, coalesced, with a bounded safety re-read.
+# Signal arguments are never trusted as a verdict; NMSignalMonitor re-probes
+# and the gate decides.
 
 
 class _SafeLookup:
