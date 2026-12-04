@@ -37,7 +37,15 @@ from typing import Callable, Optional, Protocol
 from pathlib import Path
 
 from gatepath.mac_pin_clock import PinClock
-from gatepath.mac_pin_journal import Journal, JournalEntry, read_journal, save_journal, value_matches
+from gatepath.mac_pin_journal import (
+    Journal,
+    JournalEntry,
+    JournalWriteResult,
+    journal_problem,
+    read_journal,
+    save_journal,
+    value_matches,
+)
 from gatepath.nm_profile_pin import ProfileState, ReadOutcome, RevertOutcome, RevertResult
 
 logger = logging.getLogger(__name__)
@@ -100,6 +108,9 @@ class RecoveryReport:
     results: tuple[EntryResult, ...]
     #: recover_from_file only: whether the updated journal was written back.
     saved: bool = False
+    #: recover_from_file only: why the journal could not be used (directory
+    #: not private, or unreadable), for the user; None when it was clean.
+    blocked: Optional[JournalWriteResult] = None
 
 
 def _other_boot(entry: JournalEntry, pinner: ProfilePinner) -> RecoveryStatus:
@@ -185,7 +196,7 @@ def recover_from_file(
     report = recover(journal, boot_id, pinner, clock=clock)
     if problem is not None:
         logger.warning("MAC pin recovery: journal has a problem (%s); not rewriting it", problem)
-        return report
+        return dataclasses.replace(report, blocked=journal_problem(path))
     try:
         save_journal(report.journal, path)
     except Exception as exc:  # noqa: BLE001 - OSError or JournalFull; keep the old file

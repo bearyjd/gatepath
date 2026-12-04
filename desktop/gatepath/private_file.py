@@ -9,8 +9,11 @@ umask), is flushed to disk, and is renamed over the target. The directory is
 then fsynced so the rename itself survives a crash. Missing directories are
 created 0700 one level at a time (independent of the umask). Every directory
 from the file's parent up to and including ``root`` (the XDG base directory)
-must be a real directory (not a symlink) owned by this user and not group- or
-world-writable.
+must be a real directory (not a symlink) owned by this user and not
+world-writable. Group write is accepted only for the user's own private group
+(the user's primary gid, named after the user, with no other members), the
+Debian/Ubuntu default under umask 002; any other group-writable directory is
+refused with :py:class:`DirectoryNotPrivate`.
 
 Reading: the file is opened with ``O_NOFOLLOW | O_NONBLOCK`` and must be a
 regular file owned by this user and not group- or world-writable, so a
@@ -22,8 +25,10 @@ this user, which can write these files directly.
 
 from __future__ import annotations
 
+import grp
 import logging
 import os
+import pwd
 import secrets
 import stat
 from pathlib import Path
@@ -36,14 +41,48 @@ _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _FOREIGN_WRITE = stat.S_IWGRP | stat.S_IWOTH
 
 
+class DirectoryNotPrivate(PermissionError):
+    """A state directory others could write to (or not a real directory of
+    this user). Carries the directory and its mode for the user-facing
+    message; resetting the journal does not fix this, fixing the mode does."""
+
+    def __init__(self, path: Path, mode: int) -> None:
+        super().__init__(f"{path} is not a private directory (mode {mode:o})")
+        self.path = path
+        self.mode = mode
+
+
+def _is_user_private_group(gid: int) -> bool:
+    """The user's primary group, named after the user, with no other members."""
+    if gid != os.getgid():
+        return False
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return group.gr_name == user and set(group.gr_mem) <= {user}
+
+
 def _check_private_dir(directory: Path) -> None:
     info = os.lstat(directory)
-    if (
-        not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_mode & _FOREIGN_WRITE
-    ):
-        raise PermissionError("state directory is not a private directory of this user")
+    mode = stat.S_IMODE(info.st_mode)
+    owned_dir = stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+    group_ok = not mode & stat.S_IWGRP or _is_user_private_group(info.st_gid)
+    if not owned_dir or mode & stat.S_IWOTH or not group_ok:
+        raise DirectoryNotPrivate(directory, mode)
+
+
+def check_private_dirs(path: Path, *, root: Path) -> None:
+    """Check the directories that already exist from ``path``'s parent up to
+    ``root`` (missing ones will be created 0700). Raises
+    :py:class:`DirectoryNotPrivate`, or ValueError if ``root`` does not contain
+    ``path``."""
+    for directory in _ancestors(path, root):
+        try:
+            _check_private_dir(directory)
+        except FileNotFoundError:
+            continue
 
 
 def _ancestors(path: Path, root: Path) -> list[Path]:

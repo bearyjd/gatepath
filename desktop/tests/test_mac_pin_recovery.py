@@ -318,3 +318,33 @@ def test_revert_reporting_an_unreliable_flag_keeps_the_entry() -> None:
     report = recover(journal, BOOT, FakePinner(revert_outcome=RevertOutcome.UNSAVED_FLAG_UNRELIABLE), clock=clock_at(LATER))
     assert _only(report) is RecoveryStatus.FLAG_UNRELIABLE
     assert report.journal == journal
+
+
+def test_recover_from_file_reports_a_directory_that_is_not_private(tmp_path) -> None:
+    import os
+
+    from gatepath.mac_pin_journal import JournalWrite, save_journal
+    from gatepath.mac_pin_recovery import recover_from_file
+
+    path = tmp_path / "state" / "gatepath" / "mac-pins.json"
+    save_journal(_journal(), path)
+    os.chmod(tmp_path / "state", 0o777)
+    report = recover_from_file(path, BOOT, FakePinner(), clock=clock_at(LATER))
+    assert report.saved is False
+    assert report.blocked is not None
+    assert report.blocked.status is JournalWrite.DIRECTORY_NOT_PRIVATE
+    assert report.blocked.path == tmp_path / "state"
+
+
+def test_recover_from_file_reports_an_unreadable_journal_with_its_path(tmp_path) -> None:
+    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_recovery import recover_from_file
+
+    path = tmp_path / "state" / "gatepath" / "mac-pins.json"
+    path.parent.mkdir(parents=True, mode=0o700)
+    (tmp_path / "state").chmod(0o700)
+    path.write_text("{not json")
+    path.chmod(0o600)
+    report = recover_from_file(path, BOOT, FakePinner(), clock=clock_at(LATER))
+    assert report.blocked is not None
+    assert report.blocked.status is JournalWrite.UNREADABLE and report.blocked.path == path

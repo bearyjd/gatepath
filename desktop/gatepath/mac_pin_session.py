@@ -94,6 +94,7 @@ class Event(enum.Enum):
     JOURNAL_FAILED = "journal_failed"
     JOURNAL_HAS_ENTRY = "journal_has_entry"  # profile already journaled: never pin again
     JOURNAL_BLOCKED = "journal_blocked"  # unreadable or full: warn, never pin
+    JOURNAL_DIR_NOT_PRIVATE = "journal_dir_not_private"  # warn (directory + mode), never pin
     PIN_OK = "pin_ok"
     PIN_OK_FLAG_UNSEEN = "pin_ok_flag_unseen"  # applied, but NM did not mark it Unsaved
     PIN_FAILED = "pin_failed"
@@ -123,6 +124,7 @@ class Action(enum.Enum):
     REVERT = "revert"
     WARN_PIN_PERSISTED = "warn_pin_persisted"  # surface to the user; no MAC
     WARN_JOURNAL = "warn_journal"  # unreadable/full: show the path and the reset
+    WARN_DIRECTORY_NOT_PRIVATE = "warn_directory_not_private"  # show directory + mode; no reset
     DISENGAGE = "disengage"
 
 
@@ -176,6 +178,7 @@ _JOURNAL_EVENTS = {
     JournalWrite.UNREADABLE: Event.JOURNAL_BLOCKED,
     JournalWrite.FULL: Event.JOURNAL_BLOCKED,
     JournalWrite.FAILED: Event.JOURNAL_FAILED,
+    JournalWrite.DIRECTORY_NOT_PRIVATE: Event.JOURNAL_DIR_NOT_PRIVATE,
 }
 
 
@@ -285,6 +288,8 @@ def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
         return _with(session, Action.LAUNCH, phase=Phase.LAUNCHING)
     if key == (Phase.JOURNALING, Event.JOURNAL_BLOCKED):
         return _with(session, Action.WARN_JOURNAL, Action.LAUNCH, phase=Phase.LAUNCHING)
+    if key == (Phase.JOURNALING, Event.JOURNAL_DIR_NOT_PRIVATE):
+        return _with(session, Action.WARN_DIRECTORY_NOT_PRIVATE, Action.LAUNCH, phase=Phase.LAUNCHING)
     return None
 
 

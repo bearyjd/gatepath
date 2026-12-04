@@ -206,7 +206,10 @@ def test_read_accepts_a_group_readable_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
-def test_write_refuses_a_group_or_world_writable_directory(tmp_path: Path, mode: int) -> None:
+def test_write_refuses_a_group_or_world_writable_directory(
+    tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _group_is(monkeypatch, "staff", [])  # a shared group
     d = tmp_path / "d"
     d.mkdir()
     os.chmod(d, mode)
@@ -244,8 +247,12 @@ def test_read_refuses_a_hard_linked_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mode", [0o770, 0o707])
-def test_read_refuses_a_foreign_writable_parent(tmp_path: Path, mode: int) -> None:
+def test_read_refuses_a_foreign_writable_parent(
+    tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from gatepath.private_file import read_private_file
+
+    _group_is(monkeypatch, "staff", [])  # a shared group
 
     d = tmp_path / "d"
     write_private_atomic(d / "f", b"{}", root=tmp_path)
@@ -278,8 +285,12 @@ def test_missing_directories_are_created_0700_under_a_permissive_umask(tmp_path:
 
 @pytest.mark.parametrize("level", ["root", "middle"])
 @pytest.mark.parametrize("mode", [0o775, 0o757])
-def test_write_and_read_refuse_a_foreign_writable_ancestor(tmp_path: Path, level: str, mode: int) -> None:
+def test_write_and_read_refuse_a_foreign_writable_ancestor(
+    tmp_path: Path, level: str, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from gatepath.private_file import read_private_file
+
+    _group_is(monkeypatch, "staff", [])  # a shared group
 
     root = tmp_path / "state"
     path = root / "gatepath" / "sub" / "f"
@@ -333,3 +344,95 @@ def test_created_directories_are_0700_even_when_umask_strips_owner_bits(tmp_path
         os.umask(old)
     assert _mode(tmp_path / "state") == 0o700
     assert _mode(tmp_path / "state" / "gatepath") == 0o700
+
+
+# ── a user-private group (Debian/Ubuntu umask 002) may have group write ────
+
+
+def _group_is(monkeypatch: pytest.MonkeyPatch, name: str, members: list[str]) -> None:
+    import grp
+
+    import gatepath.private_file as pf
+
+    def fake(gid: int) -> grp.struct_group:
+        return grp.struct_group((name, "x", gid, members))
+
+    monkeypatch.setattr(pf.grp, "getgrgid", fake)
+
+
+def _user_name() -> str:
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def _state(tmp_path: Path, mode: int) -> tuple[Path, Path]:
+    root = tmp_path / "state"
+    path = root / "gatepath" / "f"
+    write_private_atomic(path, b"{}", root=root)
+    os.chmod(root, mode)
+    return root, path
+
+
+def test_group_writable_dir_of_the_users_private_group_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gatepath.private_file import read_private_file
+
+    _group_is(monkeypatch, _user_name(), [])
+    root, path = _state(tmp_path, 0o775)
+    write_private_atomic(path, b"[]", root=root)
+    assert read_private_file(path, 100, root=root) == b"[]"
+
+
+@pytest.mark.parametrize(
+    ("name", "members"),
+    [("staff", []), ("USER_NAME", ["someone-else"]), ("staff", ["USER_NAME", "bob"])],
+)
+def test_group_writable_dir_of_a_shared_group_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, members: list[str]
+) -> None:
+    from gatepath.private_file import DirectoryNotPrivate, read_private_file
+
+    user = _user_name()
+    _group_is(monkeypatch, name.replace("USER_NAME", user), [m.replace("USER_NAME", user) for m in members])
+    root, path = _state(tmp_path, 0o775)
+    with pytest.raises(DirectoryNotPrivate) as info:
+        read_private_file(path, 100, root=root)
+    assert info.value.path == root and info.value.mode == 0o775
+    with pytest.raises(DirectoryNotPrivate):
+        write_private_atomic(path, b"x", root=root)
+
+
+def test_world_writable_dir_is_refused_even_for_a_private_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gatepath.private_file import DirectoryNotPrivate
+
+    _group_is(monkeypatch, _user_name(), [])
+    root, path = _state(tmp_path, 0o777)
+    with pytest.raises(DirectoryNotPrivate):
+        write_private_atomic(path, b"x", root=root)
+
+
+def test_group_writable_dir_whose_group_is_not_the_users_primary_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gatepath.private_file as pf
+
+    _group_is(monkeypatch, _user_name(), [])
+    root, path = _state(tmp_path, 0o775)
+    real = os.getgid()
+    monkeypatch.setattr(pf.os, "getgid", lambda: real + 4242)
+    with pytest.raises(pf.DirectoryNotPrivate):
+        pf.read_private_file(path, 100, root=root)
+
+
+def test_check_private_dirs_skips_levels_not_created_yet(tmp_path: Path) -> None:
+    from gatepath.private_file import DirectoryNotPrivate, check_private_dirs
+
+    check_private_dirs(tmp_path / "state" / "gatepath" / "f", root=tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    os.chmod(tmp_path / "state", 0o777)
+    with pytest.raises(DirectoryNotPrivate):
+        check_private_dirs(tmp_path / "state" / "gatepath" / "f", root=tmp_path / "state")

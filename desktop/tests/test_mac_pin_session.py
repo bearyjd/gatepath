@@ -398,3 +398,13 @@ def test_unreliable_flag_on_revert_keeps_the_entry_and_stays_owed() -> None:
     session, actions = step(session, Event.REVERT_FLAG_UNRELIABLE, T0)
     assert Action.CLEAR_JOURNAL not in actions
     assert session.pin is PinState.OWED
+
+
+def test_a_journal_directory_that_is_not_private_gets_its_own_warning() -> None:
+    from gatepath.mac_pin_journal import JournalWrite
+    from gatepath.mac_pin_session import journal_event
+
+    assert journal_event(JournalWrite.DIRECTORY_NOT_PRIVATE) is Event.JOURNAL_DIR_NOT_PRIVATE
+    session, actions = _run([Event.SETUP_OK, Event.JOURNAL_DIR_NOT_PRIVATE])
+    assert actions[-2:] == [Action.WARN_DIRECTORY_NOT_PRIVATE, Action.LAUNCH]
+    assert session.pin is PinState.NONE

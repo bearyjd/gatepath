@@ -36,7 +36,12 @@ from typing import Mapping, Optional
 
 from gatepath.mac_handoff import normalise_mac
 from gatepath.mac_pin_clock import PinClock
-from gatepath.private_file import read_private_file, write_private_atomic
+from gatepath.private_file import (
+    DirectoryNotPrivate,
+    check_private_dirs,
+    read_private_file,
+    write_private_atomic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -236,7 +241,7 @@ def read_journal(path: Path) -> tuple[Journal, Optional[str]]:
 
 def _load(path: Path) -> tuple[Journal, Optional[str]]:
     try:
-        data = read_private_file(path, _MAX_BYTES, root=path.parent.parent)
+        data = read_private_file(path, _MAX_BYTES, root=_xdg_root(path))
     except OSError as exc:
         return Journal(), f"unreadable ({type(exc).__name__})"
     if data is None:
@@ -293,8 +298,7 @@ def save_journal(journal: Journal, path: Path) -> None:
             for e in journal.entries
         ],
     }
-    # Layout <XDG base>/gatepath/<file>: the XDG base is the checked root.
-    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"), root=path.parent.parent)
+    write_private_atomic(path, json.dumps(payload, sort_keys=True).encode("utf-8"), root=_xdg_root(path))
 
 
 class JournalWrite(enum.Enum):
@@ -305,19 +309,47 @@ class JournalWrite(enum.Enum):
     FULL = "full"  # refuse; tell the user, with the reset path
     UNREADABLE = "unreadable"  # refuse; tell the user, with the reset path
     FAILED = "failed"  # the write itself failed
+    #: A state directory up to the XDG root is writable by others: refuse and
+    #: tell the user which directory and mode (a reset would not help).
+    DIRECTORY_NOT_PRIVATE = "directory_not_private"
 
 
 @dataclass(frozen=True)
 class JournalWriteResult:
     status: JournalWrite
     #: The journal file, for FULL and UNREADABLE: shown to the user with the
-    #: reset path (:py:func:`reset_journal`).
+    #: reset path (:py:func:`reset_journal`); for DIRECTORY_NOT_PRIVATE, the
+    #: offending directory, with its ``mode``.
     path: Optional[Path] = None
+    mode: Optional[int] = None
+
+
+def _directory_problem(path: Path) -> Optional[JournalWriteResult]:
+    try:
+        check_private_dirs(path, root=_xdg_root(path))
+    except DirectoryNotPrivate as exc:
+        logger.warning("MAC pin journal directory is not private (mode %o); not pinning", exc.mode)
+        return JournalWriteResult(JournalWrite.DIRECTORY_NOT_PRIVATE, exc.path, exc.mode)
+    return None
+
+
+def journal_problem(path: Path) -> Optional[JournalWriteResult]:
+    """What stops this journal being used, for the user: DIRECTORY_NOT_PRIVATE
+    (directory and mode) or UNREADABLE (path). None if it reads cleanly."""
+    blocked = _directory_problem(path)
+    if blocked is not None:
+        return blocked
+    if _load(path)[1] is not None:
+        return JournalWriteResult(JournalWrite.UNREADABLE, path)
+    return None
 
 
 def record_pin(path: Path, entry: JournalEntry) -> JournalWriteResult:
     """The pin path's journal write. Never overwrites an unreadable journal,
     never replaces an entry for the same profile, never exceeds the cap."""
+    blocked = _directory_problem(path)
+    if blocked is not None:
+        return blocked
     journal, problem = _load(path)
     if problem is not None:
         logger.warning("MAC pin journal unreadable (%s); not pinning", problem)
@@ -351,6 +383,11 @@ def reset_journal(path: Path, *, stamp: str) -> Optional[Path]:
         return None
     os.unlink(path)
     return target
+
+
+def _xdg_root(path: Path) -> Path:
+    """Layout ``<XDG base>/gatepath/<file>``: the XDG base is the checked root."""
+    return path.parent.parent
 
 
 def read_boot_id(path: Path = BOOT_ID_PATH) -> Optional[str]:

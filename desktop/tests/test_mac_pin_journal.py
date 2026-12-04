@@ -419,3 +419,20 @@ def test_entry_with_non_bool_flag_key_is_dropped(tmp_path: Path) -> None:
     raw = dict(_valid_raw(), unsaved_flag_verified=1)
     (tmp_path / "j.json").write_text(json.dumps({"version": 1, "entries": [raw]}))
     assert load_journal(tmp_path / "j.json") == Journal()
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_record_pin_reports_a_directory_that_is_not_private(tmp_path: Path, exists: bool) -> None:
+    import os
+
+    from gatepath.mac_pin_journal import JournalWrite, record_pin
+
+    path = tmp_path / "state" / "gatepath" / "mac-pins.json"
+    if exists:
+        save_journal(Journal(), path)
+    else:
+        (tmp_path / "state").mkdir()
+    os.chmod(tmp_path / "state", 0o777)
+    result = record_pin(path, _entry())
+    assert result.status is JournalWrite.DIRECTORY_NOT_PRIVATE
+    assert result.path == tmp_path / "state" and result.mode == 0o777
