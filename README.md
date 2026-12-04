@@ -9,39 +9,50 @@ tunnel, encrypted DNS, or normal browsing traffic to the portal operator.
 
 ## What problem are we trying to solve?
 
-**You can't sign in to hotel Wi-Fi without switching your security off.**
+**Getting through a hotel or airport sign-in page should never mean lowering
+your guard.**
 
 If you run an always-on VPN with a kill switch, a captive portal puts you in a
 chicken-and-egg trap. The network blocks everything until you click "I agree"
 on its page, but your VPN can't connect through that block, and your kill
-switch (doing its job) refuses to let anything else through either. So the
-page you must reach to get online is the one thing your setup won't let you
-reach.
+switch (doing its job) refuses to let anything else through either. The page
+you must reach to get online is the one thing your setup won't let you reach.
 
 The usual way out is to degrade everything for the sake of one page:
 
-- **Pause the VPN:** every app on the device is now exposed to a network you
+- **Pause the VPN:** every app on the device is exposed to a network you
   don't trust, all at once.
 - **Split-tunnel the local network:** a permanent hole that outlives the
   one hotel you opened it for.
-- **Use a second device:** safe, but not what you want to do in a taxi queue.
+- **Use a second device or a separate OS:** safe, but heavy.
 
-Gatepath does the sign-in in a small, single-purpose window instead. It talks
-to the portal over the Wi-Fi network only, wipes the cookies, cache and
-storage when it closes, and leaves a local audit log of what it did. Your VPN
-stays on for everything else. It does not make the portal trustworthy; it
-keeps the portal from becoming a reason to loosen the rest of your setup.
+**The approach: a compartment, the way Qubes does it.** Qubes doesn't ask you
+to make your trusted VMs safer around a hostile network. It puts the hostile
+thing in its own throwaway compartment and leaves everything else alone.
+Gatepath does the same for the sign-in page: your VPN and kill switch stay
+armed, and the portal is handled in a single-purpose compartment that is wiped
+when you close it (cookies, cache and storage), with a local audit log of what
+happened. Nothing else is asked to loosen up.
 
-What that costs, and where it does not hold yet:
+**What "compartment" means here, and what it does not.** It is not a Qubes VM.
+There is no hypervisor boundary, so a portal page that escapes the WebView
+would not meet a VM wall.
 
-- **Android:** if your VPN covers Gatepath, the system will not let it bind to
-  the Wi-Fi network, so Gatepath refuses to load the portal and tells you why
-  rather than sign you in over the tunnel. Exclude Gatepath in your VPN app's
-  split-tunnelling and it works.
-- **Linux desktop:** the Flatpak cannot bind portal traffic to the Wi-Fi
-  interface. The native helper can, and is proven on virtual radios only; a run
-  on a physical Wi-Fi card is still pending.
-- **Secured (WPA2/WPA3) captive Wi-Fi** is not supported on the desktop.
+- **Android:** a dedicated app whose portal traffic is bound to the Wi-Fi
+  network, checked per incident. If your VPN covers Gatepath, the system
+  won't let it bind, so Gatepath refuses to load the portal and tells you why.
+  The fix is to exclude Gatepath in your VPN app's split-tunnelling. That
+  puts Gatepath's own connectivity probe outside the VPN, and strict Private
+  DNS can still block portals reached by hostname.
+- **Linux desktop, native helper:** the Wi-Fi radio is moved into its own
+  network namespace and the sign-in window runs inside it. This is proven on
+  virtual radios only; a run on a physical Wi-Fi card is still pending.
+- **Linux desktop, Flatpak:** it cannot bind portal traffic to the Wi-Fi
+  interface. It warns you when a VPN is active and, under a full-tunnel VPN,
+  the portal may not load. Use the native helper if you need the guarantee.
+- The portal page can still run its own trackers and navigate off-domain.
+  Gatepath logs both and does not block them.
+- Secured (WPA2/WPA3) captive Wi-Fi is not supported on the desktop.
 
 The long version, including the trade-offs and the "isn't this more attack
 surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
