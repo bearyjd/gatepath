@@ -1,72 +1,172 @@
-"""Guard: the Stage 2 NetworkManager MAC-pin writer is UNREACHABLE from the app.
+"""Guard: the Stage 2 NetworkManager MAC-pin code is UNREACHABLE from the app.
 
 Until the real-NM / real-hardware gates in ``docs/BLOCKERS.md`` are met, no
-code path in the app or window may construct or call the writer, its
-transport, recovery or session, and nothing in the UI may read the opt-in
-setting. Wiring any of them in must fail this test and be a deliberate,
-reviewed change.
+other ``gatepath`` module may import, name or construct any Stage 2 module,
+and nothing may read the opt-in settings. Wiring any of it in must fail this
+test and be a deliberate, reviewed change.
+
+Two layers:
+
+* an AST scan of EVERY ``gatepath/**/*.py`` outside the Stage 2 set:
+  imports at any level (including inside functions), string literals passed
+  anywhere (``importlib.import_module("...")``, ``__import__``, ``getattr``),
+  and identifiers. Only docstrings (and comments, which the AST drops) may
+  mention the names;
+* a runtime check that importing every other importable module leaves every
+  Stage 2 module out of ``sys.modules``.
 """
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from gatepath.app_settings import AppSettings
 
 _DESKTOP = Path(__file__).resolve().parent.parent
 _PKG = _DESKTOP / "gatepath"
 
-_WRITER_MODULES = (
-    "gatepath.nm_profile_pin",
-    "gatepath.nm_gio_transport",
-    "gatepath.mac_pin_recovery",
-    "gatepath.mac_pin_session",
-    "gatepath.mac_pin_journal",
-)
-_FORBIDDEN_NAMES = (
+STAGE2_MODULES = frozenset({
     "nm_profile_pin",
     "nm_gio_transport",
-    "mac_pin_recovery",
     "mac_pin_session",
+    "mac_pin_recovery",
     "mac_pin_journal",
+    "mac_pin_policy",
+    "app_settings",
+})
+_FORBIDDEN = STAGE2_MODULES | {
     "NMProfilePinner",
     "GioNMTransport",
-    "Update2",
+    "AppSettings",
     "mac_pin_enabled",
     "mac_pin_allow_unset_policy",
-    "app_settings",
+}
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    ids = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                ids.add(id(body[0].value))
+    return ids
+
+
+def _hits_in_text(text: str) -> set[str]:
+    return {name for name in _FORBIDDEN if name in text}
+
+
+def _node_texts(node: ast.AST, docstrings: set[int]) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names] + [a.asname or "" for a in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [node.module or ""] + [a.name for a in node.names] + [a.asname or "" for a in node.names]
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+        return [node.value]
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, ast.keyword):
+        return [node.arg or ""]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    return []
+
+
+def forbidden_references(source: str) -> set[str]:
+    """Every Stage 2 name the source references outside docstrings/comments."""
+    tree = ast.parse(source)
+    docstrings = _docstring_nodes(tree)
+    hits: set[str] = set()
+    for node in ast.walk(tree):
+        for text in _node_texts(node, docstrings):
+            hits |= _hits_in_text(text)
+    return hits
+
+
+def _scanned_files() -> list[Path]:
+    return sorted(p for p in _PKG.rglob("*.py") if p.stem not in STAGE2_MODULES)
+
+
+# ── the scanner itself ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import gatepath.nm_profile_pin\n",
+        "from gatepath import mac_pin_session\n",
+        "from .mac_pin_recovery import recover\n",
+        "def f():\n    from gatepath.nm_gio_transport import GioNMTransport\n",
+        "import importlib\nm = importlib.import_module('gatepath.mac_pin_journal')\n",
+        "m = __import__('gatepath.mac_pin_policy')\n",
+        "x = getattr(settings, 'mac_pin_enabled')\n",
+        "x = settings.mac_pin_allow_unset_policy\n",
+        "x = AppSettings()\n",
+        "def f(**kw):\n    return g(mac_pin_enabled=True)\n",
+        "name = 'gatepath.' + 'app_settings'\n",
+    ],
 )
+def test_scanner_catches(source: str) -> None:
+    assert forbidden_references(source)
 
 
-def test_importing_app_does_not_import_the_writer() -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        '"""Mentions nm_profile_pin in the module docstring only."""\n',
+        "def f():\n    '''See mac_pin_session.'''\n    return 1\n",
+        "# import gatepath.nm_profile_pin\nx = 1\n",
+        "from gatepath.mac_handoff import take_snapshot\n",
+    ],
+)
+def test_scanner_allows_docstrings_comments_and_other_modules(source: str) -> None:
+    assert forbidden_references(source) == set()
+
+
+# ── the guard ──────────────────────────────────────────────────────────────
+
+
+def test_scan_covers_the_whole_package() -> None:
+    names = {p.relative_to(_PKG).as_posix() for p in _scanned_files()}
+    for expected in ("app.py", "window.py", "session_controller.py", "desktop_isolation.py",
+                     "mac_handoff.py", "portal_monitor.py", "ui/diagnosis_panel.py"):
+        assert expected in names
+    assert any(n.startswith("diag/") for n in names)
+    assert not names & {f"{m}.py" for m in STAGE2_MODULES}
+
+
+def test_no_other_module_references_stage2() -> None:
+    hits = {
+        p.relative_to(_DESKTOP).as_posix(): sorted(forbidden_references(p.read_text(encoding="utf-8")))
+        for p in _scanned_files()
+    }
+    assert {k: v for k, v in hits.items() if v} == {}
+
+
+def test_importing_every_other_module_never_loads_stage2() -> None:
+    modules = [
+        "gatepath." + ".".join(p.relative_to(_PKG).with_suffix("").parts)
+        for p in _scanned_files()
+    ]
     code = (
-        "import sys, importlib; importlib.import_module('gatepath.app'); "
-        f"bad = [m for m in {_WRITER_MODULES!r} if m in sys.modules]; "
-        "print(bad); sys.exit(1 if bad else 0)"
+        "import importlib, sys\n"
+        f"for m in {modules!r}:\n"
+        "    try:\n        importlib.import_module(m.removesuffix('.__init__'))\n"
+        "    except ImportError:\n        pass\n"
+        f"bad = sorted(m for m in sys.modules if m.rpartition('.')[2] in {sorted(STAGE2_MODULES)!r})\n"
+        "print(bad); sys.exit(1 if bad else 0)\n"
     )
     env = {"PYTHONPATH": f"{_DESKTOP}:{_DESKTOP.parent}", "PATH": "/usr/bin:/bin"}
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20, env=env)
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=60, env=env)
     assert result.returncode == 0, result.stdout.decode() + result.stderr.decode()
-
-
-def _sources_that_reach_the_ui() -> list[Path]:
-    """app.py, window.py and the ui/ package (window.py needs gi to import, so
-    a source scan is the guard that also covers it)."""
-    return [_PKG / "app.py", _PKG / "window.py", _PKG / "__main__.py"] + sorted(
-        (_PKG / "ui").rglob("*.py")
-    )
-
-
-def test_app_window_and_ui_never_name_the_writer_or_the_setting() -> None:
-    hits = [
-        f"{path.relative_to(_DESKTOP)}: {name}"
-        for path in _sources_that_reach_the_ui()
-        for name in _FORBIDDEN_NAMES
-        if name in path.read_text(encoding="utf-8")
-    ]
-    assert hits == []
 
 
 def test_setting_defaults_off() -> None:
