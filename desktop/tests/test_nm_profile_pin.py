@@ -542,3 +542,35 @@ def test_revert_of_a_pin_saved_to_disk_is_reported_not_edited(caplog: pytest.Log
     assert result.observed is Observed.PIN
     assert len(t.updates) == before
     assert caplog.records and MAC not in caplog.text and MAC_NM not in caplog.text
+
+
+def test_original_assigned_with_a_foreign_legacy_cloned_mac_is_other() -> None:
+    from gatepath.nm_profile_pin import Observed
+
+    t = FakeTransport()
+    t.settings["802-11-wireless"]["cloned-mac-address"] = Opaque(b"\x02\x00\x5e\x10\x00\x99")
+    result = NMProfilePinner(t).revert("/settings/1", lambda v: v == MAC, "random")
+    assert result.observed is Observed.OTHER
+
+
+def test_every_revert_rereads_before_its_update2() -> None:
+    class Counting(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.trace: list[str] = []
+
+        def get_settings(self, path: str) -> dict:
+            self.trace.append("read")
+            return super().get_settings(path)
+
+        def update2(self, path: str, settings: dict, flags: int) -> None:
+            self.trace.append("write")
+            super().update2(path, settings, flags)
+
+    t = Counting()
+    pinner = NMProfilePinner(t)
+    pinner.pin(pinner.read_source("wlan0").source)
+    t.trace.clear()
+    pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    pinner.revert("/settings/1", lambda v: v == MAC, "random")
+    assert t.trace == ["read", "write", "read"]

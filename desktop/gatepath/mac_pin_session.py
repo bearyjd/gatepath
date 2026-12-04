@@ -32,7 +32,7 @@ The caller has already read the device while ACTIVATED (before setup) and
    :py:data:`MAX_REVERT_ATTEMPTS` inconclusive reverts the session gives up
    and leaves the journal entry to startup recovery.
 5. Shutdown emits ``DISENGAGE`` exactly once if setup succeeded and nothing
-   disengaged yet (disengaging an already torn-down netns returns a typed
+   disengaged yet; a ``SETUP_OK`` that arrives after shutdown emits it then (disengaging an already torn-down netns returns a typed
    refusal and is harmless). It never sends a second ``REVERT`` while one is
    in flight.
 
@@ -261,6 +261,9 @@ def _on_sequence(session: PinSession, event: Event) -> Optional[Transition]:
 
 def step(session: PinSession, event: Event, now: float) -> Transition:
     """Apply one event. Returns the new session and the actions to run, in order."""
+    if event is Event.SETUP_OK and session.phase is Phase.ENDED and not session.setup_done:
+        # Setup completed after shutdown: the netns is up and must come down once.
+        return _with(session, Action.DISENGAGE, setup_done=True, disengaged=True)
     if session.finished or event is Event.HANDOFF_UNKNOWN:
         return session, ()
     if event is Event.APP_SHUTDOWN:

@@ -13,6 +13,11 @@ profile, through ``Settings.Connection.Update2`` with flags
   reassociates or otherwise touches the link on an in-memory Update2 that
   changes the MAC setting is UNVERIFIED (``docs/BLOCKERS.md``).
 
+Every revert re-reads the profile before its full-profile Update2; none is
+built from an earlier snapshot. A revert's own Update2 can still be pending
+when it times out, and land later over whatever happened in between; the
+session treats that revert as inconclusive and retries.
+
 Compare-and-revert is not atomic: NM has no version token, so an edit another
 client makes to ANY field of the profile between our ``GetSettings`` and the
 full-profile ``Update2`` is overwritten. NM offers no way to close that window.

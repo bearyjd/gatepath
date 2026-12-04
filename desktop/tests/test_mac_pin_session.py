@@ -323,3 +323,11 @@ def test_pin_persisted_warns_and_keeps_the_journal() -> None:
 
 def test_revert_event_maps_persisted() -> None:
     assert revert_event(RevertResult(RevertOutcome.PIN_PERSISTED, Observed.PIN)) is Event.REVERT_PERSISTED
+
+
+def test_setup_ok_arriving_after_shutdown_disengages_exactly_once() -> None:
+    session, _ = _run([Event.APP_SHUTDOWN])
+    session, actions = step(session, Event.SETUP_OK, T0)
+    assert actions == (Action.DISENGAGE,)
+    assert step(session, Event.SETUP_OK, T0)[1] == ()
+    assert step(session, Event.APP_SHUTDOWN, T0)[1] == ()
