@@ -14,15 +14,12 @@ import logging
 import threading
 from typing import Callable, Optional, Protocol, runtime_checkable
 
-from gatepath.nm_retrigger_gate import (  # noqa: F401 — re-exported API
+from gatepath.nm_retrigger_gate import (
     CaptiveReading,
     CaptiveState,
     Link,
-    NM_DEVICE_STATE_ACTIVATED,  # noqa: F401
-    NM_DEVICE_STATE_DISCONNECTED,  # noqa: F401
     NMRetriggerGate,
     NMTriggered,
-    Outcome,  # noqa: F401
     _UNKNOWN_READING,
 )
 
@@ -284,6 +281,40 @@ class DbusNMConnectivitySignals:
         return _DbusSubscription()
 
 
+class _SafeLookup:
+    """``lookup.read_captive_state()`` that never raises: a failure or a
+    wrong-shaped result is UNKNOWN (``None``), logged at WARNING once per
+    distinct failure."""
+
+    def __init__(self, lookup: "CaptiveInterfaceLookup") -> None:
+        self._lookup = lookup
+        self._warned: set[str] = set()
+
+    def read(self) -> Optional[CaptiveReading]:
+        try:
+            reading = self._lookup.read_captive_state()
+        except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
+            self._warn_once(f"{type(exc).__name__}: {exc}")
+            return None
+        if not isinstance(reading, CaptiveReading):
+            self._warn_once(f"unexpected result type {type(reading).__name__}")
+            return None
+        return reading
+
+    def _warn_once(self, failure: str) -> None:
+        if failure in self._warned:
+            logger.debug("NM captive lookup failed again: %s", failure)
+            return
+        self._warned.add(failure)
+        logger.warning("NM captive lookup failed: %s", failure)
+
+
+def _default_vpn_up() -> bool:
+    from gatepath import vpn_detector  # noqa: PLC0415
+
+    return bool(vpn_detector.detect_vpn_interfaces())
+
+
 def with_nm_portal_fallback(
     probe_fn: Callable[[], Optional[str]],
     lookup: "CaptiveInterfaceLookup",
@@ -295,61 +326,33 @@ def with_nm_portal_fallback(
 ) -> Callable[[], "Optional[str | NMTriggered]"]:
     """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict can also offer a window.
 
-    The HTTP probe runs in the host netns and follows the host's routes: behind
-    a full-tunnel VPN or kill switch it errors or reaches the internet (204),
-    so it reports no portal. The working assumption (hypothesis H1, NOT yet
-    validated on real hardware) is that NM's ``Ip4Connectivity`` for the Wi-Fi
-    device still says ``PORTAL`` in that situation. When the probe finds
-    nothing but *lookup* names a captive interface that *gate* allows (see
-    :py:class:`NMRetriggerGate`), report *fallback_url* as an
-    :py:class:`NMTriggered`.
+    Behind a full-tunnel VPN or kill switch the HTTP probe (host routes) errors
+    or reaches the internet, so it reports no portal. Working assumption
+    (hypothesis H1, NOT yet validated on real hardware): NM's
+    ``Ip4Connectivity`` for the Wi-Fi device still says ``PORTAL``. When the
+    probe finds nothing but *lookup* names a captive interface that *gate*
+    allows, report *fallback_url* as an :py:class:`NMTriggered`.
 
-    Order of checks, cheapest first, so nothing touches D-Bus unnecessarily:
-    a live session (also noted on the gate for its cooldown), then a VPN
-    (*vpn_active*, default ``vpn_detector.detect_vpn_interfaces``; without one
-    the probe is trustworthy and the NM trigger must not widen detection),
-    then the NM lookup. A lookup exception or a wrong-shaped result is treated
-    as UNKNOWN and logged at WARNING once per distinct failure. A probe URL
-    always wins and suppresses the interface so NM's stale PORTAL does not
+    Checks run cheapest first so nothing touches D-Bus needlessly: a live
+    session (noted on the gate for its cooldown), then a VPN (*vpn_active*,
+    default ``detect_vpn_interfaces``; without one the probe is trustworthy
+    and the NM trigger must not widen detection), then the NM lookup. A probe
+    URL always wins and suppresses the interface so NM's stale PORTAL does not
     offer a second window afterwards.
     """
     gate = gate or NMRetriggerGate()
-    warned: set[str] = set()
-
-    def _warn_once(failure: str) -> None:
-        if failure in warned:
-            logger.debug("NM captive lookup failed again: %s", failure)
-            return
-        warned.add(failure)
-        logger.warning("NM captive lookup failed: %s", failure)
-
-    def _vpn_up() -> bool:
-        if vpn_active is not None:
-            return vpn_active()
-        from gatepath import vpn_detector  # noqa: PLC0415
-
-        return bool(vpn_detector.detect_vpn_interfaces())
-
-    def _read() -> Optional[CaptiveReading]:
-        try:
-            reading = lookup.read_captive_state()
-        except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
-            _warn_once(f"{type(exc).__name__}: {exc}")
-            return None
-        if not isinstance(reading, CaptiveReading):
-            _warn_once(f"unexpected result type {type(reading).__name__}")
-            return None
-        return reading
+    safe = _SafeLookup(lookup)
+    vpn_up = vpn_active or _default_vpn_up
 
     def _probe() -> "Optional[str | NMTriggered]":
         url = probe_fn()
         if is_session_active():
             gate.note_session_active()
             return url
-        if not _vpn_up():
+        if not vpn_up():
             gate.vpn_down()
             return url
-        reading = _read()
+        reading = safe.read()
         if reading is None:
             return url
         if url is not None:

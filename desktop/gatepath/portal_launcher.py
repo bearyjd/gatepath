@@ -22,10 +22,11 @@ detected across successive 30s polls must open **exactly once**. A second
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
-from gatepath.nm_retrigger_gate import NMTriggered, Outcome
+from gatepath.nm_retrigger_gate import NMTriggered, Outcome, OutcomeReport
 from gatepath.portal_session import (
     PortalPhase,
     PortalSession,
@@ -153,22 +154,7 @@ class PortalLauncher:
         context, builds the ACTIVE session, then schedules ``open_portal`` on
         the main loop (re-checking the guard there, since a probe-path session
         can start in between)."""
-        nm_triggered = trigger is not None
-        callbacks = {
-            Outcome.OPENED: self._on_opened,
-            Outcome.DECLINED: self._on_declined,
-            Outcome.SKIPPED: self._on_skipped,
-        }
-        reported: list[Outcome] = []
-
-        def report(outcome: Outcome) -> None:
-            if trigger is None or reported:
-                return
-            reported.append(outcome)
-            callback = callbacks[outcome]
-            if callback is not None:
-                callback(trigger.offer_id)
-
+        report = self._reporter(trigger)
         try:
             if self._is_session_active():
                 logger.info(
@@ -176,50 +162,91 @@ class PortalLauncher:
                 )
                 report(Outcome.SKIPPED)
                 return
-
-            try:
-                vpn_labels = self._detect_vpn()
-            except Exception:  # noqa: BLE001 — VPN detection is best-effort.
-                logger.warning(
-                    "portal_launcher: VPN detection failed; proceeding with none",
-                    exc_info=True,
-                )
-                vpn_labels = []
-
-            session = build_detected_session(portal_url, vpn_labels=vpn_labels)
+            session = self._build_session(portal_url)
             if session is None:
-                logger.warning(
-                    "portal_launcher: could not build session for %s", portal_url
-                )
                 report(Outcome.DECLINED)
                 return
-
-            dispatch = self._resolve_dispatch()
-
-            def _open_on_main_loop() -> bool:
-                # Returns False so GLib.idle_add runs it exactly once.
-                if not nm_triggered:
-                    self._open_portal(portal_url, session)
-                    return False
-                if self._is_session_active():
-                    report(Outcome.SKIPPED)
-                    return False
-                try:
-                    self._open_portal(
-                        portal_url,
-                        session,
-                        nm_triggered=True,
-                        report=report,
-                        nm_interface=trigger.interface if trigger else None,
-                    )
-                except Exception:  # noqa: BLE001 — never re-raise into GLib.
-                    logger.exception(
-                        "portal_launcher: NM-triggered open failed for %s", portal_url
-                    )
-                    report(Outcome.DECLINED)
-                return False
-
-            dispatch(_open_on_main_loop)
+            self._resolve_dispatch()(self._opener(portal_url, session, trigger, report))
         except Exception:  # noqa: BLE001 — must not escape the monitor thread.
             logger.exception("portal_launcher: detection failed for %s", portal_url)
+            report(Outcome.DECLINED)
+
+    def _reporter(self, trigger: Optional[NMTriggered]) -> OutcomeReport:
+        """A report callable that resolves the offer at most once; the guard is
+        taken under a lock because the click path, the timeout and an error
+        path can race for it."""
+        callbacks = {
+            Outcome.OPENED: self._on_opened,
+            Outcome.DECLINED: self._on_declined,
+            Outcome.SKIPPED: self._on_skipped,
+        }
+        lock = threading.Lock()
+        reported: list[Outcome] = []
+
+        def report(outcome: Outcome) -> None:
+            if trigger is None:
+                return
+            with lock:
+                if reported:
+                    return
+                reported.append(outcome)
+            callback = callbacks[outcome]
+            if callback is not None:
+                callback(trigger.offer_id)
+
+        return report
+
+    def _build_session(self, portal_url: str) -> Optional[PortalSession]:
+        try:
+            vpn_labels = self._detect_vpn()
+        except Exception:  # noqa: BLE001 — VPN detection is best-effort.
+            logger.warning(
+                "portal_launcher: VPN detection failed; proceeding with none",
+                exc_info=True,
+            )
+            vpn_labels = []
+        session = build_detected_session(portal_url, vpn_labels=vpn_labels)
+        if session is None:
+            logger.warning("portal_launcher: could not build session for %s", portal_url)
+        return session
+
+    def _opener(
+        self,
+        portal_url: str,
+        session: PortalSession,
+        trigger: Optional[NMTriggered],
+        report: OutcomeReport,
+    ) -> Callable[[], bool]:
+        """The main-loop callback (returns False so GLib.idle_add runs it once)."""
+
+        def open_on_main_loop() -> bool:
+            if trigger is None:
+                self._open_portal(portal_url, session)
+            elif self._is_session_active():
+                report(Outcome.SKIPPED)
+            else:
+                self._open_nm(portal_url, session, trigger, report)
+            return False
+
+        return open_on_main_loop
+
+    def _open_nm(
+        self,
+        portal_url: str,
+        session: PortalSession,
+        trigger: NMTriggered,
+        report: OutcomeReport,
+    ) -> None:
+        try:
+            self._open_portal(
+                portal_url,
+                session,
+                nm_triggered=True,
+                report=report,
+                nm_interface=trigger.interface,
+            )
+        except Exception:  # noqa: BLE001 — never re-raise into GLib.
+            logger.exception(
+                "portal_launcher: NM-triggered open failed for %s", portal_url
+            )
             report(Outcome.DECLINED)

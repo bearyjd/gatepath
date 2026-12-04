@@ -693,12 +693,31 @@ only in debug builds and is stripped from release, like every other
   clear it by faking `FULL`. A probe-path session racing an offer, or an offer whose
   VPN or NM `PORTAL` verdict is gone when the user clicks, is skipped: not a decline,
   no budget spent, and a neutral notice ("The sign-in page is no longer detected.")
-  is shown instead of the VPN warning. **Hard cap: at most 4 NM-triggered attempts
-  (opened or declined) per rolling hour**, however often NM flaps; at the cap the
-  trigger is suppressed with one WARNING until an attempt ages out. Each attempt
-  that engages the helper needed a user click. Any exception on the click path is
-  logged, reported as a decline, and shown as the VPN warning; the in-flight mark is
-  never left to its 5-minute safety expiry.
+  is shown instead of the VPN warning. The check made at click time (VPN still up,
+  NM still naming the *offered* interface, which is the one engaged) does blocking
+  D-Bus and VPN work, so it runs on a worker thread with a 5 s timeout; a timeout
+  counts as skipped. **Hard cap: at most 4 NM-triggered attempts (opened or
+  declined) per rolling hour**, however often NM flaps; at the cap the trigger is
+  suppressed with one WARNING until an attempt ages out. Each attempt that engages
+  the helper needed a user click.
+- **Exact bookkeeping:**
+  - A successful open (`consume`) resets the strike count of that interface and
+    connection and starts the 60 s cooldown. Strikes are keyed by (interface,
+    hashed connection), so declines on network A do not block network B on the same
+    interface; the hourly cap still bounds the total.
+  - The post-teardown cooldown starts when the session ends: the window reports the
+    close, which matters in event-driven mode where nothing observes the gate during
+    a session.
+  - Skipped offers (a session raced the offer, or the offer was no longer valid when
+    clicked) spend no budget and are not strikes. One that reaches the click still
+    required the user to click first.
+  - Re-arming needs two `FULL` readings at least 5 s apart, so a burst of
+    `StateChanged` signals cannot re-arm instantly.
+  - Every outcome is reported against its own offer id. Any exception on the click
+    path is logged, reported as a decline and shown as the VPN warning. The
+    in-flight mark is cleared by the offer's report; only if no report ever arrives
+    (for example the offer is dropped before the window sees it) does it fall back
+    to its 5-minute safety expiry.
 - **Audit field `vpn_warning_shown`:** `AUDIT_LOG_SCHEMA.md` defines it on desktop as
   `true` only if the VPN warning banner was actually shown, and not on the
   netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
