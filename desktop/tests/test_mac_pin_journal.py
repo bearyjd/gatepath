@@ -167,3 +167,53 @@ def test_journal_path_uses_xdg_state_home(tmp_path: Path) -> None:
     assert journal_path({"HOME": str(tmp_path), "XDG_STATE_HOME": "rel"}) == (
         tmp_path / ".local" / "state" / "gatepath" / "mac-pins.json"
     )
+
+
+# ── entry cap and refusing to overwrite an unreadable journal ──────────────
+
+
+def test_too_many_entries_reads_as_empty(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import MAX_ENTRIES
+
+    raw = _valid_raw()
+    entries = []
+    for i in range(MAX_ENTRIES + 1):
+        entries.append(dict(raw, profile_uuid=f"3f2504e0-4f89-41d3-9a0c-{i:012x}"))
+    path = tmp_path / "j.json"
+    path.write_text(json.dumps({"version": 1, "entries": entries}))
+    assert load_journal(path) == Journal()
+
+
+def test_max_entries_is_small() -> None:
+    from gatepath.mac_pin_journal import MAX_ENTRIES
+
+    assert 1 <= MAX_ENTRIES <= 32
+
+
+def test_load_for_update_accepts_missing_and_valid(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import load_journal_for_update
+
+    assert load_journal_for_update(tmp_path / "none.json") == Journal()
+    journal = Journal().with_entry(_entry())
+    save_journal(journal, tmp_path / "j.json")
+    assert load_journal_for_update(tmp_path / "j.json") == journal
+
+
+@pytest.mark.parametrize("content", [b"{", b'{"version": 9, "entries": []}', b"x" * (300 * 1024)])
+def test_load_for_update_refuses_an_unreadable_journal(tmp_path: Path, content: bytes) -> None:
+    from gatepath.mac_pin_journal import JournalUnreadable, load_journal_for_update
+
+    path = tmp_path / "j.json"
+    path.write_bytes(content)
+    with pytest.raises(JournalUnreadable):
+        load_journal_for_update(path)
+    assert path.read_bytes() == content  # never overwritten
+
+
+def test_load_for_update_refuses_a_journal_with_a_bad_entry(tmp_path: Path) -> None:
+    from gatepath.mac_pin_journal import JournalUnreadable, load_journal_for_update
+
+    path = tmp_path / "j.json"
+    path.write_text(json.dumps({"version": 1, "entries": [_valid_raw(), {"profile_uuid": "x"}]}))
+    with pytest.raises(JournalUnreadable):
+        load_journal_for_update(path)

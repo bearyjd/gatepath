@@ -12,7 +12,9 @@ stored so recovery knows what to restore; it is restricted to the keywords a
 pin is ever allowed for (``random``, ``stable``) or unset, never an address.
 
 The file is untrusted input: anything that fails the schema is dropped and
-logged, and a corrupt file reads as an empty journal. Writes are atomic and
+logged; for recovery a corrupt file reads as an empty journal, but
+:py:func:`load_journal_for_update` refuses it so a pin never overwrites it.
+At most :py:data:`MAX_ENTRIES` entries are accepted. Writes are atomic and
 mode 0600. :py:class:`Journal` is immutable; updates return a new object.
 """
 
@@ -40,7 +42,9 @@ RESTORABLE_POLICIES = frozenset({"random", "stable"})
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SALT_RE = re.compile(r"[0-9a-f]{32}")
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
-_MAX_BYTES = 256 * 1024
+_MAX_BYTES = 64 * 1024
+#: At most one pin per Wi-Fi device can be live; anything longer is corrupt.
+MAX_ENTRIES = 16
 
 
 @dataclass(frozen=True)
@@ -137,42 +141,64 @@ def _parse_entry(raw: object) -> Optional[JournalEntry]:
     )
 
 
-def _parse(raw: object) -> Journal:
+class JournalUnreadable(Exception):
+    """The journal exists but could not be read or validated in full."""
+
+
+def _parse(raw: object) -> tuple[Journal, Optional[str]]:
+    """The valid entries, plus a description of any problem (None if clean)."""
     if not isinstance(raw, dict) or raw.get("version") != SCHEMA_VERSION:
-        logger.warning("MAC pin journal: unknown schema; treating as empty")
-        return Journal()
+        return Journal(), "unknown schema"
     items = raw.get("entries")
     if not isinstance(items, list):
-        logger.warning("MAC pin journal: entries missing; treating as empty")
-        return Journal()
+        return Journal(), "entries missing"
+    if len(items) > MAX_ENTRIES:
+        return Journal(), "too many entries"
     journal = Journal()
+    problem = None
     for item in items:
         entry = _parse_entry(item)
         if entry is None:
-            logger.warning("MAC pin journal: dropping a malformed entry")
+            problem = "malformed entry dropped"
             continue
         journal = journal.with_entry(entry)
-    return journal
+    return journal, problem
 
 
-def load_journal(path: Path) -> Journal:
-    """Read and validate. Never raises; anything wrong reads as empty."""
+def _load(path: Path) -> tuple[Journal, Optional[str]]:
     try:
         data = read_private_file(path, _MAX_BYTES)
     except OSError as exc:
-        logger.warning("MAC pin journal unreadable (%s); treating as empty", type(exc).__name__)
-        return Journal()
+        return Journal(), f"unreadable ({type(exc).__name__})"
     if data is None:
-        return Journal()
+        return Journal(), None
     if len(data) > _MAX_BYTES:
-        logger.warning("MAC pin journal too large; treating as empty")
-        return Journal()
+        return Journal(), "too large"
     try:
         raw = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        logger.warning("MAC pin journal is not valid JSON; treating as empty")
-        return Journal()
+        return Journal(), "not valid JSON"
     return _parse(raw)
+
+
+def load_journal(path: Path) -> Journal:
+    """Read and validate for recovery. Never raises: whatever is valid is
+    returned (possibly nothing) and any problem is logged."""
+    journal, problem = _load(path)
+    if problem is not None:
+        logger.warning("MAC pin journal: %s; using %d valid entries", problem, len(journal.entries))
+    return journal
+
+
+def load_journal_for_update(path: Path) -> Journal:
+    """Read before adding an entry. Raises :py:class:`JournalUnreadable`
+    instead of returning a partial journal, so an unreadable file (which may
+    hold the only record of an earlier leaked pin) is never overwritten. The
+    caller then reports ``JOURNAL_FAILED`` and does not pin."""
+    journal, problem = _load(path)
+    if problem is not None:
+        raise JournalUnreadable(problem)
+    return journal
 
 
 def save_journal(journal: Journal, path: Path) -> None:
