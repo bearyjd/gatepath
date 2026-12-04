@@ -43,6 +43,14 @@ RUN_SH = Path(
         str(REPO_ROOT / "tests" / "e2e-hwsim" / "run.sh"),
     )
 )
+# run.sh sources lib.sh from its own directory; a copy without it would lose
+# `die` and keep running past the root check, past what the shims cover. Fail
+# loudly at import instead of running anything.
+if not (RUN_SH.parent / "lib.sh").is_file():
+    raise RuntimeError(
+        f"{RUN_SH}: lib.sh must sit next to the run.sh under test "
+        "(copy the whole tests/e2e-hwsim directory)"
+    )
 
 # Commands run.sh's teardown could use to touch the host. Every one is shimmed
 # in _run so no test here can ever restart polkit, remount /usr, etc.
