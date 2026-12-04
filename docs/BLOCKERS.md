@@ -53,13 +53,26 @@ Gates before any code path may call it:
    - the polkit action and default that apply to a user session calling
      `Update2` on a system profile;
    - whether the `NO_REAPPLY` flag (which only stops zone and metered reapply)
-     keeps the live link untouched when the MAC setting changes in memory.
+     keeps the live link untouched when the MAC setting changes in memory;
+   - the in-flight `Update2` race: whether, and for how long, an `Update2`
+     whose client call timed out (5 s) can still be applied later. The design
+     treats such a pin as **possibly pinned**, never "never pinned", and keeps
+     reverting it (bounded retries, then startup recovery); real NM timing
+     decides whether the retries are enough.
 5. Before wiring, the portal's transient unit must not be able to write
    `~/.config/gatepath` or `~/.local/state/gatepath` (for example
    `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
    `spawn.rs`). Today it runs as the user with full home access, so a
    compromised portal process could turn the setting on or plant journal
    entries. This is a Rust helper change and is not part of this work.
+6. Before wiring, the journal needs an advisory lock (`fcntl.flock`) held for
+   every read-modify-write and for the pin's lifetime, and recovery must skip
+   entries whose lock is held. Without it two Gatepath instances of the same
+   user (two logins on separate session buses) share the journal, and one
+   instance's startup recovery would revert the other's live pin.
+7. The NM calls block (5 s timeout each, about ten per read); the wiring must
+   run them in a worker thread with an overall time bound, never on the GTK
+   main loop.
 
 How long a leftover pin lasts: until the next successful revert, the next app
 start (journal recovery runs only then), or a reboot. Turning the setting off

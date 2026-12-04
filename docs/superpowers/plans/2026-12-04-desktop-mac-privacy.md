@@ -115,10 +115,14 @@ default False).
    - A journal failure skips the pin.
    - A pin that definitely did not apply clears the entry.
    - A pin whose `Update2` raised (error, timeout or lost reply) is
-     AMBIGUOUS: NM may have applied it. The entry is kept and a
-     compare-and-revert runs before launch. The entry is cleared only once the
-     revert reports the value restored or never pinned; if the revert fails,
-     the session continues as pinned.
+     AMBIGUOUS: the profile is **possibly pinned**, now or later. NM
+     authorises `Update2` asynchronously (polkit), so a request the client
+     timed out on can still be pending and land after the compare-and-revert
+     has looked. The entry is kept and a compare-and-revert runs before
+     launch. The entry is cleared only if that revert found our value and
+     restored it, or found a third party's value. If it saw the original
+     value or failed, the result is inconclusive: the pin stays owed (never
+     treated as "never pinned") and the revert triggers below run it again.
    - Unpinned, the portal still launches and the Stage 1 warning applies.
    - A launch refusal reverts the pin, then disengages.
 
@@ -168,11 +172,18 @@ default False).
    - the device is ACTIVATED again on the pinned UUID;
    - a different profile activates;
    - a bounded timeout (`PIN_MAX_SECONDS` = 15 min, injectable clock);
-   - app shutdown (which also disengages once setup succeeded).
+   - app shutdown.
 
-   The timeout counts from the pin. The journal entry is cleared only after a
-   revert reports the value restored or already changed; a failed revert
-   leaves it for startup recovery.
+   The timeout counts from the pin. An inconclusive revert (saw the original
+   value, or failed) is retried every 30 s, at most 5 times in total; after
+   that the entry is left for startup recovery. The journal entry is cleared
+   only after a revert that found and restored our value, or found a third
+   party's value. The netns is tracked separately: a launch refusal
+   disengages even if the deadline revert already ran, and shutdown sends
+   `DISENGAGE` exactly once if setup succeeded and nothing disengaged yet. A
+   shutdown while a revert is in flight does not send a second `REVERT`.
+   Every `PIN` and `REVERT` must yield exactly one result event; the state
+   machine has no timeout of its own for a missing result.
 
    NEVER on the 20 s "unknown" handoff result: NM may still reconnect after it.
 6. **Refusals** (`PinReason`, exhaustive):
