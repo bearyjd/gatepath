@@ -63,7 +63,7 @@ android/
 ├── gradlew / gradlew.bat     Wrapper scripts
 ├── run-jvm-tests.sh          JVM-only test driver
 └── app/
-    ├── build.gradle.kts      App 1.2.0: minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
+    ├── build.gradle.kts      App 1.2.1: minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
     ├── proguard-rules.pro
     └── src/
         ├── main/

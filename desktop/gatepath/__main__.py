@@ -27,7 +27,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="gatepath 1.2.0",
+        version="gatepath 1.2.1",
     )
     parser.add_argument(
         "--log-level",

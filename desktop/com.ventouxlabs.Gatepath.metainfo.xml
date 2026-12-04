@@ -51,9 +51,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.2.1" date="2026-12-04">
+      <description>
+        <p>Metadata-only re-release with no code changes since 1.2.0. It corrects the 1.2.0 release text, which wrongly said the desktop was unchanged: the desktop app and host helper did change in 1.2.0 (see that release's notes).</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-04">
       <description>
-        <p>Android sign-in now detects a completed portal sign-in on its own and hands the network back to Android, with a step-by-step sign-in log you can export. Desktop is unchanged in this release.</p>
+        <p>Android sign-in now detects a completed portal sign-in on its own and hands the network back to Android, with a step-by-step sign-in log you can export.</p>
+        <p>Desktop and the host helper also changed: portal redirect addresses are now validated before the sign-in page loads, the helper only lets the session owner tear down a captive network namespace, a denied teardown is reported as unauthorised, the helper's dependencies are updated (url 2.5.9, RUSTSEC-2026-0592), and the native Fedora RPM now installs the complete desktop app.</p>
       </description>
     </release>
     <release version="1.1.0" date="2026-10-01">
