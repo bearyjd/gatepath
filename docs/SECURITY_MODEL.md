@@ -675,18 +675,36 @@ only in debug builds and is stripped from release, like every other
   expires after 120 s and counts as a decline. An NM-triggered open never falls back
   to an in-process WebView: if the helper is unavailable or refuses it shows the VPN
   banner and stops.
-- **NM trigger bounds (exact):** one offer in flight at a time; after a window opens
-  the interface is spent until NM reports that device `FULL` (connectivity 4) on two
-  consecutive checks (UNKNOWN, NONE, LIMITED, an unreachable NM, or an absent device,
-  e.g. the Wi-Fi device moved into the helper's netns, never re-arm and reset the
-  streak); no offer within 60 s after a session was last seen active or an open; a
-  dismissed or refused offer starts a 300 s cooldown (global, because a refusal is
-  usually systemic: helper or policy) and 3 consecutive declines in one episode stop
-  that interface until it re-arms (one WARNING); a probe-path session racing an offer
-  is skipped and is not a decline. **Hard cap: at most 4 NM-triggered attempts
-  (opened or declined) per rolling hour, and at most 3 per captive episode**, however
-  often NM flaps; at that cap the trigger is suppressed with one WARNING until an
-  attempt ages out. Each attempt that engages the helper needed a user click.
+- **NM trigger bounds (exact):** one offer in flight at a time; every outcome is
+  bound to its own offer id, so a late report cannot clear a newer offer. After a
+  window opens the interface is spent. A spent interface is released when any of:
+  NM reads that device `FULL` (connectivity 4) on two consecutive checks (UNKNOWN,
+  NONE, LIMITED, an unreachable NM or an absent device, e.g. the Wi-Fi device moved
+  into the helper's netns, never count and reset the streak); its active connection
+  changes (a hash of the connection UUID is compared; neither the UUID nor the SSID
+  is logged); the device goes `DISCONNECTED` then `ACTIVATED`; the VPN goes away
+  (so a later captive network B on the same interface is offered); or 30 minutes
+  pass, so event-driven mode, which only checks on global state changes, cannot
+  latch an interface forever. None of this bypasses the limits below. No offer within
+  60 s after a session was last seen active or an open; a dismissed or refused offer
+  starts a 300 s cooldown (global, because a refusal is usually systemic: helper or
+  policy); 3 declines for one interface within the rolling hour stop that interface
+  (one WARNING), and re-arming does **not** reset that count, so a network cannot
+  clear it by faking `FULL`. A probe-path session racing an offer, or an offer whose
+  VPN or NM `PORTAL` verdict is gone when the user clicks, is skipped: not a decline,
+  no budget spent, and a neutral notice ("The sign-in page is no longer detected.")
+  is shown instead of the VPN warning. **Hard cap: at most 4 NM-triggered attempts
+  (opened or declined) per rolling hour**, however often NM flaps; at the cap the
+  trigger is suppressed with one WARNING until an attempt ages out. Each attempt
+  that engages the helper needed a user click. Any exception on the click path is
+  logged, reported as a decline, and shown as the VPN warning; the in-flight mark is
+  never left to its 5-minute safety expiry.
+- **Audit field `vpn_warning_shown`:** `AUDIT_LOG_SCHEMA.md` defines it on desktop as
+  `true` only if the VPN warning banner was actually shown, and not on the
+  netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
+  so a session opened from an accepted NM prompt on the helper path records
+  `vpn_warning_shown=false`, consistent with every other helper-path session. The
+  fact that the session was NM-triggered is not recorded in the audit entry.
   **Without the helper (including Flatpak-only installs) a full-tunnel VPN or kill
   switch can still hide the portal from detection entirely.**
 - **Unvalidated hypothesis H1 (both halves):** this trigger works only if (1) NM
