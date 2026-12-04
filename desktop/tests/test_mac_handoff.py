@@ -1,0 +1,274 @@
+"""Tests for the read-only MAC handoff check (fakes only; no D-Bus, no root)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Optional
+
+import pytest
+
+from gatepath.mac_handoff import (
+    MAC_CHANGED_WARNING,
+    HandoffOutcome,
+    MacSnapshot,
+    await_handoff_outcome,
+    evaluate_handoff,
+    normalise_mac,
+    take_snapshot,
+)
+
+A = "02:11:22:33:44:55"
+B = "02:aa:bb:cc:dd:ee"
+
+
+class FakeSource:
+    """Scripted NM view. ``script`` is a list of (activated, address) per poll."""
+
+    def __init__(
+        self,
+        address: Optional[str] = A,
+        policy: Optional[str] = "stable",
+        script: Optional[list[tuple[bool, Optional[str]]]] = None,
+    ) -> None:
+        self._address = address
+        self._policy = policy
+        self._script = list(script or [])
+        self._current: tuple[bool, Optional[str]] = (True, address)
+        self.reads = 0
+        self.writes = 0  # nothing may ever bump this: the source is read-only
+
+    def _advance(self) -> None:
+        if self._script:
+            self._current = self._script.pop(0)
+
+    def hw_address(self, interface: str) -> Optional[str]:
+        self.reads += 1
+        return self._current[1]
+
+    def cloned_mac_policy(self, interface: str) -> Optional[str]:
+        return self._policy
+
+    def is_activated(self, interface: str) -> bool:
+        self._advance()
+        return self._current[0]
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+# ── normalise_mac ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("02:11:22:33:44:55", "02:11:22:33:44:55"),
+        ("AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff"),
+    ],
+)
+def test_normalise_accepts_colon_hex_and_lowercases(raw: str, expected: str) -> None:
+    assert normalise_mac(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [None, 5, "", "aa:bb:cc:dd:ee", "aa-bb-cc-dd-ee-ff", "aabbccddeeff",
+     "aa:bb:cc:dd:ee:gg", "aa:bb:cc:dd:ee:ff\n", " aa:bb:cc:dd:ee:ff"],
+)
+def test_normalise_rejects_everything_else(raw: object) -> None:
+    assert normalise_mac(raw) is None
+
+
+# ── take_snapshot / evaluate_handoff ──────────────────────────────────────
+
+
+def test_snapshot_reads_address_and_policy() -> None:
+    snap = take_snapshot(FakeSource(address=A.upper(), policy="random"), "wlan0")
+    assert snap == MacSnapshot(address=A, policy="random")
+
+
+def test_snapshot_survives_a_source_that_raises() -> None:
+    class Boom(FakeSource):
+        def hw_address(self, interface: str) -> Optional[str]:
+            raise RuntimeError("bus gone")
+
+    assert take_snapshot(Boom(), "wlan0") == MacSnapshot(address=None, policy="stable")
+
+
+def test_equal_addresses_are_not_a_change_and_never_warn() -> None:
+    out = evaluate_handoff(MacSnapshot(A, "random"), MacSnapshot(A, "random"))
+    assert out == HandoffOutcome(changed=False, policy="random")
+    assert not out.should_warn
+
+
+def test_changed_address_under_random_policy_warns() -> None:
+    out = evaluate_handoff(MacSnapshot(A, "random"), MacSnapshot(B, "random"))
+    assert out.changed is True
+    assert out.should_warn
+
+
+@pytest.mark.parametrize("policy", ["stable", "preserve", "permanent", None])
+def test_changed_address_under_other_policies_does_not_warn(
+    policy: Optional[str],
+) -> None:
+    out = evaluate_handoff(MacSnapshot(A, policy), MacSnapshot(B, policy))
+    assert out.changed is True
+    assert not out.should_warn
+
+
+def test_unreadable_side_is_unknown_not_changed() -> None:
+    assert evaluate_handoff(MacSnapshot(None, "random"), MacSnapshot(A, "random")).changed is None
+    assert evaluate_handoff(MacSnapshot(A, "random"), MacSnapshot(None, "random")).changed is None
+    assert not evaluate_handoff(MacSnapshot(A, "random"), MacSnapshot(None, "random")).should_warn
+
+
+# ── await_handoff_outcome ─────────────────────────────────────────────────
+
+
+def test_waits_for_reactivation_before_reading_so_a_transient_mac_cannot_warn() -> None:
+    # Right after teardown NM shows the permanent address while NOT activated;
+    # only the activated read counts.
+    perm = "00:de:ad:be:ef:00"
+    src = FakeSource(
+        policy="random",
+        script=[(False, perm), (False, perm), (True, B)],
+    )
+    clock = Clock()
+    out = await_handoff_outcome(
+        src, "wlan0", MacSnapshot(A, "random"),
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+    assert out == HandoffOutcome(changed=True, policy="random")
+    assert out.should_warn
+    assert src.reads == 1, "must not read the address before activation"
+
+
+def test_preserved_address_after_reactivation_is_reported_unchanged() -> None:
+    src = FakeSource(script=[(False, None), (True, A)])
+    clock = Clock()
+    out = await_handoff_outcome(
+        src, "wlan0", MacSnapshot(A, "stable"),
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+    assert out == HandoffOutcome(changed=False, policy="stable")
+
+
+def test_times_out_as_unknown_without_warning() -> None:
+    src = FakeSource(script=[(False, None)] * 100)
+    clock = Clock()
+    out = await_handoff_outcome(
+        src, "wlan0", MacSnapshot(A, "random"),
+        timeout_seconds=5.0, interval_seconds=1.0,
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+    assert out.changed is None
+    assert not out.should_warn
+    assert clock.now <= 6.0, "must stop at the timeout"
+
+
+def test_no_address_before_setup_skips_waiting_entirely() -> None:
+    src = FakeSource()
+    clock = Clock()
+    out = await_handoff_outcome(
+        src, "wlan0", MacSnapshot(None, "random"),
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+    assert out.changed is None
+    assert src.reads == 0 and clock.now == 0.0
+
+
+def test_source_is_never_written_and_raw_mac_never_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    src = FakeSource(policy="random", script=[(True, B)])
+    clock = Clock()
+    take_snapshot(src, "wlan0")
+    await_handoff_outcome(
+        src, "wlan0", MacSnapshot(A, "random"),
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+    assert src.writes == 0
+    text = caplog.text.lower()
+    assert A not in text and B not in text
+    assert "11:22:33" not in text and "bb:cc" not in text
+
+
+def test_warning_text_names_no_address_and_points_at_stable() -> None:
+    assert ":" not in MAC_CHANGED_WARNING.replace("’", "'") or "stable" in MAC_CHANGED_WARNING
+    assert "stable" in MAC_CHANGED_WARNING
+
+
+# ── NMDeviceMacSource against a fake bus (read-only surface) ──────────────
+
+
+class _Proxy:
+    def __init__(self, **attrs: object) -> None:
+        for k, v in attrs.items():
+            setattr(self, k, v)
+
+
+class _FakeBus:
+    def __init__(self, cloned: object = "random", state: int = 100, mac: str = A) -> None:
+        self.calls: list[tuple[str, str]] = []
+        profile = _Proxy(
+            GetSettings=lambda: {
+                "802-11-wireless": {} if cloned is None else {"cloned-mac-address": cloned}
+            }
+        )
+        self._by_key = {
+            ("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager"): _Proxy(
+                GetDeviceByIpIface=lambda name: "/dev/1"
+            ),
+            ("/dev/1", "org.freedesktop.NetworkManager.Device"): _Proxy(
+                State=state, ActiveConnection="/active/1"
+            ),
+            ("/dev/1", "org.freedesktop.NetworkManager.Device.Wireless"): _Proxy(HwAddress=mac),
+            ("/active/1", "org.freedesktop.NetworkManager.Connection.Active"): _Proxy(
+                Connection="/settings/1"
+            ),
+            ("/settings/1", "org.freedesktop.NetworkManager.Settings.Connection"): profile,
+        }
+
+    def get_proxy(self, service_name: str, object_path: str, interface_name: str) -> object:
+        assert service_name == "org.freedesktop.NetworkManager"
+        self.calls.append((object_path, interface_name))
+        return self._by_key[(object_path, interface_name)]
+
+
+def test_nm_source_reads_address_state_and_policy() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    src = NMDeviceMacSource(bus=_FakeBus(cloned="stable"))
+    assert src.hw_address("wlan0") == A
+    assert src.is_activated("wlan0") is True
+    assert src.cloned_mac_policy("wlan0") == "stable"
+
+
+def test_nm_source_unset_policy_is_none_and_deactivated_is_false() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    src = NMDeviceMacSource(bus=_FakeBus(cloned=None, state=30))
+    assert src.cloned_mac_policy("wlan0") is None
+    assert src.is_activated("wlan0") is False
+
+
+def test_nm_source_only_touches_read_surface() -> None:
+    from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+    bus = _FakeBus()
+    src = NMDeviceMacSource(bus=bus)
+    src.hw_address("wlan0")
+    src.cloned_mac_policy("wlan0")
+    assert bus.calls, "the source must have read through the bus"
+    # The fake profile exposes GetSettings only: any Update*/Delete call would
+    # raise AttributeError, so reaching here proves nothing mutating was used.

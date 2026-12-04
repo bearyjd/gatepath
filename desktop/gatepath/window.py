@@ -20,6 +20,13 @@ from gatepath.desktop_isolation import (
 from gatepath.diag.engine import DiagnosisResult
 from gatepath.diag.report import Cause
 from gatepath.diagnosis_runner import run_diagnostics_async
+from gatepath.mac_handoff import (
+    MAC_CHANGED_WARNING,
+    DeviceMacSource,
+    MacSnapshot,
+    await_handoff_outcome,
+    take_snapshot,
+)
 from gatepath.portal_monitor import CaptiveInterfaceLookup
 from gatepath.portal_load_error import PortalLoadError
 from gatepath.portal_observations import (
@@ -155,6 +162,7 @@ try:
             session_controller: Optional[SessionController] = None,
             isolation: Optional[DesktopIsolation] = None,
             captive_interface_lookup: Optional[CaptiveInterfaceLookup] = None,
+            mac_source: Optional[DeviceMacSource] = None,
         ) -> None:
             super().__init__(application=application)
             self._probe_url = probe_url
@@ -171,6 +179,11 @@ try:
             # plan's degradation contract for Flatpak-only deployments).
             self._isolation = isolation
             self._captive_interface_lookup = captive_interface_lookup
+            # Read-only NM view used to notice a MAC change across the netns
+            # handoff. ``None`` disables the check (Flatpak / no helper).
+            self._mac_source = mac_source
+            self._mac_before: Optional[MacSnapshot] = None
+            self._mac_interface: Optional[str] = None
             # Diagnosis UI: the panel is created lazily on the first manual
             # run and re-rendered in place on every subsequent run. The banner
             # and button are built eagerly in _build_ui.
@@ -204,6 +217,12 @@ try:
             self._vpn_banner = Adw.Banner()
             self._vpn_banner.set_revealed(False)
             toolbar_view.add_top_bar(self._vpn_banner)
+
+            # MAC-handoff warning: hidden until a random-MAC profile changed
+            # its address after the portal session.
+            self._mac_banner = Adw.Banner()
+            self._mac_banner.set_revealed(False)
+            toolbar_view.add_top_bar(self._mac_banner)
 
             # Vertical content: the monitoring status page on top, and the
             # diagnosis panel appended below it on the first manual run.
@@ -377,6 +396,14 @@ try:
             # A file left by a crashed earlier session must not be read as this
             # one's counts; the observation path is shared, not PID-keyed.
             discard_observations(observations_path(os.environ.get("XDG_RUNTIME_DIR")))
+            # Read-only: remember the MAC/policy NM has now, before the helper
+            # moves the PHY, so the handoff can be compared afterwards.
+            self._mac_interface = interface
+            self._mac_before = (
+                take_snapshot(self._mac_source, interface)
+                if self._mac_source is not None
+                else None
+            )
             result = self._isolation.engage(
                 portal_url,
                 interface,
@@ -430,6 +457,33 @@ try:
             self._controller.close(close_reason)
             self._isolation.disengage()
             self.set_visible(True)
+            self._start_mac_handoff_check()
+            return False
+
+        def _start_mac_handoff_check(self) -> None:
+            """After teardown, wait (off the GTK thread) for NM to re-activate
+            the device, then compare its MAC with the pre-setup one."""
+            source, before, interface = (
+                self._mac_source,
+                self._mac_before,
+                self._mac_interface,
+            )
+            if source is None or before is None or interface is None:
+                return
+
+            def work() -> None:
+                outcome = await_handoff_outcome(source, interface, before)
+                if outcome.should_warn:
+                    GLib.idle_add(self._show_mac_warning)
+
+            threading.Thread(
+                target=work, name="gatepath-mac-handoff", daemon=True
+            ).start()
+
+        def _show_mac_warning(self) -> bool:
+            if self._alive:
+                self._mac_banner.set_title(GLib.markup_escape_text(MAC_CHANGED_WARNING))
+                self._mac_banner.set_revealed(True)
             return False
 
         def _collect_portal_observations(self) -> None:

@@ -110,6 +110,13 @@ def run_app(*, probe_url: Optional[str] = None) -> None:
     from gatepath.window import GatepathWindow  # noqa: PLC0415
 
     isolation, captive_lookup = _try_build_isolation()
+    # Read-only NM view for the MAC-handoff check; only meaningful when the
+    # helper (and so the netns handoff) is in play.
+    mac_source = None
+    if isolation is not None:
+        from gatepath.mac_handoff import NMDeviceMacSource  # noqa: PLC0415
+
+        mac_source = NMDeviceMacSource()
 
     class GatepathApp(Adw.Application):
         def __init__(self) -> None:
@@ -128,6 +135,7 @@ def run_app(*, probe_url: Optional[str] = None) -> None:
                     probe_url=self._probe_url,
                     isolation=isolation,
                     captive_interface_lookup=captive_lookup,
+                    mac_source=mac_source,
                 )
                 # Start the portal monitor exactly once, when the window is
                 # first created — do_activate can fire repeatedly. The handle is
