@@ -268,6 +268,39 @@ class DbusNMConnectivitySignals:
         return _DbusSubscription()
 
 
+def with_nm_portal_fallback(
+    probe_fn: Callable[[], Optional[str]],
+    lookup: "CaptiveInterfaceLookup",
+    fallback_url: str,
+) -> Callable[[], Optional[str]]:
+    """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict also triggers.
+
+    The HTTP probe runs in the host netns and follows the host's routes: behind
+    a full-tunnel VPN or kill switch it errors or reaches the internet (204),
+    so it reports no portal. NM's ``Ip4Connectivity`` for the Wi-Fi device is
+    unaffected. When the probe finds nothing but *lookup* names a captive
+    interface, report *fallback_url* (the plain check URL; in helper mode the
+    netns WebView opens it inside the netns, where the portal intercepts it).
+    A lookup failure is treated as "not captive". A probe URL always wins.
+    """
+
+    def _probe() -> Optional[str]:
+        url = probe_fn()
+        if url is not None:
+            return url
+        try:
+            iface = lookup.get_captive_interface()
+        except Exception as exc:  # noqa: BLE001 — NM/dasbus can fail many ways
+            logger.debug("NM captive lookup failed: %s", exc)
+            return None
+        if iface is None:
+            return None
+        logger.info("NM flags %s captive while the probe found no portal", iface)
+        return fallback_url
+
+    return _probe
+
+
 def _make_probe_fn(probe_url: Optional[str] = None) -> Callable[[], Optional[str]]:
     """Return a probe function that wraps portal_probe.probe()."""
     from gatepath.portal_probe import CONNECTIVITY_CHECK_URL, probe  # noqa: PLC0415
@@ -372,6 +405,7 @@ def start_nm_monitor(
     probe_url: Optional[str] = None,
     *,
     signals_factory: Optional[Callable[[], NMConnectivitySignals]] = None,
+    captive_lookup: Optional[CaptiveInterfaceLookup] = None,
 ) -> "Monitor | NMSignalMonitor":
     """Start a captive-portal monitor, preferring the event-driven NM path.
 
@@ -404,7 +438,13 @@ def start_nm_monitor(
     interface-lookup + netns-helper design currently precludes.
     """
     factory = signals_factory or DbusNMConnectivitySignals
-    probe_fn = _make_probe_fn(probe_url)
+    from gatepath.portal_probe import CONNECTIVITY_CHECK_URL  # noqa: PLC0415
+
+    probe_fn = with_nm_portal_fallback(
+        _make_probe_fn(probe_url),
+        captive_lookup or NMCaptiveInterfaceLookup(),
+        probe_url or CONNECTIVITY_CHECK_URL,
+    )
 
     try:
         signals = factory()
