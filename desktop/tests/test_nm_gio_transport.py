@@ -1,0 +1,67 @@
+"""GLib-variant round-trip for gatepath.nm_gio_transport (no bus, no NM).
+
+Proves only that the split/rebuild keeps each value's D-Bus type and that the
+pinner's dict reaches Update2's argument with ``s`` for the pin and no
+``cloned-mac-address``. Whether real NetworkManager accepts it is unverified.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+GLib = pytest.importorskip("gi.repository.GLib")
+
+from gatepath.nm_gio_transport import GioNMTransport, split_settings, update2_args  # noqa: E402
+from gatepath.nm_profile_pin import PIN_UPDATE2_FLAGS, _with_assigned  # noqa: E402
+
+V = GLib.Variant
+MAC = "02:00:5e:10:00:01"
+
+
+def _profile() -> object:
+    return V(
+        "a{sa{sv}}",
+        {
+            "connection": {"id": V("s", "Cafe"), "autoconnect": V("b", True), "timestamp": V("t", 7)},
+            "802-11-wireless": {
+                "ssid": V("ay", b"Cafe"),
+                "assigned-mac-address": V("s", "random"),
+                "cloned-mac-address": V("ay", b"\x02\x00\x5e\x10\x00\x01"),
+                "seen-bssids": V("as", ["00:00:5e:00:53:01"]),
+            },
+            "ipv4": {
+                "method": V("s", "auto"),
+                "address-data": V("aa{sv}", []),
+                "dns": V("au", [1]),
+            },
+        },
+    )
+
+
+def test_split_keeps_typed_variants() -> None:
+    split = split_settings(_profile())
+    assert split["802-11-wireless"]["ssid"].get_type_string() == "ay"
+    assert split["ipv4"]["address-data"].get_type_string() == "aa{sv}"
+    assert split["connection"]["timestamp"].get_type_string() == "t"
+
+
+def test_pin_dict_round_trips_into_update2_args() -> None:
+    t = GioNMTransport(connection=object())
+    pinned = _with_assigned(split_settings(_profile()), t.pack_string(MAC))
+    args = update2_args(pinned, PIN_UPDATE2_FLAGS)
+    assert args.get_type_string() == "(a{sa{sv}}ua{sv})"
+    settings = split_settings(args.get_child_value(0))
+    wireless = settings["802-11-wireless"]
+    assert wireless["assigned-mac-address"].get_type_string() == "s"
+    assert wireless["assigned-mac-address"].get_string() == MAC
+    assert "cloned-mac-address" not in wireless
+    assert wireless["ssid"].get_type_string() == "ay"
+    assert settings["ipv4"]["dns"].get_type_string() == "au"
+    assert args.get_child_value(1).get_uint32() == 0x42
+
+
+def test_unpack_and_pack() -> None:
+    t = GioNMTransport(connection=object())
+    assert t.unpack(V("s", "x")) == "x"
+    assert t.unpack("plain") == "plain"
+    assert t.pack_string("random").get_type_string() == "s"
