@@ -72,6 +72,7 @@ class _Rig:
             worker = self.monitor._worker  # noqa: SLF001
             if worker is None:
                 return
+            assert worker._started.wait(timeout=5)  # noqa: SLF001 — published before start()
             worker.join(timeout=5)
             assert not worker.is_alive()
             if self.monitor._worker is worker:  # noqa: SLF001
@@ -326,6 +327,7 @@ def test_real_signal_during_an_in_flight_reread_is_not_swallowed() -> None:
             worker = monitor._worker  # noqa: SLF001
             if worker is None:
                 return
+            assert worker._started.wait(timeout=5)  # noqa: SLF001 — published before start()
             worker.join(5)
             if monitor._worker is worker:  # noqa: SLF001
                 return
