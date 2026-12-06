@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Gatepath" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111316</item>
+        <!-- Preserve the portal WebView's existing prefers-color-scheme and rendering. -->
+        <item name="android:isLightTheme">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

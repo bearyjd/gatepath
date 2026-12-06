@@ -269,6 +269,7 @@ kotlinc \
 echo ""
 echo "=== Compiling test sources ==="
 TEST_SOURCES=(
+    "$SRC_TEST/com/ventouxlabs/gatepath/GatepathThemeTest.kt"
     "$SRC_TEST/com/ventouxlabs/gatepath/BlockedDomainsTest.kt"
     "$SRC_TEST/com/ventouxlabs/gatepath/SessionStateTest.kt"
     "$SRC_TEST/com/ventouxlabs/gatepath/session/IncidentTrackerTest.kt"
