@@ -51,3 +51,16 @@ jobs:
           name: desktop-e2e-artifacts
           path: tests/e2e-docker/artifacts/
           if-no-files-found: ignore
+      # NM-PORTAL-behind-a-VPN trigger (#234) against the real app; reuses the
+      # images built above. Runs even if the baseline failed so both verdicts
+      # are visible. See tests/e2e-docker/README.md for what it does not prove.
+      - name: Run the vpn-trigger scenario
+        if: always()
+        run: bash tests/e2e-docker/run-e2e.sh --scenario vpn-trigger
+      - name: Upload vpn-trigger artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-e2e-vpn-trigger-artifacts
+          path: tests/e2e-docker/artifacts/
+          if-no-files-found: ignore

@@ -98,6 +98,7 @@ class NMPromptController:
                 return
             self._pending = _Offer(url, session, report, interface)
             self._banner.set_revealed(True)
+            logger.info("NM-triggered sign-in offer shown; waiting for consent")
             self._timer = self._schedule(self._expiry, self.on_expired)
         except Exception:  # noqa: BLE001 — a half-built offer must not linger.
             logger.exception("NM prompt could not be shown")

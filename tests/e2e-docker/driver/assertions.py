@@ -321,11 +321,12 @@ def _summarise(data: dict[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: assertions.py <artifacts-dir>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: assertions.py <artifacts-dir> [baseline|vpn-trigger]", file=sys.stderr)
         return 2
 
     root = Path(argv[1])
+    expected = argv[2] if len(argv) == 3 else "baseline"
     failures: list[str] = []
 
     scenario_path = root / "scenario-report.json"
@@ -334,6 +335,35 @@ def main(argv: list[str]) -> int:
         return 1
     report = json.loads(scenario_path.read_text())
 
+    # The report names the scenario that produced it; judging it with the other
+    # scenario's checks would pass or fail for reasons unrelated to the run.
+    actual = report.get("scenario", "baseline")
+    if actual != expected:
+        fail("scenario.kind", f"expected a {expected!r} report, got {actual!r}", failures)
+    elif expected == "vpn-trigger":
+        import vpn_trigger_assertions  # noqa: PLC0415 — sibling module
+
+        print("vpn-trigger: NM PORTAL behind a VPN → consent → helper refusal")
+        vpn_trigger_assertions.check(
+            root,
+            report,
+            lambda label, msg: fail(label, msg, failures),
+            ok,
+        )
+    else:
+        _check_baseline(root, report, failures)
+
+    if failures:
+        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
+        for f in failures:
+            print(f"  • {f}", file=sys.stderr)
+        return 1
+
+    print("\nall assertions passed")
+    return 0
+
+
+def _check_baseline(root: Path, report: dict[str, Any], failures: list[str]) -> None:
     # On a veth substrate the scenario records an explicit privileged-path SKIP
     # (no Wi-Fi PHY → no DESK-001 PHY move). Assert only what actually ran; the
     # full audit/gateway/confinement gates require a real radio (mac80211_hwsim).
@@ -375,15 +405,6 @@ def main(argv: list[str]) -> int:
             check_gateway_log(entries, report, failures)
 
         check_confinement(report, root, failures)
-
-    if failures:
-        print(f"\n{len(failures)} failure(s):", file=sys.stderr)
-        for f in failures:
-            print(f"  • {f}", file=sys.stderr)
-        return 1
-
-    print("\nall assertions passed")
-    return 0
 
 
 if __name__ == "__main__":

@@ -262,6 +262,11 @@ class NMRetriggerGate:
             self._clear_in_flight(offer_id)
             self._spend(now)
             self._decline_until = now + self._decline_cooldown
+            logger.info(
+                "NM portal offer declined: %d of %d attempts used this hour",
+                self._budget_used(now),
+                self._budget_max,
+            )
             if key is None:
                 return
             horizon = now - self._budget_window

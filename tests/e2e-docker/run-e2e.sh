@@ -18,6 +18,24 @@ ARTIFACTS_DIR="$PWD/artifacts"
 
 log() { printf '[run-e2e] %s\n' "$*" >&2; }
 
+# --scenario baseline (default) | vpn-trigger. Same images, same stack; the
+# client's entrypoint picks the driver from GATEPATH_E2E_SCENARIO and the
+# assertions pass is told which scenario it must find in the report.
+SCENARIO="baseline"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --scenario) SCENARIO="${2:?--scenario needs a value}"; shift 2 ;;
+        --scenario=*) SCENARIO="${1#--scenario=}"; shift ;;
+        *) log "unknown argument: $1 (usage: run-e2e.sh [--scenario baseline|vpn-trigger])"; exit 2 ;;
+    esac
+done
+case "$SCENARIO" in
+    baseline|vpn-trigger) ;;
+    *) log "unknown scenario: $SCENARIO (expected baseline|vpn-trigger)"; exit 2 ;;
+esac
+export GATEPATH_E2E_SCENARIO="$SCENARIO"
+log "scenario: $SCENARIO"
+
 cleanup() {
     log "tearing down compose stack"
     podman-compose down --volumes 2>/dev/null || true
@@ -46,7 +64,7 @@ log "gateway /log was snapshotted by the scenario itself (gateway-log.json in ar
 
 log "running assertions"
 set +e
-python3 driver/assertions.py "$ARTIFACTS_DIR"
+python3 driver/assertions.py "$ARTIFACTS_DIR" "$SCENARIO"
 assertions_rc=$?
 set -e
 

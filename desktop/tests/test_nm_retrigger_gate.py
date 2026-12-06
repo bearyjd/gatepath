@@ -261,6 +261,31 @@ def test_three_consecutive_declines_stop_triggering_and_log_once(caplog) -> None
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
 
 
+def test_each_decline_is_logged_with_the_budget_count_only(caplog) -> None:
+    """The e2e harness reads this line as the decline-accounting evidence; it
+    carries counts only, never the interface, URL or connection token."""
+    import logging
+
+    clock = _Clock()
+    with caplog.at_level(logging.INFO, logger="gatepath.portal_monitor"):
+        _declined_once(clock)
+
+    declined = [r.getMessage() for r in caplog.records if "offer declined" in r.getMessage()]
+    assert declined == ["NM portal offer declined: 1 of 4 attempts used this hour"]
+
+
+def test_consume_and_release_do_not_log_a_decline(caplog) -> None:
+    import logging
+
+    gate = _gate(clock=_Clock())
+    with caplog.at_level(logging.INFO, logger="gatepath.portal_monitor"):
+        gate.observe(CAPTIVE)
+        gate.release()
+        gate.consume()
+
+    assert not [r for r in caplog.records if "offer declined" in r.getMessage()]
+
+
 def test_rearm_does_not_reset_the_strike_count_within_the_hour() -> None:
     """The network must not be able to reset the 3-strike stop by faking FULL."""
     clock = _Clock()
