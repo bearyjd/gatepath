@@ -16,9 +16,10 @@
 #      finish-args grants --system-talk-name for it (commented below). Expect a
 #      Flathub reviewer to question this; Flathub distribution may be GUI-only
 #      until the host-helper story is documented/packaged.
-#   2. Cut a stable DESKTOP release tag and pin `tag` + `commit` below — Flathub
+#   2. Select a published desktop release tag and pin `tag` + `commit` below — Flathub
 #      forbids floating branches.
-#   3. Keep the metainfo <releases> entry aligned with the released version (currently 1.2.1).
+#   3. Check the metainfo <releases> entry at the chosen tag. The working tree prepares
+#      1.2.2; this draft keeps its placeholder until the distribution tag is selected.
 # Resolved: a top-level LICENSE (GPL-3.0-or-later) ships in the repo.
 
 app-id: com.ventouxlabs.Gatepath

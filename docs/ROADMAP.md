@@ -46,9 +46,10 @@ it does:
   privileged helper against a `mac80211_hwsim` virtual radio (the real kernel
   Wi-Fi stack: nl80211/cfg80211, `wpa_supplicant`, DHCP, `iw phy set netns`) and
   asserts the trusted-net sentinel is **unreachable** from inside the netns while
-  the captive portal IS reachable. Green and reproducible (3/3) on real hardware
-  (Bazzite). The docker harness continues exercising the portal flow + off-domain
-  blocking (with faked PHY) and is wired into CI (`desktop-e2e.yml`).
+  the captive portal IS reachable. The virtual-radio run passed three times on
+  a Bazzite host. The Docker harness exercises the portal flow and checks that
+  off-domain requests are allowed and counted within the confined path (with
+  faked PHY). It runs in CI (`desktop-e2e.yml`).
 - **Android** (`tests/e2e-android`): **proven (2026-09: re-proven with a
   separate VPN owner; see below)** — a debug-only `VpnService`
   becomes the default network; the assertion verifies an unbound probe reaches the
@@ -62,25 +63,28 @@ it does:
   owner and asserts fail-closed `Tunnelled`; `excluding` mode proves the
   product contract end-to-end.
 
+  The [physical Android run](TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)
+  records classification and sign-in results for Tailscale and TorGuard on a
+  captive WPA guest network, along with the remaining Private DNS cases.
+
 ### P0.2 — Virtual-radio integration harness (`mac80211_hwsim` + `hostapd`)
 **Status:** **done — validated end-to-end on a `mac80211_hwsim` virtual radio.**
 The `tests/e2e-hwsim/` harness proves the full privileged path and the no-leak
 invariant: PHY move into a throwaway `gatepath` netns → in-netns `wpa_supplicant`
 re-association → DHCP → portal WebView runner → teardown. The trusted-net
 sentinel is UNREACHABLE from inside the netns; the captive portal IS reachable.
-Green and reproducible (3/3) on real hardware (Bazzite). `mac80211_hwsim` is a
-real mac80211 driver exercising the real kernel Wi-Fi stack (nl80211/cfg80211) —
-not a fake. This resolves BLOCKER-DESK-003's software-validation gate and unblocks
-P0.1's desktop confinement gate.
+All three virtual-radio runs passed on a Bazzite host. `mac80211_hwsim` exercises
+the kernel Wi-Fi stack (nl80211/cfg80211). This resolves BLOCKER-DESK-003's
+software-validation gate. The physical Wi-Fi card check remains open.
 
 ---
 
 ## P1 — Stable contracts (no hidden drift)
 
 ### P1.1 — `UnsupportedSecurity` contract drift + drift guard
-**Status:** core fix landed (#51); **guard refinements landed (2026-06-30)**; the
-heavier shared-schema guard is still open (below). **Why it matters:** a present
-bug on a path we built.
+**Status:** core fix landed (#51). Wire-error guards and a shared schema for
+the D-Bus method and signal signatures are in CI. Nonprivileged wire coverage
+for NetworkManager's AP security flags remains open.
 
 The Rust helper could emit `RefusalReason::UnsupportedSecurity` (secured captive
 network refused pre-setup), but the Python `RefusalReason` enum and
@@ -241,8 +245,9 @@ identity is the workflow file, not the artifact).
 `RefusalReason` causes/fixes, the 12 diagnosis findings, how to
 read the audit logs, and common scenarios; and
 `desktop/gatepath-netns-helper/packaging/collect-diagnostics.sh` produces a
-redactable support bundle (unit status + journal, sysext/netns/NM state, tool
-versions, helper + user audit logs).
+support bundle with unit status, journal, sysext/netns/NM state, tool versions,
+and helper and user audit logs. Review and manually redact the bundle before
+sharing. [Support bundle privacy](TROUBLESHOOTING.md#privacy)
 
 **Android in-app "Share Diagnostics" — DONE (2026-07-01):** an always-reachable
 "Share diagnostics" button on `MainScreen` opens a redaction-choice dialog, then
@@ -250,9 +255,8 @@ fires `Intent.ACTION_SEND` of a text bundle carrying an app/platform header, the
 latest `DiagnosisResult` (top finding + recommended action + all findings), and
 the `audit.jsonl` lines. The file is handed out through a **non-exported**
 `FileProvider` (only the `diagnostics/` cache subdir is exposed) with a per-share
-`FLAG_GRANT_READ_URI_PERMISSION`. Redaction mirrors the desktop
-`collect-diagnostics.sh --redact` — SSID, gateway IP, and portal domain — and is
-**on by default** (null identifiers stay null, matching the sed semantics). It
+`FLAG_GRANT_READ_URI_PERMISSION`. Android redaction covers SSID, gateway IP, and
+portal domain and is **on by default**. Null identifiers stay null. It
 scrubs in two passes so an identifier can't slip through a free-text field: audit
 entries object-level, plus the diagnosis render (known identifiers replaced + bare
 IP literals masked, so a probe error like `UnknownHostException: portal.example.com`
@@ -271,9 +275,8 @@ Sequence: #79/#80 (Android context + network probes), #82/#83 (desktop engine
 package + panel), and a cross-platform **cause-parity drift guard**
 (`desktop/tests/test_cause_parity.py`) that parses the Kotlin `DiagnosticReport`
 sealed interface and asserts desktop `Cause` == Kotlin − the Android-only causes
-(now just `SandboxedWebView`, `CellularFallback`). This is a source-parsing
-guard in the same tier as the refusal-reasons test — **not** the heavier
-shared-schema drift guard still open under P1.1. **`PrivateDnsBlocking` is now
+(now just `SandboxedWebView`, `CellularFallback`). This uses source parsing, like
+the refusal-reasons guard in P1.1. **`PrivateDnsBlocking` is now
 shared:** desktop detects strict systemd-resolved DNS-over-TLS
 (`private_dns_probe` + `_detect_private_dns` reading resolved's `DNSOverTLS`
 property over the `org.freedesktop.resolve1` D-Bus interface, so it works
@@ -286,28 +289,34 @@ not a fuzzy probe.
 
 ## Known limitations (intentional, tracked elsewhere)
 
-- **Open captive networks only.** Secured (WPA2-PSK/EAP) re-association needs the
-  PSK/credentials from NetworkManager's secret store — a separate,
-  security-sensitive piece of work. Scaffolded (`WifiSecurity::Psk` +
-  `ConnectivityError::Unsupported`) but not implemented.
-- **Desktop path validated on a `mac80211_hwsim` virtual radio** (real kernel
-  Wi-Fi stack); physical-card confirmation (real Wi-Fi firmware/RF quirks) is
-  pending but is no longer the core unproven risk — the privileged path and
-  no-leak invariant are proven. **Open captive networks only.**
-- **Desktop live portal detection is wired but on-hardware unproven.** The GTK
-  app wires a portal detection loop to the portal window (`app.py` →
-  `portal_launcher.PortalLauncher` → `window.open_portal`), so a detected
-  captive portal opens automatically. Detection prefers the **event-driven
-  NetworkManager D-Bus-signal path** (`portal_monitor.NMSignalMonitor` +
+- **The desktop helper re-associates only with open captive networks.** Secured
+  (WPA2-PSK/EAP) re-association requires access to NetworkManager's secret
+  store. The helper models PSK as `WifiSecurity::Psk` and returns
+  `ConnectivityError::Unsupported` for secured networks.
+- **Physical desktop Wi-Fi confirmation is pending.** The privileged path and
+  no-leak invariant have been validated on `mac80211_hwsim` virtual radios.
+  The [physical-card checklist](PHYSICAL_CARD_TEST.md) covers real firmware,
+  helper operation, and MAC carry-through.
+- **Desktop VPN-trigger coverage uses mocked NetworkManager.** The GTK app
+  opens a portal detected by the HTTP probe through
+  `portal_launcher.PortalLauncher`. When the probe fails behind a VPN and
+  NetworkManager reports `PORTAL` for the Wi-Fi device, the app shows a consent
+  banner and requests the helper only after the user clicks Open (#234).
+  An offer can appear before helper reachability is verified.
+  [Known helper-reachability limitation](BLOCKERS.md#open--desktop-vpn-offers-can-appear-before-helper-reachability-is-verified)
+  Detection prefers the **event-driven NetworkManager D-Bus-signal path**
+  (`portal_monitor.NMSignalMonitor` +
   `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and to
   per-device `Ip4Connectivity` changes, with a bounded 20 s re-read (5 min per
   activation, hourly tick cap, Wi-Fi only), one check at start, and
-  re-probing to confirm), falling back to the 30s **polling** `Monitor` when
-  dasbus/NM is unavailable. The detection/debounce/fallback and open-wiring
-  logic is unit-tested, but no automated harness exercises the real NM-signal
-  delivery or the GTK monitor→open flow end-to-end (the desktop e2e drives the
-  helper/netns path directly), so the live loop is **not** proven on a real
-  captive network — that needs the `hwsim` harness or hardware.
+  re-probing to confirm), falling back to the 30-second polling `Monitor` when
+  dasbus/NM is unavailable. The [Docker `vpn-trigger` scenario](../tests/e2e-docker/README.md#scenario-vpn-trigger-nm-portal-behind-a-vpn-234-238)
+  exercises the real GTK app against mocked NetworkManager: a device-only
+  `PORTAL` signal wakes the app even while the manager is silent (#238/#239).
+  The helper refuses on the veth after the scripted click, and the app shows
+  a refusal banner without an in-process fallback. Whether real NetworkManager
+  reports `PORTAL` on Wi-Fi under a real full-tunnel VPN (H1) remains unverified.
+  See [the security model](SECURITY_MODEL.md).
 
 ---
 

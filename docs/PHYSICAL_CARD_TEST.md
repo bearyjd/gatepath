@@ -257,8 +257,9 @@ edit, and re-pack it yourself before sharing anything from it.
 
 Audit log formats: [`AUDIT_LOG_SCHEMA.md`](AUDIT_LOG_SCHEMA.md) (user log) and
 the helper-log notes in [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md). `--redact`
-strips SSIDs, gateway IPs and portal domains from the copied audit logs only;
-**it does not scrub journald or nmcli output**, so review every artifact first.
+can miss SSIDs, gateway IPs and portal domains in desktop audit logs and leaves
+journald and nmcli output unchanged. Review and manually redact every artifact
+before sharing. [Support bundle privacy](TROUBLESHOOTING.md#privacy)
 
 ---
 

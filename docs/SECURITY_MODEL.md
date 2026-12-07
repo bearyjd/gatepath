@@ -306,13 +306,11 @@ passing through the captive gateway, `RedirectLoopProbe`, `HttpsOnlyProbe`, and
 `DnsHijackProbe` report *inconclusive* and send nothing at all, instead of reporting a
 clean result for a network they never touched.
 
-On **desktop** there is no bound path to contrast against in the first place: the Flatpak
-sandbox lacks `CAP_NET_RAW`, so Gatepath cannot bind even the portal session to the captive
-interface (see *Desktop-specific limitations* below). The diagnostic fetches — plain
-`urllib` GETs and a system-resolver lookup, with no `SO_BINDTODEVICE` and no netns — inherit
-that same unconfined default-route behavior. This is deliberate and known: the desktop
-diagnostic battery has **no route confinement**, and the netns helper's hwsim no-leak eval
-proves confinement only of the portal *session* inside the namespace, not of this battery.
+On **desktop**, diagnostics always use the app's default route. The desktop
+probes issue plain `urllib` requests and use the system resolver. A reachable
+host helper can isolate the portal WebView for native and Flatpak installs.
+That isolation applies only to the WebView in the network namespace, including
+in the hwsim test. [Desktop limitations](#desktop-specific-limitations-be-explicit)
 
 ## Android-specific guarantees
 
@@ -656,10 +654,9 @@ only in debug builds and is stripped from release, like every other
 
 - Linux's `SO_BINDTODEVICE` requires `CAP_NET_RAW`, which is unavailable in the Flatpak
   sandbox by design.
-- Gatepath **CANNOT** guarantee that WebKitGTK traffic routes via the WiFi interface
-  rather than through an active full-tunnel VPN.
-- If TorGuard, Mullvad, or a Tailscale exit-node is active, the portal page may not load
-  at all (the VPN's far end probably can't reach the portal's local-network gateway).
+- Without a reachable host helper, the in-process WebView uses the host's
+  routing. A full-tunnel VPN may send its traffic through the tunnel, where
+  the VPN endpoint may be unable to reach the captive gateway.
 - **Mitigation:** Gatepath detects active VPN interfaces. When the portal opens in the
   in-process WebView it shows a warning banner at that point; on the netns-helper path
   the portal window is route-confined and no banner is shown.
@@ -667,9 +664,11 @@ only in debug builds and is stripped from release, like every other
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
   therefore also used, but only to **offer** a window, and only when all of these
-  hold: the netns helper is available, a VPN interface is detected (no widening for
+  hold: the helper client was initialized, a VPN interface is detected (no widening for
   non-VPN users; with no VPN no NM lookup is made at all), no session is active, and
-  the gate allows it. The offer is an in-window banner with fixed text ("Sign-in page
+  the gate allows it. Creating the D-Bus proxy can succeed before the helper is
+  reachable, so the offer can appear without a working helper. The offer is an
+  in-window banner with fixed text ("Sign-in page
   detected behind your VPN. Open it in the isolated window?") and an explicit "Open"
   button; **nothing engages the helper until the user clicks**. An unanswered prompt
   expires after 120 s and counts as a decline. An NM-triggered open never falls back
@@ -783,18 +782,21 @@ only in debug builds and is stripped from release, like every other
   `PORTAL` on the Wi-Fi device while a full-tunnel VPN is up. That is **still
   unvalidated**: the capture above contained no `PORTAL` reading at all, and
   nothing has been verified on real hardware with a VPN client. If NetworkManager
-  itself reports `LIMITED` or `NONE` under the VPN, nothing triggers.
-- **Recommendation:** pause full-tunnel VPN before navigating a portal on desktop.
-  Gatepath will remind you of this.
+  reports `LIMITED` or `NONE` under the VPN, Gatepath only has its usual HTTP
+  probe for detection. The Docker test delivers a device-only `PORTAL` signal
+  from mock NetworkManager to the desktop app, selects **Open**, and verifies
+  that a helper refusal ends the attempt.
+  [Docker VPN trigger scenario](../tests/e2e-docker/README.md#scenario-vpn-trigger-nm-portal-behind-a-vpn-234-238)
+- If a full-tunnel VPN still blocks sign-in, Gatepath can recommend pausing
+  the VPN and reconnecting to the Wi-Fi network.
 
-### Native (non-Flatpak) netns helper — status
+### Host netns helper — status
 
-A privileged helper (`desktop/gatepath-netns-helper/`) is intended to close this
-gap for native installs by moving the captive Wi-Fi interface into a dedicated
-network namespace and running the portal WebView inside it — the single-host
-analogue of Android's `bindProcessToNetwork()` (and of a Qubes DisposableVM).
-This would give a kernel-enforced no-leak guarantee even with a full-tunnel VPN
-active.
+The privileged host helper (`desktop/gatepath-netns-helper/`) moves the
+captive Wi-Fi radio into a dedicated network namespace and runs the portal
+WebView there. Both the native app and Flatpak can use it. The kernel confines
+the WebView's network traffic to that namespace, including when the host
+has a full-tunnel VPN configured.
 
 **It is implemented and validated end-to-end on a `mac80211_hwsim` virtual
 radio** (the real kernel Wi-Fi stack: nl80211/cfg80211, `wpa_supplicant`, DHCP,
@@ -864,10 +866,13 @@ example GNOME Settings) saves the profile while it is pinned, the pin is on
 disk: it then survives reboots until the user resets the profile's MAC
 policy, and Gatepath only warns (it never edits disk). Detecting that
 assumes NetworkManager marks an in-memory change `Unsaved` (unverified).
-Gatepath checks this after its own pin. Where the flag is not seen, it
-cannot tell a disk save from an in-memory pin, so it neither warns nor
-reverts, and keeps the journal entry instead. Turning the setting
-off does not remove a pin already in place. While a pin lasts the profile
+The unwired pin code checks for this flag after its own pin. If a matching
+pin had an unverified initial flag and the current flags still lack
+`Unsaved`, it retains the journal entry and skips that revert because the
+pin's persistence is uncertain. A later positive read can allow a revert.
+The state machine emits `WARN_PIN_MAY_PERSIST` after two consecutive unreliable
+results or when the retry limit is reached.
+Turning the setting off leaves an existing pin in place. While a pin lasts the profile
 presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
 lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
 NetworkManager and on real hardware ([`BLOCKERS.md`](BLOCKERS.md)). Verification
@@ -888,18 +893,19 @@ in the artifacts.
 
 ### Decision: the Flatpak MAY reach the netns helper (#126)
 
-The Flatpak manifest grants
+The GitHub release Flatpak manifest grants
 `--system-talk-name=com.ventouxlabs.Gatepath.NetNsHelper`. On a host where the
 helper and host portal runtime are **also** installed, the sandboxed app therefore
-upgrades to the confined netns path rather than rendering the portal on the
-normal route with only a VPN warning.
+can use the confined netns path. The draft Flathub submission manifest keeps
+that permission commented out.
 
 The native `gatepath-netns-helper` RPM supplies the desktop Python app, fixed
 portal runner, helper and required GTK/WebKit dependencies together. The sysext
 contains the helper/runner wrapper but requires the host Python app/runtime
-separately. This packaging does not change fallback policy: helper failure still
-permits explicitly unconfined browsing. Desktop diagnostic fetches use the
-caller’s normal route; the helper namespace confines portal browsing.
+separately. If a helper attempt fails on the ordinary HTTP-probe path, Gatepath
+can fall back to explicitly unconfined browsing. An attempt started from the
+NetworkManager consent offer ends when the helper fails. Desktop diagnostic
+fetches use the caller's normal route. The helper namespace confines the WebView.
 
 Before this, `NetnsClient.connect()` always raised `HelperUnavailable` inside
 the sandbox, so a user who had installed both components silently received the
@@ -999,4 +1005,4 @@ the exposure is bounded to the sign-in flow. See `GatepathWebView`'s
 | Third party (Cloudflare) learning a device is behind a captive portal | **Out — accepted cost**: one DoH query per diagnostic run, no identifiers attached; see [What Gatepath itself sends](#what-gatepath-itself-sends) |
 | Portal operator observing Gatepath's own diagnostic requests | Out (unavoidable — diagnosing a portal means talking to it) |
 | Diagnostic requests travelling the VPN/cellular default route (Android) | **In scope — accepted and bounded**: documented above; probes whose answer would be meaningless on that route decline and send nothing. Not covered by the no-leak sentinel, which proves confinement of the *portal session*, not the diagnostic battery |
-| Desktop diagnostic requests travelling the default route (no confinement) | **In scope — accepted**: the Flatpak sandbox cannot bind even the portal session (`CAP_NET_RAW` unavailable), so the diagnostic battery — plain `urllib` GETs plus the DoH query — is likewise unbound and rides the system default route. The netns helper's hwsim no-leak eval covers only the portal session inside the namespace, not this battery |
+| Desktop diagnostic requests travelling the default route (no confinement) | **In scope — accepted**: the diagnostic battery sends its `urllib` GETs and DoH query on the app's default route in both the native and Flatpak builds. The helper's virtual-radio no-leak test covers the WebView in the namespace. |

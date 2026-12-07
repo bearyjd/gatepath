@@ -390,6 +390,6 @@ If install or sign-in misbehaves, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)
 
 > **Not yet wired:** a real `systemd-sysext merge` + helper-start smoke test on a
 > privileged host (the self-hosted hwsim runner is the natural place). CI today
-> builds and structurally validates the image but does not merge it. The image is
-> also **unsigned** — signing for verified-sysext is future work (tracked under
-> P2.3 supply-chain hardening).
+> builds and structurally validates the image but does not merge it. Published
+> images carry detached cosign provenance. Signing for verified-sysext remains
+> future work. [Release artifact verification](RELEASING.md#4-verify-release-provenance-cosign)

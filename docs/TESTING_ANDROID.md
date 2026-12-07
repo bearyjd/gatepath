@@ -59,8 +59,8 @@ adb shell am start \
     --es gatepath.debug.portal_url "http://<reachable-host>/portal"
 ```
 
-`PortalScreen` opens; `GatepathWebView` loads the URL; the off-domain
-resource-blocking policy is exercised; `Dismiss` returns to `Idle`.
+`PortalScreen` opens and `GatepathWebView` loads the URL. Select `Dismiss` to
+return to `Idle`.
 
 What the `portal_url` path does **not** exercise:
 - `PortalSessionManager` state transitions
@@ -144,20 +144,19 @@ GrapheneOS quirk above doesn't apply to emulator images.
 
 ## Physical confinement matrix
 
-The emulator harness proves the classification pipeline against a debug VPN
-it controls. It cannot prove real client behaviour — actual VPN apps enforce
-`allowBypass`/split-tunnelling in ways only a physical device and a real
-client exercise. This checklist is manual and unautomated; run it on a
-device before relying on a claim about a specific VPN client.
+The emulator harness exercises classification with a separate debug VPN app.
+Run the physical matrix to verify a specific VPN client's split-tunnelling and
+`allowBypass` behaviour.
 
-Read the live classification after each cell with:
+On a debug build, use `adb run-as` to read the live classification after each
+cell.
 
 ```sh
 adb shell run-as com.ventouxlabs.gatepath cat files/confinement-state.txt
 ```
 
-and share the evidence bundle (`Share diagnostics` in-app) for any cell that
-doesn't match the expected state.
+On a release build, use the on-screen status and **Share diagnostics** in the
+app. Save the redacted diagnostics bundle for any unexpected result.
 
 **VPN client × inclusion, expect `Tunnelled` / `Confined`:**
 
@@ -175,4 +174,25 @@ strict × hostname cell:**
 | Automatic | Confined | Confined |
 | Strict | DnsStrict | Confined |
 
-Target devices (no run recorded yet): Pixel 9 Pro Fold, Pixel 10 Pro Fold.
+### Physical results, 2026-12-06 to 2026-12-07
+
+A Pixel 10 Pro Fold running GrapheneOS (Android 17) joined a captive WPA
+guest network on a GL.iNet GL-XE3000. The minified release build used app version
+metadata `1.2.1` and source commit `1520153`, whose changes landed on main as
+`41ff3fa` (#241). Startup, in-app diagnostics, and Android's captive-portal
+handoff to Gatepath passed. Sign-in succeeded, including with Expanded Dark
+Theme enabled. The portal stayed open after the first successful sign-in and
+closed automatically on subsequent controlled repeats.
+
+| VPN client | Gatepath included | Gatepath excluded |
+|---|---|---|
+| Tailscale (tailnet-only) | `Tunnelled` | `Confined`, sign-in succeeded |
+| Tailscale (exit node) | `Tunnelled` | `Confined`, sign-in succeeded |
+| TorGuard | `Tunnelled` | `Confined`, sign-in succeeded |
+
+Strict Private DNS with an IP-literal portal produced a probe error and
+`Unknown`. During the retry, the temporary DNS-over-TLS allow rules matched
+zero packets and Android did not offer Gatepath as a sign-in handler. The
+retry was inconclusive and the rules were removed. The strict hostname cell
+still needs a run. Automatic Private DNS results are incomplete by address
+form. The Pixel 9 Pro Fold remains a target for this matrix.

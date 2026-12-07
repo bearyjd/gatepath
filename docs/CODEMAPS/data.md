@@ -13,8 +13,8 @@ Human docs: `docs/AUDIT_LOG_SCHEMA.md`
 schema_version: int
 timestamp_utc, session_opened_utc, session_closed_utc?: string (ISO 8601)
 platform: "android" | "desktop"
-ssid?, gateway_ip?: string | null            (redactable — see collect-diagnostics.sh)
-portal_domain: string                        (redactable; may be empty iff close_reason == aborted_pre_active)
+ssid?, gateway_ip?: string | null            (review and redact before sharing)
+portal_domain: string                        (may be empty iff close_reason == aborted_pre_active)
 vpn_interfaces_detected: array<string>
 vpn_warning_shown: bool
 close_reason: "portal_completed" | "user_dismissed" | "timeout" | "error" | "aborted_pre_active"

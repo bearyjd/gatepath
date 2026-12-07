@@ -19,7 +19,7 @@ unprivileged path — see DESKTOP_NETNS_DEPLOYMENT.md §2).
 ```bash
 sudo desktop/gatepath-netns-helper/packaging/collect-diagnostics.sh
 #   → gatepath-diagnostics-<host>-<UTC>.tar.gz
-sudo .../collect-diagnostics.sh --redact     # strip SSIDs + gateway IPs + portal domains
+sudo .../collect-diagnostics.sh --redact     # review and manually redact before sharing
 ```
 
 It gathers `systemctl status` + journal for the unit, `systemd-sysext status`,
@@ -65,13 +65,13 @@ refusal, returned as a typed D-Bus error
 | `kernel_error` | A kernel op failed during the PHY move / netns migration. | Check `journalctl -u gatepath-netns-helper`; ensure `iw`/`ip` present and the card supports `iw phy set netns`. |
 | `already_active` | A previous session is still active. | Tear down first; clear a stale netns with `sudo ip netns del gatepath`, or restart the helper. |
 | `throttled` | You hit the per-sender rate limit (prompt-fatigue DoS guard). | Back off and retry after a moment; don't loop. |
-| `invalid_portal_url` | The portal URL failed validation (non-`http(s)`, control bytes, unparseable). | Usually internal; capture the URL the app passed and file a bug. |
+| `invalid_portal_url` | The portal URL failed validation (non-`http(s)`, control bytes, unparseable). | Usually internal. Follow the [privacy guidance](#privacy) before attaching a support bundle to a bug report. |
 | `invalid_display_env` | A graphical-session value (`WAYLAND_DISPLAY`/`DISPLAY`/`XAUTHORITY`) failed validation. | Launch from a real graphical session; check those env vars. |
 | `no_active_session` | `LaunchPortal` was called without a prior `SetupCaptive`. | Internal ordering; restart the flow. |
 | `sender_mismatch` | A different bus client tried to use another client's session. | Single-session enforcement; only the owner can launch. |
 | `spawn_failed` | The portal-WebView transient `systemd-run` unit failed to launch. | Check the journal; ensure systemd ≥ 252 and WebKitGTK are present. |
 | `unsupported_security` | The captive network is **secured** (WPA/WPA2/WPA3/EAP). | Not a bug — open networks only today. See BLOCKERS.md. |
-| `mac_mismatch` | The Wi-Fi interface's MAC address changed when its PHY moved into the netns, so the portal would not recognise the client. The helper tore the session down (fail closed). | Likely a driver rewriting the address; report the driver. The app falls back to the in-process WebView. See SECURITY_MODEL.md. |
+| `mac_mismatch` | The helper detected a different Wi-Fi MAC address after the radio moved or after DHCP and tore down the namespace. | Report the Wi-Fi driver. A portal found by the HTTP probe can fall back to the unconfined WebView. If you selected **Open** on the VPN sign-in offer, a refusal ends the attempt. [MAC address checks](SECURITY_MODEL.md#native-netns-helper-the-client-mac-across-the-handoff) |
 
 ---
 
@@ -87,7 +87,7 @@ Android platform concepts with no desktop equivalent — flagged in the table.
 
 | Finding | What it means | What to do |
 |---|---|---|
-| `vpn_blocking` | A full-tunnel VPN is blocking captive sign-in. | Disable the VPN, sign in, then re-enable it. |
+| `vpn_blocking` | A full-tunnel VPN is blocking captive sign-in. | On Android, exclude Gatepath in your VPN's split-tunnelling settings. On desktop, select **Open** if Gatepath offers isolated sign-in. If desktop sign-in remains blocked, pause the VPN, reconnect to Wi-Fi and sign in, then re-enable it. |
 | `dns_hijack` | The gateway is hijacking DNS beyond the connectivity check. | Informational; expected on some captive gateways. |
 | `private_dns_blocking` | Strict **DNS-over-TLS / Private DNS** is active and the captive net blocks it. | **Android:** Settings → Network → Private DNS → **Off/Automatic** during sign-in. **Desktop:** disable strict systemd-resolved DoT (`DNSOverTLS=yes`) for this network, sign in, re-enable. |
 | `http_proxy_blocking` | An HTTP proxy is configured on this network. | Remove the proxy for this Wi-Fi, sign in, restore it. |
@@ -142,20 +142,27 @@ A helper entry looks like:
 
 ## Common scenarios
 
-- **The portal never opens.** Check the last audit `decision` (refusal table
-  above). If it's `success` but no window appears, suspect the WebView launch
-  (`spawn_failed` / journal) or the display env (`invalid_display_env`).
+- **The portal never opens.** If Gatepath offers isolated sign-in behind a
+  VPN, select **Open** to start. The offer appears when the HTTP probe misses
+  the portal, a VPN is detected, the helper client is initialized, and
+  NetworkManager reports `PORTAL` for the Wi-Fi device's IPv4 connectivity.
+  The offer can appear before Gatepath verifies that the host helper is reachable.
+  If the helper ran, check its last audit `decision` using the refusal table
+  above. After a successful setup, check for WebView launch or display errors
+  (`spawn_failed` or `invalid_display_env`).
+  [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 - **It asks for an admin password every time.** Expected on the first call per
   session (`auth_admin_keep`). Re-prompting *every* call means the session
   auth isn't being kept — check PolicyKit and that you're in an active session.
-- **"This network isn't supported."** `unsupported_security` — the Wi-Fi is
-  password-protected; Gatepath handles open captive networks only today.
+- **"This network isn't supported."** `unsupported_security` means the
+  password-protected Wi-Fi is outside the desktop namespace helper's scope.
 - **Nothing happens / `backend_unavailable`.** NetworkManager isn't running or
   reachable. `systemctl status NetworkManager`.
 - **Worked once, now `already_active`.** A prior session didn't tear down.
   `sudo ip netns del gatepath` and retry, or restart the helper.
 
-When filing a bug, attach the `--redact`'d support bundle.
+When filing a bug, follow the [privacy guidance](#privacy) and share only the
+files you reviewed and manually redacted.
 
 ---
 
@@ -164,7 +171,13 @@ When filing a bug, attach the `--redact`'d support bundle.
 The desktop helper audit log records the **D-Bus sender**, the **Wi-Fi interface
 name**, and **timestamps** — not the SSID or your traffic. The GUI/Android logs
 additionally record the **SSID** and **gateway IP** (never page contents or
-credentials; see AUDIT_LOG_SCHEMA.md). The support bundle also includes
-NetworkManager and journald output, which can contain SSIDs. Pass `--redact` to
-strip SSIDs, gateway IPs, and portal domains from the copied audit logs (it does
-**not** scrub the journald/nmcli captures), and review the bundle before sharing.
+credentials; see AUDIT_LOG_SCHEMA.md). The support bundle also includes raw
+NetworkManager and journald output, and its filename and environment file contain
+the hostname. The `--redact` filter can miss SSIDs, gateway IPs, and portal
+domains in the desktop app's audit records, which use spaces in JSON. It
+leaves journald and NetworkManager captures unchanged. Review all files and
+remove identifying values manually before sharing any part of the bundle.
+
+Desktop app messages about detected or opened portals log the hostname at
+INFO. DEBUG messages can include full URLs with paths or query strings, so
+review those logs before sharing them.

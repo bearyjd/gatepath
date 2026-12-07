@@ -18,9 +18,31 @@ includes the desktop app, helper, runner and required GUI dependencies; Fedora
 CI covers build/install/runtime smoke tests. The sysext still requires the
 host Python app/runtime separately.
 
+The 2026-12-06 to 2026-12-07 desktop pytest run on a Wayland host passed
+1,410 tests with 3 skips. Wi-Fi was the host's only uplink. The physical helper
+and MAC checks are still pending, as is H1, whether real NetworkManager reports
+`PORTAL` for the Wi-Fi device under a full-tunnel VPN. See the
+[security model](SECURITY_MODEL.md) and the
+[physical-card checklist](PHYSICAL_CARD_TEST.md).
+
 ---
 
 ## Open
+
+### Open — Desktop VPN offers can appear before helper reachability is verified
+
+The desktop app can create a lazy D-Bus proxy and enable NetworkManager-assisted
+offers even when the system bus is unreachable. This was reproduced using a
+nonexistent bus socket. If the helper is unreachable when the user selects
+**Open**, Gatepath stops and shows a warning. Successful isolated sign-in
+requires the host helper. [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
+
+### Open — Review desktop support bundles before sharing
+
+The collector's `--redact` filter misses desktop audit JSON with whitespace
+after colons. In a synthetic audit record, the SSID, gateway IP, and portal
+domain were all left intact. The archive also contains unfiltered system
+captures and the hostname. [Support bundle privacy](TROUBLESHOOTING.md#privacy)
 
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
@@ -141,7 +163,7 @@ BEFORE-WIRING checklist (all required before any code path may call Stage 2):
 - Confirm the D-Bus error names treated as definite rejections
   (`NMRejected`) against a real polkit denial.
 
-### Known limitation — secured captive networks are not supported
+### Known limitation — the desktop helper supports open captive networks
 
 `connectivity.rs` re-associates **open** SSIDs only (`key_mgmt=NONE`), which is
 the overwhelming captive-portal case. Secured captive networks (WPA2-PSK or
@@ -216,11 +238,10 @@ privilege:
   `.github/workflows/desktop.yml`'s `pytest` job now installs all three so
   it runs for real in CI.
 
-**Not yet closed:** the Rust-side `network_manager.rs` read still has no
-non-privileged automated coverage of its own (it was already correct, so
-nothing forced a companion Rust-side dbusmock test this round) — the
-`tests/e2e-hwsim/` harness remains the only thing exercising it. Worth a
-follow-up if the Rust proxy definitions ever change.
+**Remaining Rust coverage gap:** the Rust `Ip4Connectivity` read is exercised
+by `tests/e2e-hwsim/` and still lacks a nonprivileged wire test. The manual
+`desktop-hwsim.yml` workflow also runs live D-Bus checks for device lookup
+and the active AP security properties (#217).
 
 ### BLOCKER-DESK-003 (RESOLVED 2026-06-06) — Privileged exec paths validated on `mac80211_hwsim`
 

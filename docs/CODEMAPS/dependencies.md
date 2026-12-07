@@ -1,4 +1,4 @@
-<!-- Updated: 2026-10-04 | Sources: Python/Rust manifests, RPM spec, Android version catalog and CI -->
+<!-- Updated: 2026-12-07 | Sources: Python/Rust manifests, RPM spec, Android version catalog and CI -->
 
 # Dependencies Codemap
 
@@ -8,7 +8,7 @@
 - `dev` extra: `pytest>=8.0`, `pytest-timeout`
 - CI-only test deps (not in pyproject): `pyyaml`, `python-dbusmock` (private-bus
   NM wire-contract test), `PyGObject`/`dasbus` — installed by `desktop.yml`
-- Version: `1.2.1`; native RPM installs the app plus helper/runner. Required
+- Version: `1.2.2`; native RPM installs the app plus helper/runner. Required
   RPM GUI stack: `python3-gobject` (including Cairo), `python3-dasbus>=1.7`,
   GTK4, libadwaita and WebKitGTK 6.0. Fedora CI imports the installed UI/runner
   after installing with optional dependencies disabled and checks the runner's
@@ -45,9 +45,10 @@ NetworkManager (via D-Bus).
 - Compose BOM + ui/graphics/tooling-preview/material3
 - Hilt (`hilt.android` + `ksp` compiler, `hilt.navigation.compose`) — DI
 - `kotlinx.serialization.json`, `kotlinx.coroutines.android`
-- Build: AGP `9.4.1` (built-in Kotlin), compiler plugins `2.4.20`, Gradle
-  `9.8.0`, JDK 21; `compileSdk 37`, `targetSdk 35`, `minSdk 29`.
-  App version `1.2.1`; authoritative pins live in the version catalog/wrapper.
+- Build: AGP `9.5.2` (built-in Kotlin), compiler plugins `2.4.21`, Gradle
+  `9.9.2`, JDK 21; `compileSdk 37.1`, `targetSdk 35`, `minSdk 29`.
+  App version `1.2.2` (code 6) is set in the app build file. Dependency
+  and Gradle versions come from the version catalog and wrapper.
 - Dependabot-managed groups: `cargo` (desktop helper), `github-actions`, `gradle` (android) —
   see `.github/dependabot.yml`
 
