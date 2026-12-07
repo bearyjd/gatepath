@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -157,7 +158,8 @@ fun GatepathWebView(
         if (BuildConfig.DEBUG) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
-        WebView(context).apply {
+        // Keep the light prefers-color-scheme for portal pages in either app theme.
+        WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
             settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = false
