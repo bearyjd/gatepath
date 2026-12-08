@@ -6,7 +6,7 @@
 # (/var/lib/gatepath/helper-audit.jsonl, mode 0640):
 #
 #   sudo desktop/gatepath-netns-helper/packaging/collect-diagnostics.sh
-#   sudo .../collect-diagnostics.sh --redact      # strip SSIDs + gateway IPs
+#   sudo .../collect-diagnostics.sh --redact      # requires python3
 #
 # Output: ./gatepath-diagnostics-<host>-<UTC>.tar.gz  (override dir via $OUT_DIR).
 # See docs/TROUBLESHOOTING.md for how to read it.
@@ -76,9 +76,33 @@ cap versions.txt sh -c '
 # Audit logs are the substance. Bounded to the tail; redacted on request.
 redact() {
   if [ "$REDACT" = 1 ]; then
-    sed -E 's/("ssid":")[^"]*/\1REDACTED/g;
-            s/("gateway_ip":")[^"]*/\1REDACTED/g;
-            s/("portal_domain":")[^"]*/\1REDACTED/g'
+    python3 -I -c '
+import json
+import sys
+
+
+def reject_constant(_):
+    raise ValueError("invalid JSON constant")
+
+
+skipped = 0
+for line in sys.stdin.buffer:
+    try:
+        record = json.loads(line.decode("utf-8"), parse_constant=reject_constant)
+        if not isinstance(record, dict):
+            raise ValueError("audit record must be a JSON object")
+        for field in ("ssid", "gateway_ip", "portal_domain"):
+            if record.get(field) is not None:
+                record[field] = "REDACTED"
+        output = json.dumps(record, allow_nan=False)
+    except (ValueError, RecursionError):
+        skipped += 1
+        continue
+    print(output)
+
+if skipped:
+    print(f"collect-diagnostics: skipped {skipped} invalid audit record(s)", file=sys.stderr)
+'
   else
     cat
   fi

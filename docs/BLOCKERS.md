@@ -37,13 +37,6 @@ nonexistent bus socket. If the helper is unreachable when the user selects
 **Open**, Gatepath stops and shows a warning. Successful isolated sign-in
 requires the host helper. [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 
-### Open — Review desktop support bundles before sharing
-
-The collector's `--redact` filter misses desktop audit JSON with whitespace
-after colons. In a synthetic audit record, the SSID, gateway IP, and portal
-domain were all left intact. The archive also contains unfiltered system
-captures and the hostname. [Support bundle privacy](TROUBLESHOOTING.md#privacy)
-
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
 The safe half of Stage 2 exists in `desktop/gatepath/`: `mac_pin_policy`,
@@ -205,6 +198,12 @@ future, in-sandbox angle unrelated to DoH: the NetworkMonitor portal's
 ---
 
 ## Resolved
+
+### Resolved — Desktop diagnostics did not redact desktop app audit fields
+
+The collector's `--redact` mode parses each audit record as JSON, covering
+both the desktop app and helper formats. Review the bundle's system captures
+and hostname before sharing. [Support bundle privacy](TROUBLESHOOTING.md#privacy)
 
 ### BLOCKER-DESK-004 (RESOLVED 2026-07-07) — NM `Ip4Connectivity` wire-contract now covered outside the privileged harness
 

@@ -40,6 +40,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   records the check without logging the address. (#224)
 - **Desktop:** routine portal detection and opening messages log the hostname.
   Debug logging can include the full portal URL, including its query string. (#238)
+- **Desktop:** the source-tree diagnostics collector now masks SSID, gateway IP,
+  and portal domain fields in audit records when run with `--redact`, including
+  the JSON format written by the desktop app. Review the full bundle before
+  sharing it.
 
 ## [1.2.1] - 2026-12-04
 

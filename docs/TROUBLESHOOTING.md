@@ -173,10 +173,12 @@ name**, and **timestamps** — not the SSID or your traffic. The GUI/Android log
 additionally record the **SSID** and **gateway IP** (never page contents or
 credentials; see AUDIT_LOG_SCHEMA.md). The support bundle also includes raw
 NetworkManager and journald output, and its filename and environment file contain
-the hostname. The `--redact` filter can miss SSIDs, gateway IPs, and portal
-domains in the desktop app's audit records, which use spaces in JSON. It
-leaves journald and NetworkManager captures unchanged. Review all files and
-remove identifying values manually before sharing any part of the bundle.
+the hostname. The `--redact` option uses Python 3 to mask SSID, gateway IP,
+and portal domain fields in the copied audit records. It skips invalid audit
+records and reports how many it skipped. The system captures,
+archive name, and other audit fields can still identify your device or network.
+Review all files and remove identifying values before sharing any part of the
+bundle.
 
 Desktop app messages about detected or opened portals log the hostname at
 INFO. DEBUG messages can include full URLs with paths or query strings, so
