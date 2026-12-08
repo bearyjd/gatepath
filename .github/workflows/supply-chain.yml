@@ -59,7 +59,7 @@ jobs:
         # pyproject.toml (Python), and the Gradle build files (Android). It is a
         # source-tree scan, so resolution depth varies by ecosystem (Cargo.lock
         # is exact; Gradle/Python are best-effort from declarations).
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: cyclonedx-json
