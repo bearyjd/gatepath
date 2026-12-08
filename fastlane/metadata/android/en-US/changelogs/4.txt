@@ -1,5 +1,5 @@
 The sign-in screen now notices a completed sign-in by itself and hands the network back to Android, and has a Log button to export a step-by-step sign-in record.
 Fixed: the sign-in page no longer loads over a VPN or mobile data after a screen lock or app switch.
 Fixed: folding or rotating no longer rebuilds the sign-in screen.
-Fixed: the Tailscale check no longer runs through other VPNs.
+Fixed: the Tailscale check now requires a matching VPN address or interface name.
 Security: redirect addresses from the network are validated before loading.

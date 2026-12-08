@@ -25,9 +25,9 @@ sign-in in an isolated window instead of weakening your VPN or system setup.
 
 When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
 HTTP traffic until you authenticate through their portal page. Gatepath gives you a
-controlled, isolated window for completing that sign-in *without* exposing your VPN
-tunnel, encrypted DNS, or normal browsing traffic to the portal operator (on Android
-and the native Linux helper; the Flatpak cannot guarantee this, see below).
+controlled window for sign-in. On Android and on Linux with the host helper,
+Gatepath can isolate portal traffic from your VPN tunnel, encrypted DNS and
+normal browsing traffic.
 
 ## What problem are we trying to solve?
 
@@ -73,20 +73,28 @@ How far each platform gets:
   connectivity probe outside the VPN, and strict Private DNS can still block
   portals reached by hostname. While a portal is open, everything the Gatepath
   process sends goes over the Wi-Fi network.
-- **Linux desktop, native helper:** the Wi-Fi radio is moved into its own network
-  namespace and the sign-in window runs inside it. This is proven on virtual
-  radios only; a run on a physical Wi-Fi card is still pending. The radio is
-  taken from the host, so the host has no Wi-Fi until the session ends; it is
-  meant for the first sign-in, not for a network a live tunnel is already using. If the helper fails, Gatepath can fall
-  back to unconfined browsing. Diagnostic requests use the host's normal route, with no Wi-Fi during the session.
-- **Linux desktop, Flatpak without the helper:** this path does **not** keep the guard up. It cannot
-  bind portal traffic to the Wi-Fi interface, under a full-tunnel VPN the portal
-  may not load, and the documented advice is to pause the VPN, which is the
-  trade-off this project exists to avoid. Install the native helper alongside it if
-  you want the compartment (the Flatpak then uses the helper path).
+- **Linux desktop with the host helper:** Gatepath moves the Wi-Fi radio into
+  a dedicated network namespace and runs the sign-in window there. The host
+  loses access to that radio until the session ends. This path is designed for
+  initial sign-in on open captive networks. The namespace path has been
+  validated with virtual radios. Physical Wi-Fi-card confirmation is pending.
+  Diagnostic requests use the host's normal route.
+- **Linux desktop behind a VPN:** if Gatepath's HTTP probe misses the portal,
+  Gatepath can offer an isolated sign-in when it detects a VPN interface and
+  NetworkManager reports **Portal** for the Wi-Fi device's IPv4 connectivity.
+  Select **Open** to try the host helper. An unreachable helper or a refusal
+  ends the attempt and shows a VPN warning. A portal found by the ordinary
+  HTTP probe can still fall back to the unconfined WebView if the helper
+  fails. The offer was tested with a simulated NetworkManager signal. Its
+  availability with a real VPN client and NetworkManager remains unverified.
+  [Desktop security model](docs/SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
+- **Linux desktop without a reachable helper:** the portal window uses the
+  host route. A full-tunnel VPN may stop the page from loading or hide the
+  portal from detection. Installing the host helper enables isolation for both
+  the native app and Flatpak.
 - The portal page can still run its own trackers and navigate off-domain.
   Gatepath logs both and does not block them.
-- Secured (WPA2/WPA3) captive Wi-Fi is not supported on the desktop.
+- The desktop namespace helper supports open captive Wi-Fi only.
 
 The long version, including the trade-offs and the "isn't this more attack
 surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
@@ -113,21 +121,20 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 
 ## Platform comparison
 
-| Capability                                             | Android        | Desktop (Flatpak) |
+| Capability                                             | Android        | Linux desktop |
 |--------------------------------------------------------|----------------|-------------------|
-| Detect captive portal                                  | NetworkCallback| NetworkManager D-Bus + urllib fallback |
-| Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **No** in Flatpak; native netns helper validated on a `mac80211_hwsim` virtual-radio harness (`tests/e2e-hwsim/`), open networks only; physical-card confirmation pending — see [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | **No** in a Flatpak without the helper (user warned, advised to pause it); Flatpak plus the native helper uses the helper path; native helper: N/A, the host has no Wi-Fi for the session, so there is nothing for a tunnel to ride on, and the kill switch stays armed |
+| Detect captive portal                                  | NetworkCallback| HTTP probe, with a NetworkManager-assisted offer behind a VPN when the helper client is configured |
+| Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **Requires the host helper**, including with Flatpak. The netns helper was validated on open networks in a `mac80211_hwsim` virtual-radio harness. Physical-card confirmation is pending. [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
+| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | With the helper, the kill switch stays armed while the Wi-Fi radio is out of the host namespace. Without the helper, an active VPN can block sign-in. |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Wipe cookies / cache / storage on session close        | Yes            | Yes |
 | Auto-close session after timeout                       | Yes (10 min)   | Yes (10 min) |
 | Append-only audit log                                  | Yes (JSONL)    | Yes (JSONL) |
 
-The desktop app is honest about what it cannot guarantee in a Flatpak sandbox — see
-the security model. A privileged netns helper (`desktop/gatepath-netns-helper/`)
-closes the WiFi-binding gap for native (non-Flatpak) installs on Linux, including
-atomic distros like Bazzite: it moves the whole Wi-Fi PHY into a dedicated netns
+The privileged host helper (`desktop/gatepath-netns-helper/`) works with the
+native app and with Flatpak installs that can reach it, including on atomic
+distros such as Bazzite. It moves the whole Wi-Fi PHY into a dedicated netns
 (`iw phy … set netns`) and re-establishes connectivity inside it (`wpa_supplicant`
 + DHCP). This is validated end-to-end on a `mac80211_hwsim` virtual-radio harness
 (`tests/e2e-hwsim/`) for **open** captive networks; physical-card confirmation is
@@ -182,9 +189,9 @@ built by this repository's release workflow.
 
 | App      | What you get | Notes |
 |----------|--------------|-------|
-| Android  | `.apk` and `.aab` | Release-signed. Updates are manual for now. F-Droid is a goal, not yet published. |
+| Android  | `.apk` and `.aab` | Release-signed. Updates are manual for now. F-Droid is a goal, not yet published. [Android sign-in app setup](docs/howto/android-default-sign-in-app.md) |
 | Desktop  | `.flatpak` bundle; `gatepath-netns-helper.raw` (systemd sysext) | The sysext carries only the helper and needs the desktop app and its GTK/WebKit runtime on the host. Neither the Flatpak nor the sysext is in a store; Flathub is a goal, not yet published. |
-| Desktop, native | RPM, built from source | Not attached to releases yet. Build it with `desktop/gatepath-netns-helper/packaging/build-rpm.sh` (see [`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md)). It installs the whole desktop app plus the helper, and is the route that gives you the isolation described above. |
+| Desktop, native | RPM, built from source | Not attached to releases yet. Build it with `desktop/gatepath-netns-helper/packaging/build-rpm.sh` (see [`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md)). It installs the desktop app and the host helper together. |
 
 ## License
 

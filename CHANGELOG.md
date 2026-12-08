@@ -12,6 +12,41 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-07
+
+### Added
+
+- **Desktop:** when a VPN hides a portal from Gatepath's probe but NetworkManager
+  reports captive Wi-Fi, Gatepath offers to open a confined sign-in window.
+  The offer also works when only the Wi-Fi device's connectivity changes.
+  Gatepath asks before moving the interface and limits these attempts to four
+  per rolling hour. (#234, #238)
+
+### Fixed
+
+- **Android:** the app and its launch screen follow the system light or dark
+  theme. The sign-in WebView continues to request light styling from portal
+  pages. (#241)
+- **Desktop tests:** the PolicyKit fixture no longer restarts the host's
+  polkit service. (#235)
+
+### Security
+
+- **Desktop:** the host helper checks the Wi-Fi interface's MAC address before
+  bringing up the interface in the namespace and again after DHCP. A mismatch
+  aborts setup and tears down the namespace before the WebView opens. After
+  sign-in, Gatepath warns if NetworkManager
+  gives a random-MAC profile a different address when it reconnects. The helper
+  records the check without logging the address. (#224)
+- **Desktop:** routine portal detection and opening messages log the hostname.
+  Debug logging can include the full portal URL, including its query string. (#238)
+- **Desktop:** the source-tree diagnostics collector now masks SSID, gateway IP,
+  and portal domain fields in audit records when run with `--redact`, including
+  the JSON format written by the desktop app. Review the full bundle before
+  sharing it.
+- **Desktop:** the host helper updates `serde_json` to 1.0.157 to address
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [1.2.1] - 2026-12-04
 
 Metadata-only release: there are no code changes since 1.2.0. It corrects the
@@ -106,7 +141,8 @@ from 1.2.0; no application or helper source changed.
   screen no longer rebuilds it. A rebuild ran the whole check again, so it
   could swap the sign-in page for the "could not work out what this network
   is doing" card (typically right after signing in) or reload the portal
-  from its first page, losing what had been typed.
+  from its first page, losing what had been typed. The launcher sign-in screen
+  also keeps the current session across rotation and folding. (#197)
 - **Android:** a redacted diagnostics bundle now masks an IPv4 address
   glued to a letter or underscore (`SIP_172.20.9.99`), and an address or
   token right after a non-ASCII letter, which Android's regex engine read as
@@ -191,6 +227,8 @@ from 1.2.0; no application or helper source changed.
 
 - **Android:** incident evidence in the diagnostics bundle (probe path,
   resolver comparison, certificate summary, confinement).
+- **Android:** Share Diagnostics includes a bounded, app-private capture of the
+  portal page's console messages, with redaction enabled by default. (#160)
 - **Android:** WebView console capture is now tagged with the incident id it
   was recorded during; the diagnostics bundle says so when the capture's
   incident differs from the one the evidence above it describes, or when the
@@ -200,6 +238,8 @@ from 1.2.0; no application or helper source changed.
 
 ### Fixed
 
+- **Android:** the sign-in WebView reloads when the portal URL changes. Both
+  portal activities resize when the on-screen keyboard opens. (#158, #159)
 - **Android:** on venues whose walled garden lets Google's
   connectivity-check address through before sign-in (a Westin hotel portal,
   2026-10-01), the system sign-in screen said "Gatepath could not work out
@@ -281,12 +321,15 @@ from 1.2.0; no application or helper source changed.
 
 ### Added
 
-- **Captive-portal confinement — the core capability.** Android confines the
-  sign-in flow with `VpnService`-based leak detection (no root); the Linux desktop
-  moves the Wi-Fi interface into a dedicated **network namespace** via a
-  privileged, PolicyKit-gated Rust D-Bus helper (`gatepath-netns-helper`) and runs
-  the sign-in WebView confined to it — so the captive negotiation can't see or leak
-  the user's normal traffic, VPN, or private DNS.
+- **Captive-portal routing.** Android requests a process bind to the captive
+  Wi-Fi for sign-in without root. Version 1.1.0 added per-incident bind
+  verification. On Linux, the privileged, PolicyKit-gated Rust D-Bus helper
+  (`gatepath-netns-helper`) moves the Wi-Fi interface into a dedicated network
+  namespace and runs the sign-in WebView there. The helper automatically tears
+  down the namespace when the app disconnects or the portal process exits. (#23, #28)
+- **Android:** Gatepath can handle Android's “Sign in to Wi-Fi” notification.
+  It detects portals that return an HTTP 200 sign-in page and recognises
+  redirect hints in the page, including scripted location changes. (#5, #145)
 - **On-device audit log** of portal sessions (never page contents or credentials),
   with a single cross-platform schema (`docs/audit_log_schema.json`) enforced on
   both platforms; redaction of SSID / gateway IP / portal domain.
@@ -297,7 +340,9 @@ from 1.2.0; no application or helper source changed.
 - **Desktop live portal detection** — event-driven NetworkManager `StateChanged`
   signal monitoring drives detection → confined portal launch (polling fallback).
 - **Android "Share Diagnostics"** — a redaction-by-default support bundle
-  (`ACTION_SEND`) via a non-exported `FileProvider`.
+  (`ACTION_SEND`) via a non-exported `FileProvider`. The bundle reports the
+  captive probe's HTTP status, normalized content type and redirect signal.
+  A malformed audit record no longer prevents the rest from being read. (#146, #153)
 - **Packaging for the desktop helper:** a `systemd-sysext` image for
   immutable/atomic distros, **and an RPM `.spec`** (`packaging/gatepath-netns-helper.spec`)
   for traditional Fedora/RHEL — same canonical `/usr` layout, built and layout-checked
@@ -364,24 +409,25 @@ from 1.2.0; no application or helper source changed.
   in a subprocess and its observation counts died with it —
   `blocked_navigation_attempts` and `blocked_resource_requests` were never
   populated despite the schema documenting them as real counts, and neither was
-  the new `tls_cert_errors_bypassed`. Counts now travel back through a PID-keyed
-  file under `XDG_RUNTIME_DIR` and are folded into the session before the entry
-  is written. (#123)
+  the new `tls_cert_errors_bypassed`. This release added a PID-keyed file
+  under `XDG_RUNTIME_DIR` for returning the counts. The helper and WebView
+  used different PIDs, so helper-launched sessions still recorded zeros
+  until the fix in 1.2.0. (#123, #209)
 
 - **Desktop:** the app never rendered a captive portal unless the privileged
   netns helper was reachable. `window.open_portal` armed the 10-minute session
   timer and left the monitoring page up, because the "in-process WebView"
   fallback its comments described was never implemented —
   `portal_webview_runner` was the only caller of `make_webview` in the tree.
-  Every Flatpak install hit this: the sandbox has no `--system-talk-name` for
-  the helper, so the user saw nothing happen and got a `timeout` audit entry
-  ten minutes later. The window now renders the portal in-process for those
-  deployments, as `SECURITY_MODEL.md` already specified, and reports the
-  failure instead of hanging when WebKit can't start. (#125)
+  Without a reachable helper, the window now renders the portal in-process
+  with reduced isolation and reports a failure if WebKit cannot start. (#125)
+- **Desktop:** the Flatpak can contact the host helper over D-Bus for a
+  confined sign-in. The confined WebView uses the namespace's DNS configuration
+  so sign-in pages and form submissions can reach portal hostnames. (#137, #143)
 
 ### Security
 
-- Confinement (netns on desktop, `VpnService` on Android) is the product's core
+- Confinement (netns on desktop, Wi-Fi process binding on Android) is the product's core
   security property; the threat model is documented in `docs/SECURITY_MODEL.md`.
 - The Rust helper is `unsafe`-free (`unsafe_code = "deny"`) and PolicyKit-authorizes
   every privileged D-Bus call; its input validators are proptest- and fuzz-covered.
@@ -396,15 +442,16 @@ from 1.2.0; no application or helper source changed.
   `tls_cert_errors_bypassed`, so a session that rendered a page with an invalid
   certificate leaves evidence. Added as an `optional_fields` entry in the shared
   schema — no `schema_version` bump, and pre-existing log lines stay valid.
-  Always `0` on desktop, which has no TLS-error handler.
 
 ### Known limitations
 
-- Secured captive networks (WPA2-PSK / EAP) are **not** supported — open SSIDs only.
+- The desktop namespace helper supports open SSIDs only. Secured captive networks
+  (WPA2-PSK / EAP) are outside its scope.
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.1...main
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.2...main
+[1.2.2]: https://github.com/bearyjd/gatepath/compare/v1.2.1..v1.2.2
 [1.2.1]: https://github.com/bearyjd/gatepath/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.1.0

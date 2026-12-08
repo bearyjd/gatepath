@@ -51,6 +51,7 @@ fix and disclosure timeline with you. Credit is given on request.
 
 See [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) for what Gatepath
 protects and what it does not. Documented non-goals are not vulnerabilities.
-Examples: trackers and off-domain requests are observed, not blocked, on some
-platforms, and the Flatpak build cannot bind the portal session to the
-interface. Reports that show a documented guarantee failing are in scope.
+Gatepath observes and allows trackers and off-domain requests during
+sign-in. Desktop portal traffic uses the host route when a Flatpak install
+has no reachable host helper. Reports that show a documented guarantee
+failing are in scope.

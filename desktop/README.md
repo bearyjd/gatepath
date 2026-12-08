@@ -6,35 +6,45 @@ Captive portal handler for Linux desktop, distributed as a native RPM or Flatpak
 
 ## What it does
 
-Gatepath monitors NetworkManager for captive portal detection signals and opens
-an ephemeral WebKitGTK window for portal sign-in. When the optional host netns
-helper is available, it runs the portal WebView in a dedicated network namespace.
-Without that helper, the WebView uses the normal host route. It:
+Gatepath uses NetworkManager signals and an HTTP probe to detect captive
+portals. When the host netns helper is available, Gatepath runs the portal
+WebKitGTK window in a dedicated network namespace.
+
+- If a VPN is detected and the probe misses the portal, Gatepath can offer
+  isolated sign-in when NetworkManager reports **Portal** for the Wi-Fi
+  device's IPv4 connectivity. Select **Open** to try the host helper.
+  If the helper is unreachable or refuses, Gatepath shows a VPN warning
+  and ends the attempt.
+  [Desktop security model](../docs/SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
+- If the HTTP probe finds the portal and the helper is unavailable or refuses,
+  Gatepath can use the host's normal route. It warns before opening that
+  unconfined window when it detects a VPN.
+
+## Portal sessions
 
 - Observes and counts off-origin navigations and third-party tracker/analytics
   resource requests, but allows them so captive portals remain compatible.
 - Wipes all session data (cookies, cache, localStorage) on close.
 - Auto-closes after 10 minutes.
-- Detects active VPN interfaces and warns before opening the portal.
 - Writes an append-only audit log to `~/.local/share/gatepath/audit.jsonl`.
 
 ## Desktop limitations
 
-See [`docs/SECURITY_MODEL.md`](../docs/SECURITY_MODEL.md) for the full security
-model. Key desktop-specific limitations:
-
-- **Host helper available:** the privileged `gatepath-netns-helper` moves the
-  captive Wi-Fi PHY into a dedicated network namespace and runs the portal
-  WebView there. This path is validated with `mac80211_hwsim` for open captive
-  networks; physical Wi-Fi-card confirmation remains pending.
-- **Helper unavailable (including Flatpak-only installs):** the in-process
-  WebView is not bound to a specific network interface. If a full-tunnel VPN
-  is active, the portal page may not load. Gatepath warns before opening it;
-  pausing the VPN is the documented mitigation.
+- The native app and Flatpak can both use an installed, reachable host
+  helper. The helper moves the captive Wi-Fi radio into a dedicated network
+  namespace and runs the portal window there. This has been validated with
+  `mac80211_hwsim` for open captive networks. Physical Wi-Fi-card confirmation
+  is pending.
+- Without a reachable helper, a full-tunnel VPN can prevent the unconfined
+  portal window from loading or hide the portal from detection.
+- If a Wi-Fi profile uses a random MAC for each connection and the address
+  changes when NetworkManager reconnects, Gatepath can warn that the portal may
+  forget the sign-in. A `stable` MAC setting on the profile can preserve sign-in.
+  [MAC address across the handoff](../docs/DESKTOP_NETNS_DEPLOYMENT.md#mac-address-across-the-handoff-set-networkmanager-to-stable)
 
 ## Requirements
 
-- GNOME Platform 46 (via Flatpak)
+- GNOME Platform 49 (via Flatpak)
 - GTK 4 + libadwaita
 - WebKit2GTK 6.0 (preferred) or 4.1
 - GLib 2.80.1 or later (or a distro backport of the CVE-2024-34397 fix): older
@@ -68,7 +78,7 @@ options and the physical Wi-Fi validation limitation.
 
 ```bash
 # Install GUI extras (requires PyGObject system package)
-pip install -e ".[dev]"
+pip install -e ".[gui]"
 
 # Run without GTK (shows --help only)
 python -m gatepath --help

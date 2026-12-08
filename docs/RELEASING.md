@@ -54,31 +54,36 @@ release notes.
 
 ## 3. Cut a release
 
-1. Bump the version in `android/app/build.gradle.kts`:
-   - `versionCode` — integer, **must increase** every release.
-   - `versionName` — human string, e.g. `1.0.1`.
-   Keep desktop metadata aligned: `desktop/pyproject.toml`,
-   `desktop/gatepath-netns-helper/Cargo.toml` (and lockfile), the RPM spec,
-   `desktop/com.ventouxlabs.Gatepath.metainfo.xml`, and the desktop/store
-   manifests. Current app/helper metadata is `1.2.1`; that alone does not mean
-   a new release has been published.
-2. Add a changelog for the new `versionCode` at
-   `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
-   (F-Droid and Play both read these).
-2b. Roll the top-level [`CHANGELOG.md`](../CHANGELOG.md): rename the
-   `## [Unreleased]` section to the new version + date and start a fresh
-   `## [Unreleased]` above it. (The fastlane file is Android-only, end-user store
-   notes; `CHANGELOG.md` is the whole-project, developer-facing record.)
-3. Commit, then tag and push:
-   ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
-   ```
-4. `release.yml` builds, keystore-signs (if secrets are set), **keyless-signs
-   every artifact with cosign**, and publishes the GitHub Release with
-   `app-release.aab`, `app-release*.apk`, the SBOM, the desktop
-   `gatepath-netns-helper.raw` (systemd-sysext) and `gatepath.flatpak` bundle,
-   and a `.cosign.bundle` companion for each.
+The version PR prepares Gatepath 1.2.2 with Android version code 6.
+
+1. Update each version source in the same PR.
+
+   | Component | Files and fields |
+   | --- | --- |
+   | Android | `android/app/build.gradle.kts` — increase `versionCode` and set `versionName` |
+   | Desktop Python | `desktop/pyproject.toml` project version, `desktop/gatepath/__init__.py` module version, and `desktop/gatepath/__main__.py` CLI version |
+   | Rust helper | `desktop/gatepath-netns-helper/Cargo.toml` package version and the helper's own package entry in the adjacent `Cargo.lock` |
+   | Fedora RPM | `desktop/gatepath-netns-helper/packaging/gatepath-netns-helper.spec` default version and dated RPM changelog entry |
+   | AppStream | A dated desktop release entry in `desktop/com.ventouxlabs.Gatepath.metainfo.xml` |
+
+2. Write the Android-only store notes in
+   `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (500 characters
+   or fewer). In the project changelog, move the unreleased changes under the new
+   version and date, add a fresh Unreleased heading, and update the compare links.
+   The store submission drafts keep their own source pins until a published tag
+   is selected for distribution. See the [distribution guide](../distribution/README.md).
+3. Have the version PR reviewed and merged. Once release publication is approved,
+   tag the reviewed merge commit and push that tag. The tag starts the release
+   workflow.
+4. Wait for the release workflow to finish. It publishes the Android AAB and
+   APKs, the SBOM, the desktop sysext and Flatpak bundle, and their cosign
+   bundles. The GitHub release body records workflow provenance and whether
+   the Android artifacts lack a keystore signature.
+5. Edit the published GitHub release description and prepend the user-facing
+   changes from the matching version section of the tagged `CHANGELOG.md`.
+   Preserve the workflow-generated provenance paragraph and any Android signing
+   warning. Save and verify that both the version summary and the original
+   signing information appear in the published description.
 
 ## 4. Verify release provenance (cosign)
 
@@ -111,7 +116,9 @@ cosign verify-blob \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   gatepath-netns-helper.raw
 # …and likewise for gatepath.flatpak + gatepath.flatpak.cosign.bundle
-``` To accept any tag, swap `--certificate-identity` for
+```
+
+To accept any tag, swap `--certificate-identity` for
 `--certificate-identity-regexp 'https://github\.com/bearyjd/gatepath/\.github/workflows/release\.yml@refs/tags/v.*'`.
 
 This provenance is **independent of** the Android keystore signature (§2): cosign

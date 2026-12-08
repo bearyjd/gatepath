@@ -76,19 +76,19 @@ physical Wi-Fi adapter/open captive AP confirmation remains pending (#45).
 Secured SSIDs are unsupported by this path. Desktop diagnostics use the caller's
 normal route; the helper isolates portal browsing.
 
-If the helper is unavailable, fallback browsing uses the host route:
+The HTTP probe follows the host route. When it finds a portal, Gatepath uses
+the helper if available and can fall back to the in-process WebView if the
+helper is unavailable or refuses. The WebView then follows the host route.
+Gatepath audits the session as `unconfined` and shows a warning if it detects
+a VPN.
 
-1. We read NM's captive connectivity state and configured probe URL.
-2. We enumerate VPN interfaces (`tailscale0`, `tun*`, `wg*`, `ppp*`) and detect
-   exit-node mode for Tailscale.
-3. If a VPN is active and the portal opens in the in-process (unconfined) WebView, we
-   show a non-dismissible banner and recommend pausing the VPN. On the netns-helper path
-   the portal window is route-confined and no banner is shown.
-
-This is documented honestly to the user in the UI, in [SECURITY_MODEL.md](SECURITY_MODEL.md),
-and at portal-window time.
-Fallback sessions are audited as `unconfined`; installing the complete RPM does
-not turn helper failure into a fail-closed policy.
+When the HTTP probe misses the portal, a detected VPN and NetworkManager's
+per-device IPv4 `PORTAL` verdict can produce a sign-in offer if the helper
+client was initialized. The D-Bus proxy resolves the helper on first use.
+The user must select **Open** before Gatepath calls the helper. An
+unreachable helper or a refusal ends that attempt and shows a warning.
+Both the native app and Flatpak can complete this flow with a reachable host helper.
+[Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 
 ## Data lifetime
 

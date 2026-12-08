@@ -1,0 +1,1 @@
+Gatepath now follows Android’s light or dark theme, including the launch screen. Portal sign-in pages keep their light styling preference.

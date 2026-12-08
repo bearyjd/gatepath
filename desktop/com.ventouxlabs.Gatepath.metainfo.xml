@@ -51,6 +51,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.2.2" date="2026-12-07">
+      <description>
+        <p>If a VPN hides a portal from Gatepath's probe and NetworkManager reports captive Wi-Fi, Gatepath can ask to open an isolated sign-in window with the host helper.</p>
+        <p>The helper checks the Wi-Fi MAC address before and after moving the interface into the network namespace. Gatepath warns if NetworkManager changes a random-profile address when it reconnects after sign-in.</p>
+      </description>
+    </release>
     <release version="1.2.1" date="2026-12-04">
       <description>
         <p>Metadata-only re-release with no code changes since 1.2.0. It corrects the 1.2.0 release text, which wrongly said the desktop was unchanged: the desktop app and host helper did change in 1.2.0 (see that release's notes).</p>

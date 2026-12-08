@@ -5,6 +5,8 @@ captive-portal network interface, **observes** tracker/analytics requests in
 the portal WebView (counted in the audit log; allowed to load so captive
 vendors' GA/GTM embeds don't break the Continue button), wipes cookies +
 DOM storage + cache on session close, and writes an append-only audit log.
+The app interface and launch background follow Android's light or dark theme.
+Portal pages receive a light color preference.
 
 ## Build prerequisites
 
@@ -63,7 +65,7 @@ android/
 ├── gradlew / gradlew.bat     Wrapper scripts
 ├── run-jvm-tests.sh          JVM-only test driver
 └── app/
-    ├── build.gradle.kts      App 1.2.1: minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
+    ├── build.gradle.kts      App 1.2.2, minSdk 29, targetSdk 35, compileSdk 37.1, R8 on release
     ├── proguard-rules.pro
     └── src/
         ├── main/
@@ -115,12 +117,11 @@ Exactly these permissions are declared, per the security model:
 
 ## Making Gatepath your sign-in app
 
-Android's chooser only offers "Always" for the system's Captive Portal Login,
-not for Gatepath, and there is no default-app setting for captive portals. To
-always get Gatepath, turn the stock handler off (Settings, or two adb commands),
-which is reversible but leaves you with no fallback on networks Gatepath
-refuses (read the warning first). Step-by-step with screenshots, the risks and what was
-tested: [`docs/howto/android-default-sign-in-app.md`](../docs/howto/android-default-sign-in-app.md).
+Android's chooser reserves **Always** for the system's Captive Portal Login.
+On the tested Pixel, disabling the system handler left Gatepath as the only
+available handler. Direct launch on a live portal remains unverified. If
+Gatepath refuses a network, re-enable the system handler to sign in with it.
+[Setup and undo steps](../docs/howto/android-default-sign-in-app.md)
 
 ## Security model
 
