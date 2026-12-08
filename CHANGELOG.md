@@ -44,6 +44,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   and portal domain fields in audit records when run with `--redact`, including
   the JSON format written by the desktop app. Review the full bundle before
   sharing it.
+- **Desktop:** the host helper updates `serde_json` to 1.0.157 to address
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## [1.2.1] - 2026-12-04
 
