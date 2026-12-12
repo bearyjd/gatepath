@@ -1,0 +1,22 @@
+# Test harness selection
+
+Moved verbatim from CLAUDE.md.
+
+## Which test harness for which bug
+
+This repo has **four** test layers with different privilege/hardware
+requirements. Picking the wrong one wastes a full cycle — one of them
+structurally cannot run in a sandboxed agent session at all.
+
+| Symptom / area | Harness | Command | Runs in a sandboxed agent session? |
+|---|---|---|---|
+| Pure logic: audit log, blocked-domain matching, session state machine, VPN heuristics, probe URL logic | `android/run-jvm-tests.sh` or `./gradlew :app:test` | see above | Yes (JVM path); Gradle path needs Android SDK |
+| Android captive-portal UI flow, off-domain blocking, post-login validation | `tests/e2e-android/` (Docker + AOSP emulator) | `(cd android && ./gradlew :app:assembleDebug); cd tests/e2e-android && ./run-e2e.sh` | **No** — needs `/dev/kvm`. Use CI (`.github/workflows/android-e2e.yml`) or a KVM-capable host. |
+| Desktop captive-portal UI flow, netns D-Bus orchestration (faked PHY) | `tests/e2e-docker/` (two-container podman/docker compose) | `cd tests/e2e-docker && ./run-e2e.sh` | Usually yes if Docker/podman is available; no root/netns privilege needed (veth substrate — `privileged_path: skipped` is expected and correct here, not a failure) |
+| Real Wi-Fi PHY move, in-netns `wpa_supplicant`/DHCP, no-leak confinement proof | `tests/e2e-hwsim/` (`mac80211_hwsim` virtual radio) | `bash tests/e2e-hwsim/build-helper.sh` (as normal user) then `sudo bash tests/e2e-hwsim/run.sh` | **No** — needs real root + netns + kernel-module privilege on bare metal (or a self-hosted CI runner). Run `sudo bash tests/e2e-hwsim/preflight.sh` first; it is read-mostly and tells you exactly what's missing. |
+| GrapheneOS-specific captive-portal bugs | Not reproducible via any harness here — GrapheneOS hardcodes probe URLs in its patched NetworkStack (see `docs/TESTING_ANDROID.md`). Needs a physical Graphene device. | — | No |
+| Secured (WPA2-PSK/EAP) captive Wi-Fi | Not implemented — `desktop/gatepath-netns-helper` returns `ConnectivityError::Unsupported` by design (`docs/BLOCKERS.md`). Don't try to "fix" this without reading that entry first. | — | N/A |
+
+If a bug report doesn't clearly map to one row, start with the JVM/pytest
+unit layer and `mockportal/` fixtures before reaching for a Docker/emulator
+harness — most business-logic bugs don't need one.
