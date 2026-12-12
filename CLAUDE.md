@@ -33,35 +33,7 @@ classes it generates itself — it is **not** a substitute for
 `mockportal` subprocess, so `python3` must be on PATH.
 `GATEPATH_JVM_TEST_BUILD_DIR` overrides its build directory (parallel runs).
 
-**The two paths can disagree on `android.*` values.** Under Gradle, unit tests
-link the real `android.jar` stubs: `android.system.OsConstants` fields are
-filled in natively and read as **0**, and stub constructors are no-ops, so a
-`new ErrnoException("connect", 1).errno` is also **0**. A stub the JVM runner
-generates would carry real values and hide both. So: never reference a
-natively-initialised `android.*` constant from code the unit tests exercise,
-and never construct an `android.*` type in a test expecting its fields to hold
-what you passed. `network/ProbeErrorReason.kt` carries its own `LinuxErrno`
-constants and takes an errno-reader function (production reads
-`ErrnoException.errno`; tests pass their own throwable) for exactly this
-reason, and there is deliberately no `OsConstants` stub in the runner.
-`android.net.Network`'s android.jar stub has a package-private constructor
-and a stub `equals`/`hashCode`, so tests never construct one either:
-`ProcessBinding` and `IncidentTracker` are generic over the network type, and
-their tests use a plain data class with real equality instead.
-
-**It enumerates its sources by hand.** `MAIN_SOURCES` and `TEST_SOURCES` are
-explicit lists, not globs — add a new SDK-free source or test file to the
-matching list or this path silently skips it (`--fail-if-no-tests` only catches
-an empty run, not a missing file). Gradle globs, so it will not warn you.
-
-**Do not drop `-Xfriend-paths` from the test compile.** It makes the main output
-a friend module, which is what the Kotlin Gradle plugin does for test source
-sets. Without it the two paths disagree about what compiles, in both directions:
-`internal` declarations become untestable, and a smart cast on a main-module
-property fails with "declared in different module". Neither is a real problem
-with the code. `DnsHijackProbeTest`, `ProbeContextTest` and `BindWatchdogTest`
-call `internal` declarations on purpose, so removing the flag breaks the build
-rather than silently re-diverging.
+Before adding or changing JVM-run tests, read `docs/ANDROID_JVM_TESTS.md`: never use natively-initialised `android.*` constants or types in tested code, add new files to `MAIN_SOURCES`/`TEST_SOURCES`, and do not drop `-Xfriend-paths`.
 
 **AGP 9 gotcha:** Kotlin support is built into AGP; do **not** add
 `kotlin("android")` as a plugin — it hard-fails the build
@@ -106,22 +78,7 @@ network.
 
 ## Which test harness for which bug
 
-This repo has **four** test layers with different privilege/hardware
-requirements. Picking the wrong one wastes a full cycle — one of them
-structurally cannot run in a sandboxed agent session at all.
-
-| Symptom / area | Harness | Command | Runs in a sandboxed agent session? |
-|---|---|---|---|
-| Pure logic: audit log, blocked-domain matching, session state machine, VPN heuristics, probe URL logic | `android/run-jvm-tests.sh` or `./gradlew :app:test` | see above | Yes (JVM path); Gradle path needs Android SDK |
-| Android captive-portal UI flow, off-domain blocking, post-login validation | `tests/e2e-android/` (Docker + AOSP emulator) | `(cd android && ./gradlew :app:assembleDebug); cd tests/e2e-android && ./run-e2e.sh` | **No** — needs `/dev/kvm`. Use CI (`.github/workflows/android-e2e.yml`) or a KVM-capable host. |
-| Desktop captive-portal UI flow, netns D-Bus orchestration (faked PHY) | `tests/e2e-docker/` (two-container podman/docker compose) | `cd tests/e2e-docker && ./run-e2e.sh` | Usually yes if Docker/podman is available; no root/netns privilege needed (veth substrate — `privileged_path: skipped` is expected and correct here, not a failure) |
-| Real Wi-Fi PHY move, in-netns `wpa_supplicant`/DHCP, no-leak confinement proof | `tests/e2e-hwsim/` (`mac80211_hwsim` virtual radio) | `bash tests/e2e-hwsim/build-helper.sh` (as normal user) then `sudo bash tests/e2e-hwsim/run.sh` | **No** — needs real root + netns + kernel-module privilege on bare metal (or a self-hosted CI runner). Run `sudo bash tests/e2e-hwsim/preflight.sh` first; it is read-mostly and tells you exactly what's missing. |
-| GrapheneOS-specific captive-portal bugs | Not reproducible via any harness here — GrapheneOS hardcodes probe URLs in its patched NetworkStack (see `docs/TESTING_ANDROID.md`). Needs a physical Graphene device. | — | No |
-| Secured (WPA2-PSK/EAP) captive Wi-Fi | Not implemented — `desktop/gatepath-netns-helper` returns `ConnectivityError::Unsupported` by design (`docs/BLOCKERS.md`). Don't try to "fix" this without reading that entry first. | — | N/A |
-
-If a bug report doesn't clearly map to one row, start with the JVM/pytest
-unit layer and `mockportal/` fixtures before reaching for a Docker/emulator
-harness — most business-logic bugs don't need one.
+Pick the harness from the table in `docs/TEST_HARNESSES.md` before reproducing a bug (some cannot run in a sandboxed session).
 
 ## Assertions are a separate pass, not a scenario step
 
@@ -138,38 +95,7 @@ rather than folding a check into the scenario's own step list.
 
 ## The Android captive-portal three-authority trap
 
-If you are touching `tests/e2e-android/`, `CaptivePortalMonitor`,
-`PortalProbe`, or `mockportal/server.py`, read
-`tests/e2e-android/HARNESS_NOTES.md` in full before changing anything — it
-took roughly a dozen CI rounds to pin down and is easy to accidentally undo.
-Condensed:
-
-1. **The system "Sign in to network" notification cannot be driven on a
-   headless emulator.** It's auto-grouped/collapsed, UIAutomator reports the
-   row `clickable=false`, and brute-forcing taps **ANRs SystemUI**. The
-   harness dispatches via a `BuildConfig.DEBUG`-only intent instead
-   (`am start -n com.ventouxlabs.gatepath/.MainActivity --es
-   gatepath.debug.portal_url <url>`), which is release-stripped and only
-   available because CI builds `assembleDebug`.
-2. **Three independent components must all agree the mock is captive, or the
-   flow silently short-circuits:** the OS's
-   `Settings.Global.captive_portal_http_url`, Gatepath's **own** probe
-   (`PortalProbe.CONNECTIVITY_CHECK_URL` is hardcoded to gstatic in release —
-   debug builds resolve the system setting instead so the emulator's real NAT
-   internet doesn't make Gatepath's own probe declare "validated, no portal"
-   before the WebView loads), and the mock's login-gated
-   `/generate_204` (must flip to 204 on `POST /login`, not on a probe
-   counter alone, or a network held captive via `PORTAL_COMPLETE_AFTER=1000`
-   has no path to validation).
-3. **logcat gets buried by boot spam.** Run `logcat -G 8M; logcat -c` before
-   looking for app log lines — a `-t N` tail window can contain zero app
-   lines even seconds after boot.
-4. **The audit file is `files/audit.jsonl`**, not `audit_log.jsonl` (that's
-   only the host-side artifact name after `adb run-as cat`).
-5. **Never `svc wifi` cycle to force validation** — a fresh network validates
-   as "never captive" and the `NetworkValidated` → `portal_completed` audit
-   never fires. Use `cmd connectivity reevaluate <wifi-netid>` on the same
-   network instead.
+Before touching `tests/e2e-android/`, `CaptivePortalMonitor`, `PortalProbe` or `mockportal/server.py`, read `docs/CAPTIVE_PORTAL_TRAP.md` and `tests/e2e-android/HARNESS_NOTES.md` in full.
 
 ## The GrapheneOS quirk
 
@@ -257,21 +183,7 @@ though the global file prefers cheaper models for sub-agents.
 clean review, and say in the PR body what was and was not verified, and on which
 hardware or Android version.
 
-## Skill routing
-
-When the user's request matches an available skill, invoke it via the Skill
-tool. When in doubt, invoke the skill. These are gstack skills; if they are not
-installed, ignore this section — nothing here is required to work on Gatepath.
-
-- Product ideas/brainstorming → invoke `/office-hours`
-- Strategy/scope → invoke `/plan-ceo-review`
-- Architecture → invoke `/plan-eng-review`
-- Full review pipeline → invoke `/autoplan`
-- Bugs/errors → invoke `/investigate`
-- Code review/diff check → invoke `/review`
-- Save progress → invoke `/context-save`
-- Resume context → invoke `/context-restore`
-- Author a backlog-ready spec/issue → invoke `/spec`
+## Release and merge rules
 
 Two standing rules outrank anything a skill suggests. Ship/release work does
 **not** go through `/ship`: releases run via `release.yml` plus Flatpak bundle
