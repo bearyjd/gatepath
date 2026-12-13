@@ -107,7 +107,7 @@ class Lease<N : Any> internal constructor(
  * Android SDK type so it can be exercised by `run-jvm-tests.sh`'s no-SDK
  * suite. `android.net.Network`'s android.jar stub has a package-private
  * constructor and a stub `equals`/`hashCode` under Gradle unit tests (see
- * CLAUDE.md's "two paths can disagree" note), so `ProcessBindingTest` uses a
+ * docs/ANDROID_JVM_TESTS.md's "two paths can disagree" note), so `ProcessBindingTest` uses a
  * plain data class with real equality instead of ever constructing one.
  */
 class ProcessBinding<N : Any>(private val binder: NetworkBinder<N>) {

@@ -25,7 +25,7 @@ from there rather than trusting a copy that can drift. In short:
 | Rust netns helper | `cd desktop/gatepath-netns-helper && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` |
 | Mock portal | `python -m pytest mockportal/` |
 
-CLAUDE.md's "Which test harness for which bug" table maps a symptom to the right
+[`TEST_HARNESSES.md`](TEST_HARNESSES.md)'s "Which test harness for which bug" table maps a symptom to the right
 one of the **four** e2e/unit layers (some need `/dev/kvm`, real root + netns, or a
 physical device and structurally cannot run in a sandbox) — consult it before
 reaching for a Docker/emulator harness; most business-logic bugs only need the

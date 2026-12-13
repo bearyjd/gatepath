@@ -1,7 +1,5 @@
 # Android JVM test runner caveats
 
-Moved verbatim from CLAUDE.md.
-
 **The two paths can disagree on `android.*` values.** Under Gradle, unit tests
 link the real `android.jar` stubs: `android.system.OsConstants` fields are
 filled in natively and read as **0**, and stub constructors are no-ops, so a

@@ -1,9 +1,5 @@
 # Android captive-portal three-authority trap
 
-Moved verbatim from CLAUDE.md.
-
-## The Android captive-portal three-authority trap
-
 If you are touching `tests/e2e-android/`, `CaptivePortalMonitor`,
 `PortalProbe`, or `mockportal/server.py`, read
 `tests/e2e-android/HARNESS_NOTES.md` in full before changing anything — it

@@ -20,7 +20,7 @@ import org.junit.Test
  * [android.net.Network]: under Gradle unit tests, `android.net.Network`'s
  * android.jar stub has a package-private constructor (so it cannot be
  * constructed here at all) and a stub `equals` that returns false even for
- * `a == a` (see CLAUDE.md's "two paths can disagree" note). [ProcessBinding]
+ * `a == a` (see docs/ANDROID_JVM_TESTS.md's "two paths can disagree" note). [ProcessBinding]
  * is generic over the network type for exactly this reason.
  */
 class ProcessBindingTest {
