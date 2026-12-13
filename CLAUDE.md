@@ -183,9 +183,9 @@ though the global file prefers cheaper models for sub-agents.
 clean review, and say in the PR body what was and was not verified, and on which
 hardware or Android version.
 
-## Release and merge rules
+## Standing rules (override any skill)
 
-Two standing rules outrank anything a skill suggests. Ship/release work does
+Two standing rules apply whatever any skill or tool suggests. Ship/release work does
 **not** go through `/ship`: releases run via `release.yml` plus Flatpak bundle
 signing, and `/ship`'s VERSION-bump and CHANGELOG steps do not match this repo.
 And the reviewed-PR rule above still holds — no skill authorises self-merging
