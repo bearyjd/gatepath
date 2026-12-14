@@ -1,5 +1,9 @@
 # Android JVM test runner caveats
 
+Android unit tests run two ways: Gradle (`./gradlew :app:test`, from
+`android/`) and the no-SDK fallback, `android/run-jvm-tests.sh`. These are
+the "two paths" below.
+
 **The two paths can disagree on `android.*` values.** Under Gradle, unit tests
 link the real `android.jar` stubs: `android.system.OsConstants` fields are
 filled in natively and read as **0**, and stub constructors are no-ops, so a
@@ -16,7 +20,7 @@ and a stub `equals`/`hashCode`, so tests never construct one either:
 `ProcessBinding` and `IncidentTracker` are generic over the network type, and
 their tests use a plain data class with real equality instead.
 
-**It enumerates its sources by hand.** `MAIN_SOURCES` and `TEST_SOURCES` are
+**`run-jvm-tests.sh` enumerates its sources by hand.** `MAIN_SOURCES` and `TEST_SOURCES` are
 explicit lists, not globs — add a new SDK-free source or test file to the
 matching list or this path silently skips it (`--fail-if-no-tests` only catches
 an empty run, not a missing file). Gradle globs, so it will not warn you.

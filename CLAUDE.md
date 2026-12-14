@@ -34,8 +34,8 @@ classes it generates itself — it is **not** a substitute for
 `mockportal` subprocess, so `python3` must be on PATH.
 `GATEPATH_JVM_TEST_BUILD_DIR` overrides its build directory (parallel runs).
 
-Before adding or changing SDK-free code under `android/app/src/main` or its
-tests, read `docs/ANDROID_JVM_TESTS.md`: don't reference natively-initialised
+Before adding or changing Android code that unit tests exercise (Gradle or
+`run-jvm-tests.sh`), or its tests, read `docs/ANDROID_JVM_TESTS.md`: don't reference natively-initialised
 `android.*` constants (e.g. `OsConstants`) from tested code, don't construct
 `android.*` types in tests expecting their fields to hold what you passed, add
 new files to `MAIN_SOURCES`/`TEST_SOURCES` in `run-jvm-tests.sh`, and keep
@@ -85,8 +85,9 @@ network.
 ## Which test harness for which bug
 
 Pick the harness from the table in `docs/TEST_HARNESSES.md` before reproducing
-a bug (some cannot run in a sandboxed session). Secured (WPA2) captive Wi-Fi is
-unsupported by design: read `docs/BLOCKERS.md` before trying to "fix" it.
+a bug (some cannot run in a sandboxed session). Secured (WPA2-PSK/EAP) captive Wi-Fi is
+unsupported by design: read `docs/BLOCKERS.md` before trying to "fix" it. If a
+bug maps to no row, start with the JVM/pytest unit tests and `mockportal/`.
 
 ## Assertions are a separate pass, not a scenario step
 
