@@ -31,7 +31,7 @@ import java.net.URI
  * the network type [N] — production instantiates this with
  * [android.net.Network], but this file stays free of that Android SDK type:
  * its android.jar stub has a package-private constructor and a stub
- * `equals`/`hashCode` under Gradle unit tests (see CLAUDE.md's "two paths
+ * `equals`/`hashCode` under Gradle unit tests (see docs/ANDROID_JVM_TESTS.md's "two paths
  * can disagree" note), so tests here use a plain data class with real
  * equality instead of ever constructing one.
  *
