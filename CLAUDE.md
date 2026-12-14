@@ -4,7 +4,8 @@ Security-focused captive-portal handler. Two independent apps sharing **no
 code**, only an audit-log schema and a security model: `android/` (Kotlin /
 Jetpack Compose / Hilt) and `desktop/` (Python 3.11+ / GTK4 / WebKit2GTK) plus
 `desktop/gatepath-netns-helper/` (Rust, privileged netns helper). `mockportal/`
-is a shared, stdlib-only mock captive portal used by every test layer below.
+is a shared, stdlib-only mock captive portal used by every test layer (see
+`docs/TEST_HARNESSES.md`).
 
 Read first, in order: `docs/SECURITY_MODEL.md` (what this protects, by
 platform), `docs/ARCHITECTURE.md` (why two apps, not one), `docs/ROADMAP.md`
@@ -33,7 +34,12 @@ classes it generates itself — it is **not** a substitute for
 `mockportal` subprocess, so `python3` must be on PATH.
 `GATEPATH_JVM_TEST_BUILD_DIR` overrides its build directory (parallel runs).
 
-Before adding or changing JVM-run tests, read `docs/ANDROID_JVM_TESTS.md`: never use natively-initialised `android.*` constants or types in tested code, add new files to `MAIN_SOURCES`/`TEST_SOURCES`, and do not drop `-Xfriend-paths`.
+Before adding or changing SDK-free code under `android/app/src/main` or its
+tests, read `docs/ANDROID_JVM_TESTS.md`: don't reference natively-initialised
+`android.*` constants (e.g. `OsConstants`) from tested code, don't construct
+`android.*` types in tests expecting their fields to hold what you passed, add
+new files to `MAIN_SOURCES`/`TEST_SOURCES` in `run-jvm-tests.sh`, and keep
+`-Xfriend-paths`.
 
 **AGP 9 gotcha:** Kotlin support is built into AGP; do **not** add
 `kotlin("android")` as a plugin — it hard-fails the build
@@ -78,7 +84,9 @@ network.
 
 ## Which test harness for which bug
 
-Pick the harness from the table in `docs/TEST_HARNESSES.md` before reproducing a bug (some cannot run in a sandboxed session).
+Pick the harness from the table in `docs/TEST_HARNESSES.md` before reproducing
+a bug (some cannot run in a sandboxed session). Secured (WPA2) captive Wi-Fi is
+unsupported by design: read `docs/BLOCKERS.md` before trying to "fix" it.
 
 ## Assertions are a separate pass, not a scenario step
 
@@ -95,7 +103,11 @@ rather than folding a check into the scenario's own step list.
 
 ## The Android captive-portal three-authority trap
 
-Before touching `tests/e2e-android/`, `CaptivePortalMonitor`, `PortalProbe` or `mockportal/server.py`, read `docs/CAPTIVE_PORTAL_TRAP.md` and `tests/e2e-android/HARNESS_NOTES.md` in full.
+Before touching `tests/e2e-android/`, `CaptivePortalMonitor`, `PortalProbe` or
+`mockportal/server.py`, or debugging on an emulator, read
+`docs/CAPTIVE_PORTAL_TRAP.md` and `tests/e2e-android/HARNESS_NOTES.md` in full.
+Never `svc wifi` cycle to force validation; use
+`cmd connectivity reevaluate <wifi-netid>`.
 
 ## The GrapheneOS quirk
 
