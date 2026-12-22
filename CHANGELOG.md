@@ -12,6 +12,12 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Desktop:** the VPN sign-in offer no longer appears when the system bus or
+  the host helper is unreachable. Gatepath checks before each offer, without
+  starting the helper.
+
 ## [1.2.2] - 2026-12-07
 
 ### Added

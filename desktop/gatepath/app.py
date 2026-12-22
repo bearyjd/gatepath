@@ -17,14 +17,15 @@ logger = logging.getLogger(__name__)
 
 
 def _try_build_isolation():
-    """Probe the helper at startup. Returns
+    """Build the (lazy) helper client at startup. Returns
     ``(DesktopIsolation | None, CaptiveInterfaceLookup | None)``.
 
-    On any failure (helper not installed, system bus unreachable, dasbus
-    missing) returns ``(None, None)`` and logs a warning. The window
-    receives ``None`` and falls back to the existing in-process WebView
-    path — Flatpak-only deployments hit this path by design (no helper
-    inside the sandbox).
+    Returns ``(None, None)`` if the client cannot be built (dasbus missing);
+    the window then uses the in-process WebView path. Success does NOT mean the
+    helper or the bus is reachable: nothing is contacted here. The client is
+    kept even when the helper is absent, so that a probe-detected portal still
+    tries a helper that appeared later; NM-triggered offers are gated on
+    ``HelperReachability`` (see ``_monitor_starter``).
     """
     from gatepath.netns_client import HelperUnavailable, NetnsClient  # noqa: PLC0415
 
@@ -51,22 +52,29 @@ def _try_build_isolation():
 
     isolation = DesktopIsolation(client, signals)
     lookup = NMCaptiveInterfaceLookup()
-    logger.info("netns helper detected; isolation enabled")
+    logger.info("netns helper client configured (reachability not checked yet)")
     return isolation, lookup
 
 
 def _monitor_starter(captive_lookup):
     """``start_nm_monitor`` bound to the helper's captive-interface lookup.
 
-    The NM-``PORTAL`` trigger is enabled only when the netns helper exists
-    (``captive_lookup`` is not None); without it the portal would open in-process
-    on a URL a host VPN still routes.
+    The NM-``PORTAL`` trigger needs the helper client (``captive_lookup`` is not
+    None) and, checked on the monitor's worker thread before each offer, a
+    helper the bus can reach; without it the portal would open in-process on a
+    URL a host VPN still routes.
     """
     from gatepath import portal_monitor  # noqa: PLC0415
+    from gatepath.helper_reachability import HelperReachability  # noqa: PLC0415
+
+    reachable = HelperReachability() if captive_lookup is not None else None
 
     def start(on_detected, **kwargs):
         return portal_monitor.start_nm_monitor(
-            on_detected, captive_lookup=captive_lookup, **kwargs
+            on_detected,
+            captive_lookup=captive_lookup,
+            helper_reachable=reachable,
+            **kwargs,
         )
 
     return start

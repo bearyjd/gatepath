@@ -118,6 +118,7 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
         captive_lookup=_Lookup("wlan0"),
         vpn_active=_VPN,
         on_nm_triggered=on_nm,
+        helper_reachable=lambda: True,
     )
     try:
         assert isinstance(monitor, NMSignalMonitor)
@@ -203,6 +204,7 @@ def test_start_nm_monitor_routes_probe_urls_to_the_plain_callback(monkeypatch) -
         captive_lookup=_Lookup(None),
         vpn_active=_VPN,
         on_nm_triggered=nm.append,
+        helper_reachable=lambda: True,
     )
     try:
         signals.callback()
@@ -217,4 +219,15 @@ def test_lookup_without_an_nm_callback_is_refused() -> None:
     with pytest.raises(ValueError):
         start_nm_monitor(
             print, signals_factory=lambda: _Signals(), captive_lookup=_Lookup("wlan0")
+        )
+
+
+def test_lookup_without_a_reachability_check_is_refused() -> None:
+    """A caller that forgets the check must fail loudly, not offer blindly."""
+    with pytest.raises(ValueError, match="helper_reachable"):
+        start_nm_monitor(
+            print,
+            signals_factory=lambda: _Signals(),
+            captive_lookup=_Lookup("wlan0"),
+            on_nm_triggered=print,
         )

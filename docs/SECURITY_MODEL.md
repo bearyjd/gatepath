@@ -664,16 +664,28 @@ only in debug builds and is stripped from release, like every other
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
   therefore also used, but only to **offer** a window, and only when all of these
-  hold: the helper client was initialized, a VPN interface is detected (no widening for
+  hold: the netns helper is reachable, a VPN interface is detected (no widening for
   non-VPN users; with no VPN no NM lookup is made at all), no session is active, and
-  the gate allows it. Creating the D-Bus proxy can succeed before the helper is
-  reachable, so the offer can appear without a working helper. The offer is an
+  the gate allows it. The offer is an
   in-window banner with fixed text ("Sign-in page
   detected behind your VPN. Open it in the isolated window?") and an explicit "Open"
   button; **nothing engages the helper until the user clicks**. An unanswered prompt
   expires after 120 s and counts as a decline. An NM-triggered open never falls back
   to an in-process WebView: if the helper is unavailable or refuses it shows the VPN
   banner and stops.
+- **Helper reachability** (`helper_reachability.py`) is asked of the bus daemon, not
+  the helper: the name has an owner (`NameHasOwner`) or a service file
+  (`ListActivatableNames`). Neither call starts the helper or prompts. No bus, an error
+  or a timeout means unreachable, so no offer. It runs on the monitor's worker thread
+  before each offer and is never cached. A helper that appears after start-up is
+  therefore offered at the next check (an NM signal or a bounded re-read; installing it
+  does not itself wake a check), and the checks it missed spend no budget and start no
+  cooldown. If the helper goes away, no further offer is made; an offer already on
+  screen stays, and clicking it is refused with the VPN banner. "Activatable" does not
+  prove the helper will start: that failure also appears only after the click. A portal
+  found by the HTTP probe does not depend on this check. In the Flatpak, both calls pass
+  the bus proxy with the existing helper grant; without that grant (the draft Flathub
+  manifest) the helper is always unreachable and no NM offer is made.
 - **NM trigger bounds (exact):** one offer in flight at a time; every outcome is
   bound to its own offer id, so a late report cannot clear a newer offer. After a
   window opens the interface is spent. A spent interface is released when any of:

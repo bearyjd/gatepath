@@ -144,9 +144,11 @@ A helper entry looks like:
 
 - **The portal never opens.** If Gatepath offers isolated sign-in behind a
   VPN, select **Open** to start. The offer appears when the HTTP probe misses
-  the portal, a VPN is detected, the helper client is initialized, and
+  the portal, a VPN is detected, the host helper is reachable, and
   NetworkManager reports `PORTAL` for the Wi-Fi device's IPv4 connectivity.
-  The offer can appear before Gatepath verifies that the host helper is reachable.
+  If the log says `netns helper not reachable`, the helper is not installed or
+  the system bus has not loaded its service file. After installing it, reconnect
+  to the network.
   If the helper ran, check its last audit `decision` using the refusal table
   above. After a successful setup, check for WebView launch or display errors
   (`spawn_failed` or `invalid_display_env`).
