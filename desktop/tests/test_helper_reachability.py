@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import Optional
 
 import pytest
 
+from gatepath.__main__ import _build_parser
 from gatepath.helper_reachability import HelperReachability
 from gatepath.nm_retrigger_gate import CaptiveReading, CaptiveState, NMRetriggerGate
 from gatepath.portal_monitor import (
@@ -23,6 +25,7 @@ from gatepath.portal_monitor import (
 
 CHECK_URL = "http://check.example/"
 PORTAL_URL = "http://portal.example/login"
+TROUBLESHOOTING = Path(__file__).resolve().parents[2] / "docs" / "TROUBLESHOOTING.md"
 
 
 class _Lookup:
@@ -150,3 +153,22 @@ def test_a_failing_connection_is_unreachable_and_logged_once(caplog) -> None:
     assert [r.getMessage() for r in caplog.records] == [
         "netns helper not reachable (no bus); no NM-triggered offers"
     ]
+
+
+def test_troubleshooting_names_a_log_level_that_shows_the_refusal(caplog) -> None:
+    """The log line is the only clue to a missing offer, and the default hides it."""
+    def connect():  # type: ignore[no-untyped-def]
+        raise RuntimeError("no bus")
+
+    with caplog.at_level(logging.DEBUG, logger="gatepath.helper_reachability"):
+        HelperReachability(connect)()
+    (record,) = caplog.records
+    scenario = TROUBLESHOOTING.read_text(encoding="utf-8").split(
+        "- **The portal never opens.**", 1
+    )[1].split("\n- **", 1)[0]
+
+    assert "netns helper not reachable" in record.getMessage()
+    assert "`netns helper not reachable`" in scenario
+    flag = ["--log-level", record.levelname]
+    assert _build_parser().parse_args(flag).log_level == record.levelname
+    assert f"`gatepath {' '.join(flag)}`" in scenario

@@ -37,7 +37,7 @@ checks. If a `SetupCaptive` fails, walk this list first.
 
 | Requirement | Check | If missing |
 |---|---|---|
-| Helper installed + activatable | `systemctl status gatepath-netns-helper` | install the sysext (DEPLOYMENT §6) + `systemctl daemon-reload` |
+| Helper installed + activatable | `systemctl status gatepath-netns-helper` | install the sysext (DEPLOYMENT §6) + `systemctl daemon-reload` + `systemctl reload dbus` |
 | On an immutable host, sysext merged | `systemd-sysext status` shows `gatepath-netns-helper` | `systemd-sysext merge` |
 | Runs as root w/ `CAP_NET_ADMIN` | unit has `User=root` | don't override the unit's user |
 | **NetworkManager active** | `systemctl is-active NetworkManager` | start/enable NetworkManager |
@@ -146,9 +146,14 @@ A helper entry looks like:
   VPN, select **Open** to start. The offer appears when the HTTP probe misses
   the portal, a VPN is detected, the host helper is reachable, and
   NetworkManager reports `PORTAL` for the Wi-Fi device's IPv4 connectivity.
-  If the log says `netns helper not reachable`, the helper is not installed or
-  the system bus has not loaded its service file. After installing it, reconnect
-  to the network.
+  If no offer appears, quit Gatepath and start it from a terminal with
+  `gatepath --log-level INFO` (Flatpak:
+  `flatpak run com.ventouxlabs.Gatepath --log-level INFO`); the default level,
+  `WARNING`, hides the reason. `netns helper not reachable` means the helper is
+  not installed or the system bus has not loaded its service file. Install the
+  helper if it is missing, run `sudo systemctl reload dbus`, then reconnect to
+  the network.
+  [Install steps](DESKTOP_NETNS_DEPLOYMENT.md#install-on-the-target-box-as-root)
   If the helper ran, check its last audit `decision` using the refusal table
   above. After a successful setup, check for WebView launch or display errors
   (`spawn_failed` or `invalid_display_env`).
