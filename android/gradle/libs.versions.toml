@@ -1,6 +1,8 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.5.0"
+# Held at 2.4.x: Hilt 2.61 reads Kotlin metadata only up to 2.4.0, so 2.5.0
+# fails :app:hiltJavaCompile*. Raise it once a Dagger release supports 2.5.
+kotlin = "2.4.21"
 compose-bom = "2026.12.00"
 hilt = "2.61"
 hilt-navigation-compose = "1.4.0"
