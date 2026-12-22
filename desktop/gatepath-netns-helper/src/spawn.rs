@@ -177,6 +177,8 @@ use std::path::Path;
 use std::process::Command;
 use std::thread;
 
+use crate::portal_confinement::RuntimeDirectory;
+
 /// Production spawner. Holds the runner path and the `systemd-run` binary so
 /// tests can substitute stubs; production wiring uses [`PORTAL_RUNNER_PATH`]
 /// and [`SYSTEMD_RUN_BINARY`].
@@ -221,7 +223,10 @@ impl Spawner for LinuxSpawner {
             });
         }
 
-        let args = systemd_run_args(&self.runner_path, request);
+        let runtime_directory = RuntimeDirectory::unique().map_err(|e| {
+            SpawnError::SyscallFailed(format!("naming the runtime directory failed: {e}"))
+        })?;
+        let args = systemd_run_args(&self.runner_path, request, &runtime_directory);
         let child = Command::new(&self.systemd_run_binary)
             .args(&args)
             .spawn()
@@ -297,7 +302,11 @@ fn netns_mount_path(name: &str) -> PathBuf {
 ///   a value can never escape into a `systemd-run` option (no shell).
 /// - `--`: terminate option parsing so the runner path and the (validated)
 ///   portal URL can never be interpreted as `systemd-run` options.
-fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
+fn systemd_run_args(
+    runner_path: &Path,
+    request: &SpawnRequest,
+    runtime_directory: &RuntimeDirectory,
+) -> Vec<String> {
     let netns_path = netns_mount_path(&request.netns_name);
     let mut args = vec![
         "--wait".to_string(),
@@ -321,9 +330,12 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
             crate::netns::netns_resolv_conf_path(&request.netns_name).display()
         ),
     ];
-    args.extend(crate::portal_confinement::property_args(request.caller_uid));
+    args.extend(crate::portal_confinement::property_args(
+        request.caller_uid,
+        runtime_directory,
+    ));
     args.push(format!("--uid={}", request.caller_uid));
-    args.extend(setenv_args(request));
+    args.extend(setenv_args(request, runtime_directory));
     args.push("--".to_string());
     args.push(runner_path.to_string_lossy().into_owned());
     args.push(request.portal_url.clone());
@@ -333,7 +345,7 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
 /// Build the `--setenv=KEY=VAL` tokens for the WebView's graphical-session env.
 ///
 /// Three sources, by trust:
-/// - **Fixed**: `XDG_CACHE_HOME`, the unit's private runtime directory (see
+/// - **Generated** by the helper: `XDG_CACHE_HOME`, the unit's private runtime directory (see
 ///   [`crate::portal_confinement::cache_env_arg`]). Always emitted.
 /// - **Derived** from the SO_PEERCRED-authenticated `caller_uid` (never trusted
 ///   from the client, because they point WebKit's IPC at a socket):
@@ -346,12 +358,12 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
 ///
 /// `GDK_BACKEND` is intentionally NOT set — GDK auto-selects Wayland (if
 /// `WAYLAND_DISPLAY` is set and reachable) else X11.
-fn setenv_args(request: &SpawnRequest) -> Vec<String> {
+fn setenv_args(request: &SpawnRequest, runtime_directory: &RuntimeDirectory) -> Vec<String> {
     let uid = request.caller_uid;
     let mut args = vec![
         format!("--setenv=XDG_RUNTIME_DIR=/run/user/{uid}"),
         format!("--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"),
-        crate::portal_confinement::cache_env_arg(),
+        crate::portal_confinement::cache_env_arg(runtime_directory),
     ];
     if !request.wayland_display.is_empty() {
         args.push(format!(
@@ -849,10 +861,14 @@ mod tests {
 
     // ── systemd-run argv (C4): pin the privileged command shape ──────────
 
+    fn args_for(runner: &Path, request: &SpawnRequest) -> Vec<String> {
+        systemd_run_args(runner, request, &RuntimeDirectory::fixed_for_test())
+    }
+
     #[test]
     fn systemd_run_args_pins_transient_service_shape() {
         let runner = Path::new("/usr/lib/gatepath/portal-webview-runner");
-        let args = systemd_run_args(runner, &req("http://captive.example/login"));
+        let args = args_for(runner, &req("http://captive.example/login"));
         assert_eq!(
             args,
             vec![
@@ -868,12 +884,12 @@ mod tests {
                 "--property=ProtectHome=read-only".to_string(),
                 "--property=ReadWritePaths=-/run/user/1000".to_string(),
                 "--property=ReadWritePaths=/tmp".to_string(),
-                "--property=RuntimeDirectory=gatepath-portal".to_string(),
+                "--property=RuntimeDirectory=gatepath-portal-test".to_string(),
                 "--property=RuntimeDirectoryMode=0700".to_string(),
                 "--uid=1000".to_string(),
                 "--setenv=XDG_RUNTIME_DIR=/run/user/1000".to_string(),
                 "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus".to_string(),
-                "--setenv=XDG_CACHE_HOME=/run/gatepath-portal".to_string(),
+                "--setenv=XDG_CACHE_HOME=/run/gatepath-portal-test".to_string(),
                 "--".to_string(),
                 "/usr/lib/gatepath/portal-webview-runner".to_string(),
                 "http://captive.example/login".to_string(),
@@ -890,7 +906,7 @@ mod tests {
         // own loopback with nothing listening. DNS then fails for every
         // hostname, so any captive portal not reachable by bare IP cannot load.
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("http://captive.example/login"));
+        let args = args_for(runner, &req("http://captive.example/login"));
         assert!(
             args.iter().any(|a| a
                 == "--property=BindReadOnlyPaths=/etc/netns/gatepath/resolv.conf:/etc/resolv.conf"),
@@ -904,7 +920,7 @@ mod tests {
         // differently-named netns silently gets the host resolver back.
         let mut request = req("http://captive.example/login");
         request.netns_name = "gatepath-alt".into();
-        let args = systemd_run_args(Path::new(PORTAL_RUNNER_PATH), &request);
+        let args = args_for(Path::new(PORTAL_RUNNER_PATH), &request);
         assert!(
             args.iter().any(|a| a
                 == "--property=BindReadOnlyPaths=/etc/netns/gatepath-alt/resolv.conf:/etc/resolv.conf"),
@@ -917,7 +933,7 @@ mod tests {
         // The W^X relaxation must be expressed as a per-unit property — never
         // a global flag — so it cannot leak to the helper proper.
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("https://captive.example/"));
+        let args = args_for(runner, &req("https://captive.example/"));
         assert!(
             args.iter()
                 .any(|a| a == "--property=MemoryDenyWriteExecute=no")
@@ -929,7 +945,7 @@ mod tests {
         // `NetworkNamespacePath=` JOINS the existing netns. `PrivateNetwork=`
         // would create a fresh, empty one — that must never appear.
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("http://captive.example/"));
+        let args = args_for(runner, &req("http://captive.example/"));
         assert!(
             args.iter()
                 .any(|a| a == "--property=NetworkNamespacePath=/var/run/netns/gatepath")
@@ -942,7 +958,7 @@ mod tests {
         let runner = Path::new(PORTAL_RUNNER_PATH);
         let mut r = req("http://captive.example/");
         r.caller_uid = 1234;
-        let args = systemd_run_args(runner, &r);
+        let args = args_for(runner, &r);
         assert!(args.iter().any(|a| a == "--uid=1234"));
         // No explicit `--gid`: systemd derives the caller's real primary group
         // from the user database rather than forcing GID==UID.
@@ -968,12 +984,13 @@ mod tests {
     fn systemd_run_args_confines_the_filesystem_before_the_command() {
         // After `--` these would be arguments to the runner, not properties.
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("http://captive.example/"));
+        let args = args_for(runner, &req("http://captive.example/"));
         let dashdash = pos(&args, "--");
-        for property in crate::portal_confinement::property_args(1000) {
+        let runtime = RuntimeDirectory::fixed_for_test();
+        for property in crate::portal_confinement::property_args(1000, &runtime) {
             assert!(pos(&args, &property) < dashdash, "{property} after `--`");
         }
-        assert!(pos(&args, &crate::portal_confinement::cache_env_arg()) < dashdash);
+        assert!(pos(&args, &crate::portal_confinement::cache_env_arg(&runtime)) < dashdash);
     }
 
     #[test]
@@ -984,7 +1001,7 @@ mod tests {
         r.caller_uid = 1234;
         r.wayland_display = "/home/u/.config/wayland-0".into();
         r.x_authority = "/home/u/.local/state/gatepath".into();
-        let args = systemd_run_args(runner, &r);
+        let args = args_for(runner, &r);
         let writable: Vec<_> = args
             .iter()
             .filter(|a| a.starts_with("--property=ReadWritePaths="))
@@ -1005,7 +1022,7 @@ mod tests {
         r.wayland_display = "wayland-0".into();
         r.x_display = ":0".into();
         r.x_authority = "/home/u/.Xauthority".into();
-        let args = systemd_run_args(runner, &r);
+        let args = args_for(runner, &r);
 
         // All three appear, AFTER the derived vars and BEFORE the `--` terminator.
         let dbus = pos(
@@ -1023,7 +1040,7 @@ mod tests {
     #[test]
     fn systemd_run_args_omits_empty_display_vars() {
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("http://captive.example/"));
+        let args = args_for(runner, &req("http://captive.example/"));
         // Derived vars always present; client display vars omitted when empty.
         assert!(
             args.iter()
@@ -1046,7 +1063,7 @@ mod tests {
         let mut r = req("http://captive.example/");
         r.wayland_display = "/run/user/1000/wayland-0".into();
         assert!(validate_wayland_display(&r.wayland_display).is_ok());
-        let args = systemd_run_args(runner, &r);
+        let args = args_for(runner, &r);
         assert!(
             args.iter()
                 .any(|a| a == "--setenv=WAYLAND_DISPLAY=/run/user/1000/wayland-0")
@@ -1151,7 +1168,7 @@ mod tests {
         // rejected by validate_portal_url, but defence in depth) cannot be
         // parsed as a systemd-run flag.
         let runner = Path::new(PORTAL_RUNNER_PATH);
-        let args = systemd_run_args(runner, &req("http://captive.example/x"));
+        let args = args_for(runner, &req("http://captive.example/x"));
         let dashdash = args.iter().position(|a| a == "--").expect("`--` present");
         let runner_pos = args
             .iter()
@@ -1163,6 +1180,61 @@ mod tests {
             .expect("url present");
         assert!(dashdash < runner_pos);
         assert!(runner_pos < url_pos);
+    }
+
+    #[test]
+    fn each_spawn_gets_its_own_runtime_directory() {
+        // systemd deletes a RuntimeDirectory= when any unit naming it stops, so
+        // a shared name lets one portal window delete another's caches.
+        let dir = std::env::temp_dir().join(format!("gatepath-spawn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("systemd-run");
+        // Written by a child: if this process held it open for writing, another
+        // test's concurrent fork could make the exec below fail with ETXTBSY.
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                r#"cat > "$1" <<'EOF' && chmod +x "$1"
+#!/bin/sh
+printf '%s\n' "$@" > "$0.$$"
+EOF"#,
+                "sh",
+            ])
+            .arg(&stub)
+            .status()
+            .unwrap();
+        assert!(written.success());
+
+        let spawner = LinuxSpawner::new(PORTAL_RUNNER_PATH).with_systemd_run_binary(&stub);
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawner.set_exit_callback(Some(Arc::new(move |exit| {
+            let _ = tx.send(exit);
+        })));
+        let mut request = req("http://captive.example/");
+        // Joining an absolute path replaces the netns directory, so the
+        // "netns exists" check passes without root.
+        request.netns_name = dir.to_string_lossy().into_owned();
+
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let pid = spawner.spawn(&request).unwrap();
+            let exit = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+            assert!(exit.is_clean(), "{exit:?}");
+            let argv = std::fs::read_to_string(dir.join(format!("systemd-run.{pid}"))).unwrap();
+            let value = |prefix: &str| {
+                let found: Vec<_> = argv
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(prefix))
+                    .collect();
+                assert_eq!(found.len(), 1, "{prefix} in {argv}");
+                found[0].to_string()
+            };
+            let name = value("--property=RuntimeDirectory=");
+            assert_eq!(value("--setenv=XDG_CACHE_HOME="), format!("/run/{name}"));
+            names.push(name);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(names[0], names[1]);
     }
 
     // ── FakeSpawner behaviour ───────────────────────────────────────────
