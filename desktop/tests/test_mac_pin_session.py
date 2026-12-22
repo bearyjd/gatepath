@@ -128,7 +128,7 @@ def test_inconclusive_revert_after_a_trigger_retries_later_then_gives_up() -> No
         assert actions == (Action.REVERT,)
     session, actions = step(session, Event.REVERT_FAILED, now)
     # Journal kept for startup recovery; the user is told the pin may stay.
-    assert actions == (Action.WARN_PIN_MAY_PERSIST,)
+    assert actions == (Action.WARN_PIN_MAY_PERSIST, Action.RELEASE_PIN_LOCK)
     assert session.pin is PinState.ABANDONED
 
 
@@ -317,7 +317,7 @@ def test_only_a_confirmed_pin_marks_the_journal_entry_confirmed() -> None:
 def test_pin_persisted_warns_and_keeps_the_journal() -> None:
     session, _ = _run(_LIVE + [Event.PINNED_PROFILE_ACTIVATED])
     session, actions = step(session, Event.REVERT_PERSISTED, T0)
-    assert actions == (Action.WARN_PIN_PERSISTED,)
+    assert actions == (Action.WARN_PIN_PERSISTED, Action.RELEASE_PIN_LOCK)
     assert session.pin is PinState.PERSISTED
     assert step(session, Event.TICK, T0 + PIN_MAX_SECONDS * 2)[1] == ()
 
@@ -358,6 +358,9 @@ def test_journal_event_maps_every_write_status() -> None:
     assert journal_event(JournalWrite.UNREADABLE) is Event.JOURNAL_BLOCKED
     assert journal_event(JournalWrite.FULL) is Event.JOURNAL_BLOCKED
     assert journal_event(JournalWrite.FAILED) is Event.JOURNAL_FAILED
+    assert journal_event(JournalWrite.LOCKED) is Event.JOURNAL_FAILED
+    for status in JournalWrite:
+        journal_event(status)  # KeyError for a status added without a mapping
 
 
 
@@ -428,7 +431,7 @@ def test_two_unreliable_flag_results_in_a_row_stop_and_warn() -> None:
     session, _ = step(session, Event.TICK, T0 + PIN_MAX_SECONDS)
     session, actions = step(session, Event.REVERT_FLAG_UNRELIABLE, T0 + PIN_MAX_SECONDS)
     assert session.pin is PinState.ABANDONED
-    assert actions == (Action.WARN_PIN_MAY_PERSIST,)
+    assert actions == (Action.WARN_PIN_MAY_PERSIST, Action.RELEASE_PIN_LOCK)
 
 
 def test_an_unreliable_result_between_other_failures_does_not_stop_early() -> None:
