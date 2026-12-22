@@ -14,6 +14,10 @@
 //! live-wire check for the EXTERNAL PolicyKit/NetworkManager signatures and
 //! `launch_portal`'s runtime round-trip, which genuinely need a real bus.
 //!
+//! `NMCaptiveCheck`'s own property reads are also covered without a real bus
+//! by `tests/nm_wire/` (python-dbusmock), which CI runs. The NetworkManager
+//! tests here remain the check against the real service.
+//!
 //! All tests are `#[ignore]`'d so they don't run on GitHub-hosted runners (no
 //! system bus + no polkitd). They DO run in the manual-dispatch
 //! `desktop-hwsim.yml` workflow (self-hosted, real system bus) via
