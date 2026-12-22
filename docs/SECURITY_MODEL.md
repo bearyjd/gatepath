@@ -798,6 +798,17 @@ WebView there. Both the native app and Flatpak can use it. The kernel confines
 the WebView's network traffic to that namespace, including when the host
 has a full-tunnel VPN configured.
 
+The WebView's filesystem is read-only too, apart from `/tmp`,
+`/run/user/<uid>`, `/dev` (such as `/dev/shm`) and a private cache directory
+deleted when it exits (`src/portal_confinement.rs`). Page content that
+compromises the WebView therefore cannot directly write
+`~/.config/gatepath`, `~/.local/state/gatepath` or anything else in the home
+directory, wherever that is and whether or not the directories exist yet.
+This is **not** a full sandbox: the WebView runs under your UID with your
+session bus, so code running in it can still ask another of your processes to
+write a file (for example `systemd --user`), or go through that process's
+`/proc/<pid>/root`. It can also still read what you can read.
+
 **It is implemented and validated end-to-end on a `mac80211_hwsim` virtual
 radio** (the real kernel Wi-Fi stack: nl80211/cfg80211, `wpa_supplicant`, DHCP,
 `iw phy … set netns name`). The `tests/e2e-hwsim/` harness proves the full
