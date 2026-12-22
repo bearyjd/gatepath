@@ -16,6 +16,10 @@ logged; for recovery a corrupt file reads as an empty journal, but
 :py:func:`load_journal_for_update` refuses it so a pin never overwrites it.
 At most :py:data:`MAX_ENTRIES` entries are accepted. Writes are atomic and
 mode 0600. :py:class:`Journal` is immutable; updates return a new object.
+
+Nothing here takes a lock. Other Gatepath instances of the same user share the
+file, so every read-modify-write goes through
+:py:mod:`gatepath.mac_pin_journal_write`, which holds :py:func:`lock_path`.
 """
 
 from __future__ import annotations
@@ -300,6 +304,20 @@ def save_journal(journal: Journal, path: Path) -> None:
 def journal_root(path: Path) -> Path:
     """Layout ``<XDG base>/gatepath/<file>``: the XDG base is the checked root."""
     return path.parent.parent
+
+
+def lock_path(path: Path) -> Path:
+    """Locked for every read-modify-write. A separate file, never removed: the
+    journal itself is replaced on each write, and a lock would stay behind on
+    the old file."""
+    return path.with_name(f"{path.name}.lock")
+
+
+def pin_lock_path(path: Path, profile_uuid: str) -> Path:
+    """Locked by the instance that pinned this profile while the pin lives."""
+    if not _valid_uuid(profile_uuid):
+        raise ValueError("profile uuid is malformed")
+    return path.with_name(f"{path.name}.pin-{profile_uuid}.lock")
 
 
 def read_boot_id(path: Path = BOOT_ID_PATH) -> Optional[str]:
