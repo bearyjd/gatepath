@@ -95,7 +95,8 @@ class DiagnosticEngine(
     private fun recommendedActionFor(report: DiagnosticReport): RecommendedAction = when (report) {
         is DiagnosticReport.VpnBlocking -> RecommendedAction.UserAction(
             id = RecommendedAction.Ids.PAUSE_VPN,
-            instruction = "Your VPN (${report.interfaceName}) is blocking captive sign-in. Pause it, sign in, then re-enable.",
+            instruction = "Your VPN (${report.interfaceName}) is blocking captive sign-in. " +
+                "Exclude Gatepath in your VPN app, then try again. Only Gatepath leaves the VPN.",
         )
         is DiagnosticReport.PrivateDnsBlocking -> RecommendedAction.UserAction(
             id = RecommendedAction.Ids.OPEN_PRIVATE_DNS_SETTINGS,

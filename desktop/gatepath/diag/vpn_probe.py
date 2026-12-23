@@ -2,7 +2,7 @@
 
 Any VPN interface is reported: even split-tunnel setups routinely install
 DNS rules that break captive resolution, so the finding is worth surfacing.
-`is_full_tunnel` tells the UI how certain the "pause your VPN" advice is.
+`is_full_tunnel` tells the UI how certain the VPN advice is.
 
 Mirror of Android `VpnProbe.kt`, with one structural divergence: Android
 falls back to the name "tailscale" when an exit node is active but interface

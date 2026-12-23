@@ -12,7 +12,7 @@ template $GatepathWindow : Adw.ApplicationWindow {
 
     Adw.StatusPage status_page {
       title: _("Monitoring for Captive Portal");
-      description: _("Gatepath will open a secure window when a captive portal is detected.\n\nIf a full-tunnel VPN is active, the portal page may not load — consider pausing your VPN first.");
+      description: _("Gatepath opens a sign-in window when it detects a captive portal.\n\nIf you use a VPN, the page may not load unless the Gatepath host helper is installed.");
       icon-name: "network-wireless-symbolic";
     }
   }

@@ -64,6 +64,14 @@ logger = logging.getLogger(__name__)
 # never a bind target — so a stable placeholder is correct here.
 _DEFAULT_ROUTE_LABEL = "(default route)"
 
+#: Shown while no portal is open. It must not suggest pausing the VPN: avoiding
+#: that is what Gatepath is for.
+MONITORING_TEXT = (
+    "Gatepath opens a sign-in window when it detects a captive portal.\n\n"
+    "If you use a VPN, the page may not load unless the Gatepath host helper "
+    "is installed."
+)
+
 
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
@@ -279,11 +287,7 @@ try:
 
             status_page = Adw.StatusPage()
             status_page.set_title("Monitoring for Captive Portal")
-            status_page.set_description(
-                "Gatepath will open a secure window when a captive portal is detected.\n\n"
-                "Note: If a full-tunnel VPN is active, the portal page may not load.\n"
-                "Consider pausing your VPN before connecting to this network."
-            )
+            status_page.set_description(MONITORING_TEXT)
             status_page.set_icon_name("network-wireless-symbolic")
             # Let the panel below claim vertical space once it appears.
             status_page.set_vexpand(False)
@@ -376,8 +380,9 @@ try:
             else:
                 joined = ", ".join(vpn_labels) if vpn_labels else "unknown interface"
                 message = (
-                    f"A VPN ({joined}) may block captive sign-in. "
-                    "Pause it, sign in, then re-enable."
+                    f"A VPN ({joined}) may block this sign-in page, because the "
+                    "page is not isolated. The Gatepath host helper avoids this. "
+                    "As a last resort, pause the VPN only while you sign in."
                 )
             self._vpn_banner.set_title(GLib.markup_escape_text(message))
             self._vpn_banner.set_revealed(True)

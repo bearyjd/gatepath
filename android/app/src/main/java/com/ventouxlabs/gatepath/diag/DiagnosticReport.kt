@@ -14,7 +14,7 @@ sealed interface DiagnosticReport {
 
     /**
      * The user is on a full-tunnel VPN that blocks captive-portal access.
-     * Pausing the VPN is the standard remedy.
+     * Excluding Gatepath in the VPN app is the remedy; the VPN stays on.
      */
     data class VpnBlocking(
         val interfaceName: String,

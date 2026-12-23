@@ -69,6 +69,16 @@ class DiagnosticEngineTest {
     }
 
     @Test
+    fun `vpn advice is to exclude Gatepath, not to pause the vpn`() = runBlocking {
+        val engine = DiagnosticEngine(
+            probes = listOf(probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true))),
+        )
+        val action = engine.run(noopCtx).recommended as RecommendedAction.UserAction
+        assertTrue(action.instruction.contains("Exclude Gatepath"))
+        assertTrue(!action.instruction.contains("pause", ignoreCase = true))
+    }
+
+    @Test
     fun `per-probe timeout produces Inconclusive for that probe`() = runBlocking {
         val engine = DiagnosticEngine(
             probes = listOf(

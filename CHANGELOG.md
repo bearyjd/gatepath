@@ -12,6 +12,13 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **Android:** when a VPN blocks sign-in, the diagnostics panel now tells you to
+  exclude Gatepath in your VPN app instead of pausing the VPN.
+- **Desktop:** the main window no longer suggests pausing your VPN. VPN warnings
+  point to isolated sign-in and the host helper first.
+
 ### Security
 
 - **Desktop:** the confined sign-in window can no longer write directly to the
