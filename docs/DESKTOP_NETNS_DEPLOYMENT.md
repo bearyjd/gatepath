@@ -163,7 +163,7 @@ ships). Because the transient unit inherits no session environment, the helper
 forwards the user's display identifiers (`WAYLAND_DISPLAY`/`DISPLAY`/`XAUTHORITY`,
 plus UID-derived `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`) to it via
 `--setenv` (DESK-004). The unit's filesystem is read-only except `/tmp`,
-`/run/user/<uid>`, `/dev`, anything mounted later, and `/run/gatepath-portal-cache`: a
+`/run/user/<uid>`, `/dev`, the user's own cgroups, anything mounted later, and `/run/gatepath-portal-cache`: a
 private tmpfs for caches, capped at 64 MiB and gone when the unit stops. A custom
 runner must not expect to write anywhere else.
 The `gatepath` Python package **and** host

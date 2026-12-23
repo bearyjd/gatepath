@@ -807,7 +807,10 @@ directory, wherever that is and whether or not the directories exist yet.
 This is **not** a full sandbox: the WebView runs under your UID with your
 session bus, so code running in it can still ask another of your processes to
 write a file (for example `systemd --user`), or go through that process's
-`/proc/<pid>/root`. Two kinds of path stay directly writable: a filesystem
+`/proc/<pid>/root`. Removing the session bus alone would not stop this: code in
+the WebView can also leave a unit drop-in in `/run/user/<uid>/systemd/user`,
+which your own systemd later runs outside the sandbox. Your own cgroups under
+`/sys/fs/cgroup` stay writable too. Two kinds of path stay directly writable: a filesystem
 mounted under your home while the window is open, and files other apps share
 through the document portal (`/run/user/<uid>/doc`, not tested). It can also
 still read what you can read, and hold a lock on any file it can read.

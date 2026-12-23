@@ -195,6 +195,8 @@ jobs:
           sudo useradd --create-home gp-home
           sudo useradd --create-home --home-dir /srv/gp-srv gp-srv
           sudo loginctl enable-linger gp-home gp-srv
+          # enable-linger returns early; this waits until /run/user/<uid> is up.
+          sudo systemctl start "user@$(id -u gp-home)" "user@$(id -u gp-srv)"
       - name: Run it as root
         # cargo stays unprivileged and runs only the test binary through sudo.
         # --include-ignored, not --ignored, so dropping the attribute can't leave

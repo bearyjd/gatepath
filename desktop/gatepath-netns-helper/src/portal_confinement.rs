@@ -23,13 +23,16 @@
 //! This blocks *direct* filesystem writes. The WebView still runs under the
 //! caller's UID with the caller's session bus, so code execution in it can ask
 //! another process of that user to write (`systemd --user` over the bus) or go
-//! through such a process's `/proc/<pid>/root`. A user who points `XDG_*` into
+//! through such a process's `/proc/<pid>/root`. It needs no bus for that: a
+//! drop-in written to `/run/user/<uid>/systemd/user` is run, unconfined, when
+//! the user's own systemd next loads that unit. A user who points `XDG_*` into
 //! `/tmp` or `/run/user/<uid>` puts those files inside an exception, and so is
 //! anything mounted there, such as the document portal's
 //! `/run/user/<uid>/doc`. A filesystem mounted under the home *after* launch is
 //! not read-only.
 //!
-//! Reading is not restricted, and an exclusive `flock` needs only a readable
+//! `/proc` and `/sys` keep their normal permissions, which include write access
+//! to the user's own cgroups. Reading is not restricted, and an exclusive `flock` needs only a readable
 //! file: the WebView can hold the MAC-pin journal's locks while it runs.
 
 /// Where every portal unit sees its private cache, a tmpfs in the unit's own

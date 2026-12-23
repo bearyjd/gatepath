@@ -12,7 +12,8 @@
 //!
 //! It needs two accounts, one with its home in `/home` and one with it
 //! elsewhere (such as `/srv`): each catches the loss of a property that the
-//! other does not. Both need lingering (`loginctl enable-linger`).
+//! other does not. Both need lingering (`loginctl enable-linger`, then
+//! `systemctl start user@<uid>` to wait until it has taken effect).
 //!
 //! **Use throwaway accounts and a throwaway machine.** The probe tries to create
 //! files in and rename parts of those homes; if the confinement is broken, it

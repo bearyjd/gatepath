@@ -89,11 +89,14 @@ Gates before any code path may call it:
      boot, and the profile cannot be pinned again until then. Stage 2 must
      stay unwired until this is confirmed.
 5. Before wiring, the portal's transient unit must not be able to write
-   `~/.config/gatepath` or `~/.local/state/gatepath` (for example
-   `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
-   `spawn.rs`). Today it runs as the user with full home access, so a
-   compromised portal process could turn the setting on or plant journal
-   entries. This is a Rust helper change and is not part of this work.
+   `~/.config/gatepath` or `~/.local/state/gatepath`: a compromised portal
+   process could turn the setting on or plant journal entries. **Partly done:**
+   the unit's filesystem is read-only apart from a few exceptions
+   (`portal_confinement.rs`), so it cannot write them directly. Still open,
+   because it runs as the user: it can get them written through the session
+   bus (`systemd --user`), another process's `/proc/<pid>/root`, or a unit
+   drop-in left in `/run/user/<uid>/systemd/user`. It can also hold the
+   journal's locks (gate 6), since `flock` needs only a readable file.
 6. Before wiring, the journal needs an advisory lock (`fcntl.flock`) held for
    every read-modify-write and for the pin's lifetime, and recovery must skip
    entries whose lock is held. Without it two Gatepath instances of the same
