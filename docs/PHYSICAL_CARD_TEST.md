@@ -57,9 +57,11 @@ ip -br link            # ... and appears here
 nmcli device status
 ```
 
-Also relevant: the helper tears down by itself if the app disappears from the
+Also relevant: the helper is meant to tear down by itself if the app disappears from the
 bus (name-watch), and 30 s after the portal process exits if no
-`TeardownCaptive` arrives (`src/backstop.rs`). A hung-but-alive session
+`TeardownCaptive` arrives (`src/backstop.rs`). Both paths
+can hang today ([BLOCKERS.md](BLOCKERS.md#open)), so expect these cases to fail until that
+is fixed. A hung-but-alive session
 therefore has a bounded window; record how long it actually took.
 
 If the radio still does not return, reboot. The netns and its processes are not

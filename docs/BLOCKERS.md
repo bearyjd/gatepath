@@ -34,8 +34,18 @@ and MAC checks are still pending, as is H1, whether real NetworkManager reports
 `TeardownCaptive` has its own polkit action with `auth_admin_keep`, separate from
 `SetupCaptive`. At the 10-minute limit the app asks the helper to tear down. If
 nobody answers the prompt, or it is refused, the page stays open and the computer
-stays without Wi-Fi until someone authenticates or closes the window. Found by
+stays without Wi-Fi until someone authenticates. Found by
 reading the code and with a stub helper; the real prompt has not been observed.
+
+### Open — the helper's automatic cleanup can hang, leaving the computer without Wi-Fi
+
+The helper should give the Wi-Fi back by itself when the app disappears from the bus,
+or 30 s after the window exits if the app never asks. Both paths (`name_watch.rs`,
+`backstop.rs`) run their cleanup while holding a lock that the cleanup also takes, so
+the helper hangs instead. Reproduced with the real timer and bus watcher but fake
+kernel operations, not on a real card; the existing tests use fakes that hide it. A
+teardown the app asks for does not use these paths. A restart of the computer gives
+the Wi-Fi back.
 
 ### Open — some desktop sessions are missing from the audit log or logged with zero counts
 
