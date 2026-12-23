@@ -5,6 +5,22 @@ import com.ventouxlabs.gatepath.session.PortalSession
 import java.net.URI
 import java.time.Instant
 
+/** The longest name DNS allows. */
+private const val MAX_HOST_LENGTH = 253
+
+/** Logged instead of a host that is missing or cannot be a real one. */
+internal const val UNKNOWN_PORTAL_DOMAIN = "(unknown)"
+
+/**
+ * The host of [portalUrl], never the URL itself: its path and query can carry
+ * tokens and MAC addresses. Empty only for a session that never saw a URL.
+ */
+private fun portalDomain(portalUrl: String): String {
+    if (portalUrl.isEmpty()) return ""
+    val host = runCatching { URI(portalUrl).host }.getOrNull()
+    return host?.takeIf { it.length <= MAX_HOST_LENGTH } ?: UNKNOWN_PORTAL_DOMAIN
+}
+
 /**
  * The audit entry for a finished session, whichever entry point opened it. A
  * pure function of its arguments: no clock reads, no VPN detection.
@@ -34,8 +50,7 @@ fun sessionAuditEntry(
         timestampUtc = session.closedUtc,
         ssid = null, // SSID retrieval requires ACCESS_FINE_LOCATION on Android 10+
         gatewayIp = null,
-        portalDomain = runCatching { URI(session.portalUrl).host ?: session.portalUrl }
-            .getOrDefault(session.portalUrl),
+        portalDomain = portalDomain(session.portalUrl),
         vpnInterfacesDetected = vpnIfaces,
         vpnWarningShown = vpnIfaces.isNotEmpty(),
         sessionOpenedUtc = session.openedUtc,

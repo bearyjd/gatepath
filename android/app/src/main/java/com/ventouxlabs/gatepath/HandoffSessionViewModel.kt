@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ventouxlabs.gatepath.audit.AuditLog
 import com.ventouxlabs.gatepath.audit.sessionAuditEntry
-import com.ventouxlabs.gatepath.network.VpnInfo
+import com.ventouxlabs.gatepath.network.VpnDetector
 import com.ventouxlabs.gatepath.session.CloseReason
 import com.ventouxlabs.gatepath.session.HandoffSession
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,9 +23,6 @@ import java.time.format.DateTimeFormatter
  */
 class HandoffSessionViewModel : ViewModel() {
 
-    private var vpn = VpnInfo(emptyList(), false)
-    private var confined = false
-
     private val _timedOut = MutableStateFlow(false)
 
     /** True once the limit closed the session; the screen then has to go. */
@@ -34,18 +31,17 @@ class HandoffSessionViewModel : ViewModel() {
     val session = HandoffSession(
         clock = SystemClock::elapsedRealtime,
         utcNow = { DateTimeFormatter.ISO_INSTANT.format(Instant.now()) },
-        onCompleted = { completed ->
-            AuditLog.appendDetached(sessionAuditEntry(completed, vpn, confined))
+        onCompleted = { completed, confined ->
+            // VPNs as they are at close, like MainViewModel. Detected off the
+            // main thread: it can make a network request.
+            AuditLog.appendDetached { sessionAuditEntry(completed, VpnDetector.detect(), confined) }
             if (completed.closeReason == CloseReason.TIMEOUT) _timedOut.value = true
         },
     )
 
-    /** [confined] is true only for a page opened from a classified Confined state. */
-    fun open(portalUrl: String, vpn: VpnInfo, confined: Boolean) {
-        if (session.isActive) return
-        this.vpn = vpn
-        this.confined = confined
-        if (session.open(portalUrl)) viewModelScope.launch { session.awaitLimit() }
+    /** See [HandoffSession.open]. */
+    fun open(portalUrl: String, confined: Boolean) {
+        if (session.open(portalUrl, confined)) viewModelScope.launch { session.awaitLimit() }
     }
 
     override fun onCleared() {

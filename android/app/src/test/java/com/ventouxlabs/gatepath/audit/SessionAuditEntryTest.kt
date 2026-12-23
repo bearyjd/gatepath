@@ -44,4 +44,16 @@ class SessionAuditEntryTest {
         assertTrue(entry.vpnWarningShown)
         assertEquals("unconfined", entry.confinement)
     }
+
+    @Test
+    fun `a url without a usable host is never logged`() {
+        listOf(
+            "http://portal.test/a b?token=secret", // does not parse
+            "/login?token=secret",
+            "http://${"a".repeat(300)}/?token=secret",
+        ).forEach { url ->
+            assertEquals(url, "(unknown)", sessionAuditEntry(session.copy(portalUrl = url), noVpn, true).portalDomain)
+        }
+        assertEquals("", sessionAuditEntry(session.copy(portalUrl = ""), noVpn, true).portalDomain)
+    }
 }

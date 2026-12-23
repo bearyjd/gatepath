@@ -159,12 +159,13 @@ object AuditLog {
 
     /**
      * [append] for a caller that is going away, such as a screen being closed:
-     * the write is not tied to the caller's scope. A failed write is logged, not
-     * thrown, because nobody is left to catch it.
+     * neither [entry], which runs on an IO thread, nor the write is tied to the
+     * caller's scope. A failure is logged, not thrown, because nobody is left to
+     * catch it.
      */
-    fun appendDetached(entry: AuditEntry) {
+    fun appendDetached(entry: () -> AuditEntry) {
         detachedScope.launch {
-            runCatching { append(entry) }
+            runCatching { append(entry()) }
                 .onFailure { Log.e(TAG, "Audit entry not written: ${it.javaClass.simpleName}") }
         }
     }
