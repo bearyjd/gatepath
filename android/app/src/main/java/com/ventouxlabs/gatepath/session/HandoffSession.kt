@@ -31,8 +31,8 @@ class HandoffSession(
         @Synchronized get() = state is PortalSession.Active
 
     /**
-     * Start the session as its page is requested; the page may still fail to load
-     * (for example, a refused Wi-Fi pin). False if one is already open (a
+     * Start the session when its page is ready to be shown. The page may still not
+     * load: a refused Wi-Fi pin, or a screen the user has already left. False if one is already open (a
      * rebuilt screen showing the page again must not restart the limit) or has
      * ended.
      *

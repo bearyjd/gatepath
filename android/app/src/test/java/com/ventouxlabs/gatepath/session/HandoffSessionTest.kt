@@ -124,6 +124,15 @@ class HandoffSessionTest {
     }
 
     @Test
+    fun `a sign-in counts however late it is noticed`() {
+        val session = session()
+        session.open(URL, confined = true)
+        now = HandoffSession.LIMIT_MS + 1
+        session.signedIn()
+        assertEquals(listOf(CloseReason.PORTAL_COMPLETED), reasons())
+    }
+
+    @Test
     fun `closing the screen after the limit passed is a timeout`() {
         val session = session()
         session.open(URL, confined = true)

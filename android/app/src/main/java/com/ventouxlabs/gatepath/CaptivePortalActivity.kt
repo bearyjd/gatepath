@@ -127,8 +127,8 @@ import javax.inject.Inject
  * handed off by this watcher, and neither is the Unknown "try signing in
  * anyway" page, whose own probe already saw a 204; the user taps Dismiss there.
  * The page also has the same limit as one opened inside the app: 10 minutes
- * after it is first requested the session ends, Android is asked to re-check the
- * network and the screen closes. Every session that requested a page writes one
+ * after it is first ready to be shown the session ends, Android is asked to re-check the
+ * network and the screen closes. Every session that got that far writes one
  * audit entry when it ends, unless the process is killed first; a screen that
  * only ever showed a card opened no session and writes none. See
  * [HandoffSessionViewModel].

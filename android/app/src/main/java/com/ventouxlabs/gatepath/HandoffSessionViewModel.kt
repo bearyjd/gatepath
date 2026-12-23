@@ -19,7 +19,7 @@ import java.time.format.DateTimeFormatter
  * Keeps [CaptivePortalActivity]'s [HandoffSession] across a configuration-change
  * rebuild, so a rebuild neither restarts the time limit nor writes a second
  * audit entry. Cleared when the screen really closes, which ends a session that
- * nothing else ended. If the process is killed first, no entry is written.
+ * nothing else ended. If the process is killed before the write, there is no entry.
  */
 class HandoffSessionViewModel : ViewModel() {
 
@@ -32,9 +32,12 @@ class HandoffSessionViewModel : ViewModel() {
         clock = SystemClock::elapsedRealtime,
         utcNow = { DateTimeFormatter.ISO_INSTANT.format(Instant.now()) },
         onCompleted = { completed, confined ->
-            // VPNs as they are at close, like MainViewModel. Detected off the
-            // main thread: it can make a network request.
-            AuditLog.appendDetached { sessionAuditEntry(completed, VpnDetector.detect(), confined) }
+            // VPNs as they are at close, like MainViewModel, but without the
+            // Tailscale request: after a swipe-away Android may kill the process
+            // before a slow answer, and the entry with it.
+            AuditLog.appendDetached {
+                sessionAuditEntry(completed, VpnDetector.detect(askTailscale = false), confined)
+            }
             if (completed.closeReason == CloseReason.TIMEOUT) _timedOut.value = true
         },
     )

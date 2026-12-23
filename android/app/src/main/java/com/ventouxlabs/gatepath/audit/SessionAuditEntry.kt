@@ -17,9 +17,17 @@ internal const val UNKNOWN_PORTAL_DOMAIN = "(unknown)"
  */
 private fun portalDomain(portalUrl: String): String {
     if (portalUrl.isEmpty()) return ""
-    val host = runCatching { URI(portalUrl).host }.getOrNull()
+    val host = runCatching { URI(portalUrl).host }.getOrNull() ?: looseHost(portalUrl)
     return host?.takeIf { it.length <= MAX_HOST_LENGTH } ?: UNKNOWN_PORTAL_DOMAIN
 }
+
+private val LOOSE_HOST = Regex("^https?://(?:[^/?#\\\\]*@)?([A-Za-z0-9._-]+)(?::[0-9]*)?(?:[/?#]|$)", RegexOption.IGNORE_CASE)
+
+/**
+ * The host of a URL that loads in a WebView but that [URI] rejects: an
+ * underscore in the host, or unescaped characters after it.
+ */
+private fun looseHost(url: String): String? = LOOSE_HOST.find(url)?.groupValues?.get(1)
 
 /**
  * The audit entry for a finished session, whichever entry point opened it. A

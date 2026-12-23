@@ -48,12 +48,25 @@ class SessionAuditEntryTest {
     @Test
     fun `a url without a usable host is never logged`() {
         listOf(
-            "http://portal.test/a b?token=secret", // does not parse
+            "http://user:secret@",
+            "http://bad host/?token=secret",
             "/login?token=secret",
             "http://${"a".repeat(300)}/?token=secret",
         ).forEach { url ->
             assertEquals(url, "(unknown)", sessionAuditEntry(session.copy(portalUrl = url), noVpn, true).portalDomain)
         }
         assertEquals("", sessionAuditEntry(session.copy(portalUrl = ""), noVpn, true).portalDomain)
+    }
+
+    @Test
+    fun `a host the strict parser rejects is still logged, and nothing else`() {
+        mapOf(
+            "http://wifi_login.example.com/x?token=secret" to "wifi_login.example.com",
+            "http://portal.test/?ssid=My Wifi&token=secret" to "portal.test",
+            "http://user:secret@portal.test:8080/?a=b|c" to "portal.test",
+            "HTTPS://portal.test?next=http://other.test/a b" to "portal.test",
+        ).forEach { (url, host) ->
+            assertEquals(url, host, sessionAuditEntry(session.copy(portalUrl = url), noVpn, true).portalDomain)
+        }
     }
 }

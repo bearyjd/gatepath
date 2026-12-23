@@ -60,13 +60,13 @@ session**.
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
 - On Android both also hold for sign-ins opened from the system's "Sign in to
   network" notification (`HandoffSession`). The limit starts when the page is first
-  requested and counts time the phone sleeps, though a sleeping phone closes the
+  ready to be shown and counts time the phone sleeps, though a sleeping phone closes the
   page only when it wakes. A language or font change does not restart it. At the
   limit the screen closes and Android is asked to re-check the network. A session
   is logged as `confined` only if every page it showed was; "try signing in anyway"
-  makes it `unconfined`. If the process is killed while a page is open, that session
-  has no entry. If Android destroys the screen in the background and restores it,
-  a new session with a new limit starts. Losing the Wi-Fi does
+  makes it `unconfined`. If the process is killed before the entry is written, that
+  session has none. If Android destroys the screen in the background, the session is
+  logged as `user_dismissed`; restoring it starts a new session with a new limit. Losing the Wi-Fi does
   not end these sessions; the page stops loading and the limit still applies.
 - Another app on the phone can start this sign-in screen while the Wi-Fi is
   captive, and chooses the address it opens. An entry therefore shows which host
