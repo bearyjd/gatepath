@@ -282,14 +282,30 @@ object DiagnosticsBundle {
     private fun maskAddresses(text: String): String =
         text.split('\n').joinToString("\n") { LogRedaction.redact(cutUrls(it)).replace(MAC_LOOSE, "[mac]") }
 
+    /** `\u002F` and the other escapes of a URL's delimiters, then any backslashes in front of a slash. */
+    private fun unescapeJson(line: String): String {
+        var text = line
+        for (c in "/:?#") {
+            val escape = "\\u00" + c.code.toString(16)
+            text = text.replace(escape, c.toString(), ignoreCase = true)
+        }
+        val out = StringBuilder(text.length)
+        for (c in text) {
+            if (c == '/') while (out.endsWith('\\')) out.setLength(out.length - 1)
+            out.append(c)
+        }
+        return out.toString()
+    }
+
     /**
      * Drops everything after the host of each URL, and every other query or
      * fragment, up to a space, a double quote or an angle bracket.
      * [LogRedaction] also stops at quotes and parentheses, which a URL may
      * contain, and does not know the `http:\/\/` that JSON encoders write.
+     * Escapes are decoded first, so that an encoded URL is cut the same way.
      */
     private fun cutUrls(line: String): String {
-        val text = line.replace("\\/", "/")
+        val text = LogRedaction.decodeDelimiterEscapes(unescapeJson(line))
         val out = StringBuilder(text.length)
         var inHost = false
         var cutting = false

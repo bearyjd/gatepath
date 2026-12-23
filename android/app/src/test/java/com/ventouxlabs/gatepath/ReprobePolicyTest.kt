@@ -60,6 +60,30 @@ class ReprobePolicyTest {
     }
 
     @Test
+    fun `a report that came in during a probe is tried again after it`() {
+        val first = policy.begin("wifi", "a")!!
+        assertNull(policy.begin("wifi", "b"))
+        assertTrue(policy.finished(first, settled = false))
+        val second = policy.begin("wifi", "b")
+        assertNotNull("changed, so at once", second)
+        assertFalse("nothing came in during this one", policy.finished(second!!, settled = false))
+
+        now += ReprobePolicy.MAX_WAIT_MS
+        val third = policy.begin("wifi", "b")!!
+        assertNull(policy.begin("wifi", "b"))
+        assertTrue(policy.finished(third, settled = false))
+        assertNull("unchanged, so after the wait", policy.begin("wifi", "b"))
+        assertNotNull(policy.retryIn("wifi"))
+    }
+
+    @Test
+    fun `a report during a probe that found the portal needs no retry`() {
+        val run = policy.begin("wifi", "a")!!
+        assertNull(policy.begin("wifi", "b"))
+        assertFalse(policy.finished(run, settled = true))
+    }
+
+    @Test
     fun `nothing is retried once settled or forgotten`() {
         assertTrue(probe(settled = true))
         assertNull(policy.retryIn("wifi"))

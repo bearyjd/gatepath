@@ -131,7 +131,7 @@ object LogRedaction {
      * after pass, without the quadratic cost on deep nesting. Stray `%`,
      * non-ASCII escapes and [KEPT_ENCODED] are left as they are.
      */
-    private fun decodeDelimiterEscapes(text: String): String {
+    internal fun decodeDelimiterEscapes(text: String): String {
         val out = StringBuilder(text.length)
         for (ch in text) {
             out.append(ch)

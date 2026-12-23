@@ -225,6 +225,9 @@ class DiagnosticsBundleTest {
         for (message in listOf(
             "Location: http://p.example/g?x=(tok-9)&t=s3cr3t", "http://p.example/g/John's/s3cr3t",
             "{\"u\":\"http:\\/\\/p.example\\/g\\/s3cr3t\"}", "/g?x=(a)&t=s3cr3t", "http://p.example#(a)s3cr3t",
+            "go http%3A%2F%2Fp.example%2Fg%3Fx=(tok)&t=s3cr3t end", "go /r/http%3A%2F%2Fp.example%2Fg%2FJohn's%2Fs3cr3t end",
+            "go /g%3Fx=(a)&t=s3cr3t end", "{\"u\":\"http:\\u002F\\u002Fp.example\\u002Fg\\u002Fs3cr3t\"}",
+            "{\\\"u\\\":\\\"http:\\\\\\/\\\\\\/p.example\\\\\\/s3cr3t\\\"}",
         )) {
             assertFalse(message, "s3cr3t" in redactedConsole(message))
         }

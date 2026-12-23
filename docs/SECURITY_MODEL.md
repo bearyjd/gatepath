@@ -228,19 +228,24 @@ is written to disk or sent until the user exports.
 
 Like the console capture, this is best-effort: the redaction is pattern-
 and parser-based, and the timeline lives in memory only (one per network,
-continued while active within 30 minutes, lost if the process dies). Known gaps in the backstop, which in this log only the probe's error text reaches unreduced
-(every URL at a call site goes through `origin` first). In a redacted diagnostics bundle the
-console, diagnosis and evidence text reaches it unreduced too, but there `cutUrls` first drops the rest of a URL up to a space or double quote, and `MAC_LOOSE` also masks a MAC in groups of four or six, with underscores, without separators or after an escape. A MAC written with spaces is not masked in either: a MAC or
-IP whose own characters are percent-encoded, or that directly follows an
-escape left encoded (`%20`); a bare 12-hex MAC after other key names
-(`client_mac=`); lookalike separators (fullwidth colons, `%u003A`); an
-IPv4 address directly after another digit, in any script (`1172.20.9.99`);
-a bare 12-hex MAC used as a URL's scheme
-(`a1b2c3d4e5f6://`), printed like any other scheme; a path outside a
-recognised URL (a relative one, or one after something that is not a
-scheme, such as an IP address) or in a URL with no host (`file:///…`),
-kept as it is; and a query value holding a space of any kind, which ends
-the run that is dropped.
+continued while active within 30 minutes, lost if the process dies).
+
+Known gaps in the backstop, which in this log only the probe's error text reaches
+unreduced (every URL at a call site goes through `origin` first): a MAC written with
+spaces; a MAC or IP whose own characters are percent-encoded, or that directly follows
+an escape left encoded (`%20`); a bare 12-hex MAC after other key names (`client_mac=`);
+lookalike separators (fullwidth colons, `%u003A`); an IPv4 address directly after
+another digit, in any script (`1172.20.9.99`); a bare 12-hex MAC used as a URL's scheme
+(`a1b2c3d4e5f6://`), printed like any other scheme; a path outside a recognised URL (a
+relative one, or one after something that is not a scheme, such as an IP address) or in
+a URL with no host (`file:///…`), kept as it is; and a query value holding a space of
+any kind, which ends the run that is dropped.
+
+A redacted diagnostics bundle sends its console, diagnosis and evidence text through the
+same backstop, after passes of its own. `cutUrls` decodes escapes and drops the rest of
+each URL up to a space or a double quote, and `MAC_LOOSE` also masks a MAC in groups of
+four or six, with underscores, without separators, or after an escape. The other gaps
+above apply to the bundle too.
 
 ## What Gatepath itself sends
 

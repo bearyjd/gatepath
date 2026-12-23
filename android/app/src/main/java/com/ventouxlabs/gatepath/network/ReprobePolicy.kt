@@ -22,6 +22,7 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
         internal var waitMs = 0L
         internal var finishedAt = 0L
         internal var retryPlanned = false
+        internal var missedReport = false
     }
 
     private val entries = HashMap<N, Entry>()
@@ -33,12 +34,14 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
         if (entry == null) {
             return Entry(state).also { entries[network] = it }
         }
+        if (entry.running) entry.missedReport = true
         if (entry.running || entry.settled) return null
         val changed = entry.state != state
         if (!changed && clock() - entry.finishedAt < entry.waitMs) return null
         if (changed) entry.waitMs = 0L
         entry.state = state
         entry.running = true
+        entry.missedReport = false
         return entry
     }
 
@@ -60,15 +63,20 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
         entries[network]?.retryPlanned = false
     }
 
-    /** [settled]: the probe answered the question, so nothing is left to repeat it for. */
+    /**
+     * [settled]: the probe answered the question, so nothing is left to repeat it for.
+     * True if a report came in while it ran and is still unanswered: the caller
+     * must then try [begin] again, as if it had just arrived.
+     */
     @Synchronized
-    fun finished(entry: Entry, settled: Boolean) {
+    fun finished(entry: Entry, settled: Boolean): Boolean {
         // If the network was forgotten while this probe ran, [entry] is no
         // longer in the map, and a newer probe of it is left alone.
         entry.running = false
         entry.settled = settled
         entry.finishedAt = clock()
         entry.waitMs = if (entry.waitMs == 0L) FIRST_WAIT_MS else (entry.waitMs * 2).coerceAtMost(MAX_WAIT_MS)
+        return entry.missedReport && !settled
     }
 
     /** The network validated or went away. */

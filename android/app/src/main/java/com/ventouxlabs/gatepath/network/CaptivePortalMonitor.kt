@@ -127,19 +127,22 @@ class CaptivePortalMonitor(
         val lastCaps = java.util.concurrent.ConcurrentHashMap<Network, Pair<Boolean, Boolean>>()
 
         fun probeAndEmit(network: Network, caps: NetworkCapabilities) {
+            // Tries again with the network as it is now; a no-op once it is gone or validated.
+            fun recheck() {
+                val now = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: return
+                if (now.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !now.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ) {
+                    probeAndEmit(network, now)
+                }
+            }
             val run = reprobe.begin(network, reprobeState(network, caps))
             if (run == null) {
                 val waitMs = reprobe.retryIn(network) ?: return
                 ioScope.launch {
                     delay(waitMs)
                     reprobe.retryDue(network)
-                    // Null once the network is gone.
-                    val now = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: return@launch
-                    if (now.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        !now.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    ) {
-                        probeAndEmit(network, now)
-                    }
+                    recheck()
                 }
                 return
             }
@@ -192,7 +195,7 @@ class CaptivePortalMonitor(
                 incidents.add(network)
                 Log.i(TAG, "Captive incident on $network: bound=${bindResult::class.simpleName}")
                 trySend(NetworkEvent.CaptiveIncident(network, inputs, ProbePath.BOUND_WIFI, diagnostics))
-                reprobe.finished(run, settled = bindResult is ProbeResult.Portal)
+                if (reprobe.finished(run, settled = bindResult is ProbeResult.Portal)) recheck()
             }
         }
 

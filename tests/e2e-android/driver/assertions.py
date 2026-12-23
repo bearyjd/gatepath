@@ -772,9 +772,21 @@ def check_diagnostics_bundle(
         ok("bundle.no_body_evidence", "no body-derived fields")
 
 
-# MainViewModel's log lines. test_assertions.py checks that the source still has them.
+# MainViewModel's log lines.
 LOG_CONFINEMENT = "Confinement on "
 LOG_DIAGNOSTICS_STARTED = "Running diagnostics on "
+VIEW_MODEL = Path(__file__).resolve().parents[3] / (
+    "android/app/src/main/java/com/ventouxlabs/gatepath/MainViewModel.kt"
+)
+
+
+def log_lines_missing_from_source(text: str) -> list[str]:
+    """The lines above that the app no longer logs. A reworded one would let H pass unseen."""
+    return [
+        line
+        for line in (LOG_CONFINEMENT, LOG_DIAGNOSTICS_STARTED)
+        if f'Log.i(TAG, "{line}$' not in text
+    ]
 
 
 def check_diagnostics_on_request(
@@ -792,6 +804,9 @@ def check_diagnostics_on_request(
             ok("diagnostics.ran", "a page that can't open was diagnosed")
         else:
             fail("diagnostics.ran", "no diagnosis in the bundle", failures)
+        return
+    if missing := log_lines_missing_from_source(VIEW_MODEL.read_text()):
+        fail("diagnostics.source", f"MainViewModel no longer logs {missing}", failures)
         return
     lines = [line for line in logcat.splitlines() if "GatepathVM" in line]
     if not any(LOG_CONFINEMENT in line and "confined" in line for line in lines):

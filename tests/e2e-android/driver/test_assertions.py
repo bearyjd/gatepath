@@ -8,7 +8,6 @@ out with "import file mismatch" before running anything.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import assertions
 
@@ -433,14 +432,14 @@ def test_a_page_that_cannot_open_must_be_diagnosed():
     assert _on_request(bundle="(no diagnosis captured)\n", mode="covering")
 
 
-def test_the_app_still_logs_the_lines_this_check_reads():
-    source = Path(__file__).resolve().parents[3] / (
-        "android/app/src/main/java/com/ventouxlabs/gatepath/MainViewModel.kt"
-    )
-    text = source.read_text()
+def test_a_reworded_log_line_is_noticed():
+    text = assertions.VIEW_MODEL.read_text()
     assert 'TAG = "GatepathVM"' in text
-    for line in (assertions.LOG_CONFINEMENT, assertions.LOG_DIAGNOSTICS_STARTED):
-        assert f'Log.i(TAG, "{line}$' in text
+    assert assertions.log_lines_missing_from_source(text) == []
+    reworded = text.replace("Running diagnostics on $", "Diagnostics started on $")
+    assert assertions.log_lines_missing_from_source(reworded) == [
+        assertions.LOG_DIAGNOSTICS_STARTED
+    ]
 
 
 # ── main() routing, end to end (fix round 1) ──────────────────────────────
