@@ -40,6 +40,12 @@ A revert that finds our pin already SAVED TO DISK by another tool
 (``REVERT_PERSISTED``) does not edit disk: it emits ``WARN_PIN_PERSISTED``
 and keeps the journal entry, so the next startup warns again.
 
+The pin's lifetime lock, taken by ``record_pin``, stops another instance's
+recovery from reverting a live pin. It is held until the session is done with
+the pin: ``CLEAR_JOURNAL`` releases it with the entry, and a session that
+stops while KEEPING the entry emits ``RELEASE_PIN_LOCK`` so that recovery can
+take the entry over. A crash releases it too.
+
 Executor contract: every ``PIN`` and ``REVERT`` action must produce exactly
 one result event (:py:func:`pin_event` / :py:func:`revert_event`); the
 journal entry is cleared only on ``CLEAR_JOURNAL``. NEVER revert on the 20 s
@@ -125,7 +131,8 @@ class Action(enum.Enum):
     WRITE_JOURNAL = "write_journal"
     PIN = "pin"
     CONFIRM_JOURNAL = "confirm_journal"  # mark the entry confirmed; no result event
-    CLEAR_JOURNAL = "clear_journal"
+    CLEAR_JOURNAL = "clear_journal"  # clear_pin: drop the entry, release the pin's lock
+    RELEASE_PIN_LOCK = "release_pin_lock"  # release_pin: the entry stays, for recovery
     LAUNCH = "launch"
     REVERT = "revert"
     WARN_PIN_PERSISTED = "warn_pin_persisted"  # surface to the user; no MAC
@@ -189,12 +196,13 @@ _JOURNAL_EVENTS = {
     JournalWrite.UNREADABLE: Event.JOURNAL_BLOCKED,
     JournalWrite.FULL: Event.JOURNAL_BLOCKED,
     JournalWrite.FAILED: Event.JOURNAL_FAILED,
+    JournalWrite.LOCKED: Event.JOURNAL_FAILED,
     JournalWrite.DIRECTORY_NOT_PRIVATE: Event.JOURNAL_DIR_NOT_PRIVATE,
 }
 
 
 def journal_event(status: JournalWrite) -> Event:
-    """Map :py:func:`gatepath.mac_pin_journal.record_pin` to the next event."""
+    """Map :py:func:`gatepath.mac_pin_journal_write.record_pin` to the next event."""
     return _JOURNAL_EVENTS[status]
 
 
@@ -253,14 +261,17 @@ def _on_revert_result(session: PinSession, event: Event, now: float) -> Optional
         return None
     if event is Event.REVERT_PERSISTED:
         # Keep the entry: the next startup recovery warns again, then drops it.
-        return _launch_if_resolving(_with(session, Action.WARN_PIN_PERSISTED, pin=PinState.PERSISTED))
+        return _launch_if_resolving(_with(
+            session, Action.WARN_PIN_PERSISTED, Action.RELEASE_PIN_LOCK, pin=PinState.PERSISTED,
+        ))
     if event is Event.REVERT_OK or (event is Event.REVERT_SAW_OTHER and session.confirmed):
         return _launch_if_resolving(_with(session, Action.CLEAR_JOURNAL, pin=PinState.RELEASED))
     repeated = event is Event.REVERT_FLAG_UNRELIABLE and session.last_revert is event
     if repeated or session.attempts >= MAX_REVERT_ATTEMPTS:
         # Startup recovery keeps the entry; the user is told the pin may stay.
         return _launch_if_resolving(_with(
-            session, Action.WARN_PIN_MAY_PERSIST, pin=PinState.ABANDONED, deadline=None, last_revert=event,
+            session, Action.WARN_PIN_MAY_PERSIST, Action.RELEASE_PIN_LOCK,
+            pin=PinState.ABANDONED, deadline=None, last_revert=event,
         ))
     delay = PIN_MAX_SECONDS if session.phase is Phase.RESOLVING else REVERT_RETRY_SECONDS
     return _launch_if_resolving(_with(session, pin=PinState.OWED, deadline=now + delay, last_revert=event))

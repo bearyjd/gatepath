@@ -23,6 +23,7 @@ from there rather than trusting a copy that can drift. In short:
 | Android (no SDK — JVM logic subset) | `bash android/run-jvm-tests.sh` (JDK 21 + kotlinc 2.0.x + python3) |
 | Desktop (Python) | `cd desktop && python -m pytest tests/` |
 | Rust netns helper | `cd desktop/gatepath-netns-helper && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` |
+| Rust helper's NetworkManager reads (needs `dbus-daemon` + python-dbusmock, no root) | `cd desktop/gatepath-netns-helper && cargo test --test nm_wire -- --include-ignored` |
 | Mock portal | `python -m pytest mockportal/` |
 
 [`TEST_HARNESSES.md`](TEST_HARNESSES.md)'s "Which test harness for which bug" table maps a symptom to the right

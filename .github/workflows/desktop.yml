@@ -164,6 +164,16 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --all-targets
+      - name: Install dbus-daemon + python-dbusmock
+        run: sudo apt-get update && sudo apt-get install -y dbus python3-dbusmock
+      - name: NetworkManager wire tests (private bus, no root)
+        # #[ignore]d so `cargo test` works without python-dbusmock; here they
+        # must run. There is no skip path: a missing dbusmock fails the step.
+        # --include-ignored, not --ignored, so dropping the attribute can't
+        # leave this step running nothing.
+        env:
+          GATEPATH_DBUSMOCK_PYTHON: /usr/bin/python3
+        run: cargo test --test nm_wire -- --include-ignored
 
   cargo-audit:
     name: cargo audit (gatepath-netns-helper)

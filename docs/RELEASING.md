@@ -97,6 +97,12 @@ artifact*, not a key you have to distribute.
 To verify a downloaded artifact (needs [`cosign`](https://docs.sigstore.dev/);
 replace `<TAG>` with the release tag, e.g. `v1.0.1`):
 
+Releases up to and including `v1.2.2` were signed with cosign 2.x. Later releases
+are signed with cosign 3.x, whose `.cosign.bundle` uses the Sigstore bundle
+format: verify those with cosign **2.4.2 or newer**. An older cosign fails with
+`bundle does not contain cert for verification`, which is not by itself a sign
+of tampering. The commands below are the same for both formats.
+
 ```bash
 cosign verify-blob \
   --bundle app-release.apk.cosign.bundle \
