@@ -58,6 +58,8 @@ session**.
 - Session is time-bounded: auto-closes after 10 minutes.
 - Every session is written to an append-only audit log
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
+- **Known gap:** neither of the last two holds for Android sign-ins opened from the
+  system's "Sign in to network" notification. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
 
@@ -873,8 +875,8 @@ pin's persistence is uncertain. A later positive read can allow a revert.
 The state machine emits `WARN_PIN_MAY_PERSIST` after two consecutive unreliable
 results or when the retry limit is reached.
 Turning the setting off leaves an existing pin in place. While a pin lasts the profile
-presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
-lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
+presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md),
+sections 3 and 5) does not change. Stage 2 is unverified on real
 NetworkManager and on real hardware ([`BLOCKERS.md`](BLOCKERS.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
 2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual

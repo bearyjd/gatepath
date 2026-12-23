@@ -128,12 +128,15 @@ authenticated, and hands it straight back. You go from "no connectivity" to
 exposed in between. Nothing that was working stops working.
 
 This is also why, on desktop with the helper, your **kill switch stays armed the
-whole time**. (On Android, expect "Block connections without VPN" to block
-Gatepath as well; it is untested.) The
-naive fix disarms it; Gatepath never does. Your resident programs remain blocked
-from the hostile network throughout — they don't get a chance to leak, because
-the protection is never lowered for them. Only the single browser, in its own
+whole time**. The naive fix disarms it; the helper never does. Your resident
+programs remain blocked from the hostile network throughout, because the
+protection is never lowered for them. Only the single browser, in its own
 compartment, is allowed to talk to the portal.
+
+Android is weaker here. Its own lockdown, "Block connections without VPN", is
+expected to block Gatepath too (untested), so signing in means turning it off.
+Until the VPN reconnects, your other apps are then protected only by the VPN
+app's own kill switch, if it has one that works without that setting.
 
 ### Relationship to the Android model (and an honest design tradeoff)
 
@@ -237,7 +240,8 @@ What Gatepath adds:
 - **Netns / interface binding on native installs.** Portal traffic is bound to
   the Wi-Fi interface inside a network namespace, so the VPN stays up and
   nothing else leaves through the portal path.
-- **An audit log** of each sign-in.
+- **An audit log** of each sign-in, except Android sign-ins opened from the system
+  notification.
 
 The Flatpak alone does not bind to the interface; it needs the host helper for
 that. Without the helper, the gap to these tools is smaller: mostly the throwaway

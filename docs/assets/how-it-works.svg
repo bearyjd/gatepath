@@ -31,5 +31,6 @@
   <g stroke="#8FA8E0" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round">
     <path d="M308 350H452M438 337l15 13-15 13"/><path d="M804 350H968M954 337l15 13-15 13"/>
   </g>
-  <text class="s" x="640" y="456" text-anchor="middle">Android, and Linux with the host helper</text>
+  <text class="s" x="640" y="446" text-anchor="middle">Android: other apps rely on your VPN app's kill switch until it reconnects.</text>
+  <text class="s" x="640" y="476" text-anchor="middle">Linux, with the host helper: the rest of the computer has no Wi-Fi until you finish.</text>
 </svg>

@@ -369,6 +369,19 @@ structurally checks the layout. The image contains (all root-owned):
 `ID=_any` means the image merges on any distribution (systemd skips the OS
 version match); it is x86-64-only.
 
+### What the host must already have
+
+The image holds only the helper. Without these on the host, isolated sign-in fails:
+
+- `iw`, `wpa_supplicant`, `iproute` and the ISC `dhclient` (`dhcp-client` on Fedora,
+  which does not install it by default)
+- The `gatepath` Python package, visible to `/usr/bin/python3`
+- PyGObject, `dasbus` 1.7 or later, GTK 4, libadwaita and WebKitGTK 6.0
+- NetworkManager, systemd and polkit
+
+The RPM (Option A) declares all of these, so on Fedora Atomic systems layering it
+with `rpm-ostree install` is the simpler route.
+
 ### Install (on the target box, as root)
 
 ```bash

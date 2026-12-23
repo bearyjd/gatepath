@@ -29,6 +29,15 @@ and MAC checks are still pending, as is H1, whether real NetworkManager reports
 
 ## Open
 
+### Open — Android sign-ins from the system notification have no time limit or audit entry
+
+`docs/SECURITY_MODEL.md` says every session closes after 10 minutes and is written
+to the audit log. Both live in `MainViewModel.kt`, so they cover only sessions
+started inside the app. `CaptivePortalActivity.kt`, which handles Android's "Sign
+in to network" notification, has neither. It also passes empty callbacks for
+off-domain navigations, trackers and certificate bypasses, so nothing is counted.
+Its 10-minute limit stops only the watcher that notices a successful sign-in.
+
 ### Open — Desktop VPN offers can appear before helper reachability is verified
 
 The desktop app can create a lazy D-Bus proxy and enable NetworkManager-assisted

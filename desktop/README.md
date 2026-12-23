@@ -61,7 +61,9 @@ from older helper-only releases. GTK4, libadwaita, WebKitGTK 6.0, Python D-Bus
 bindings, and network setup tools are required dependencies installed by DNF.
 
 ```bash
-# From the repo root (install the build dependencies listed in the script first):
+sudo dnf install git rpm-build rust cargo systemd-rpm-macros python3-devel \
+  python3-pip python3-setuptools python3-wheel pyproject-rpm-macros
+git clone https://github.com/bearyjd/gatepath.git && cd gatepath
 desktop/gatepath-netns-helper/packaging/build-rpm.sh
 sudo dnf install ~/rpmbuild/RPMS/*/gatepath-netns-helper-*.rpm
 gatepath
