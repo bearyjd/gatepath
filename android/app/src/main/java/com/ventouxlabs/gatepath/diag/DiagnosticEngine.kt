@@ -21,6 +21,9 @@ data class DiagnosisResult(
     val recommended: RecommendedAction,
 )
 
+/** How long the engine waits for one probe before calling it inconclusive. */
+internal const val PER_PROBE_BUDGET_MS = 2_000L
+
 /**
  * Orchestrator. Runs a battery of [DiagnosticProbe]s in parallel under a
  * total wall-clock budget (D3, confirmed 2026-05-08: 5s total, 2s per probe),
@@ -38,7 +41,7 @@ data class DiagnosisResult(
 class DiagnosticEngine(
     private val probes: List<DiagnosticProbe>,
     private val totalBudgetMs: Long = 5_000,
-    private val perProbeBudgetMs: Long = 2_000,
+    private val perProbeBudgetMs: Long = PER_PROBE_BUDGET_MS,
 ) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -78,7 +81,9 @@ class DiagnosticEngine(
     }
 
     private fun rankOf(report: DiagnosticReport): Int = when (report) {
-        is DiagnosticReport.VpnBlocking -> 100
+        // Unconfirmed: below every specific finding that could be the real
+        // cause, above the ones a VPN itself tends to produce.
+        is DiagnosticReport.VpnBlocking -> if (report.confirmed) 100 else 52
         is DiagnosticReport.DnsHijack -> 90
         is DiagnosticReport.NoDnsServers -> 85
         is DiagnosticReport.PrivateDnsBlocking -> 80
@@ -95,7 +100,15 @@ class DiagnosticEngine(
     private fun recommendedActionFor(report: DiagnosticReport): RecommendedAction = when (report) {
         is DiagnosticReport.VpnBlocking -> RecommendedAction.UserAction(
             id = RecommendedAction.Ids.PAUSE_VPN,
-            instruction = "Your VPN (${report.interfaceName}) is blocking captive sign-in. Pause it, sign in, then re-enable.",
+            instruction = if (report.confirmed) {
+                "Your VPN (${report.interfaceName}) is blocking captive sign-in. " +
+                    "Exclude Gatepath in your VPN app. It stays outside the VPN until you undo that. " +
+                    "If it is still blocked, turn off \"Block connections without VPN\", sign in, then turn it back on."
+            } else {
+                "Your VPN (${report.interfaceName}) may be blocking captive sign-in. " +
+                    "If Gatepath is not excluded in your VPN app yet, exclude it and reconnect to this Wi-Fi. " +
+                    "If it already is, turn off \"Block connections without VPN\", sign in, then turn it back on."
+            },
         )
         is DiagnosticReport.PrivateDnsBlocking -> RecommendedAction.UserAction(
             id = RecommendedAction.Ids.OPEN_PRIVATE_DNS_SETTINGS,

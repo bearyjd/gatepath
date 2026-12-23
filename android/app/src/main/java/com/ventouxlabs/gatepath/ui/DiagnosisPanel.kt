@@ -106,7 +106,7 @@ fun DiagnosisPanel(diagnosis: DiagnosisResult, modifier: Modifier = Modifier) {
 
 private fun headline(report: DiagnosticReport): String = when (report) {
     is DiagnosticReport.VpnBlocking ->
-        "Your VPN (${report.interfaceName}) is blocking captive sign-in"
+        "Your VPN (${report.interfaceName}) ${if (report.confirmed) "is" else "may be"} blocking captive sign-in"
     is DiagnosticReport.DnsHijack ->
         "DNS is being hijacked by the captive gateway"
     is DiagnosticReport.PrivateDnsBlocking ->

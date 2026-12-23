@@ -49,7 +49,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 _CAUSE_LABELS: dict[Cause, str] = {
     Cause.HEALTHY: "No problem found",
-    Cause.VPN_BLOCKING: "A VPN is blocking captive sign-in",
+    Cause.VPN_BLOCKING: "A VPN may be blocking captive sign-in",
     Cause.DNS_HIJACK: "DNS answers are being intercepted",
     Cause.PRIVATE_DNS_BLOCKING: "Private DNS (DNS-over-TLS) is blocking sign-in",
     Cause.HTTP_PROXY_BLOCKING: "An HTTP proxy is eating the sign-in redirect",

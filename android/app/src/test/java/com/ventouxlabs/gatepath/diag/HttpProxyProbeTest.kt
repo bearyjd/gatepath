@@ -16,6 +16,7 @@ class HttpProxyProbeTest {
         vpnInterfaces = emptyList(),
         isTailscaleFullTunnel = false,
         dnsServerCount = 1,
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

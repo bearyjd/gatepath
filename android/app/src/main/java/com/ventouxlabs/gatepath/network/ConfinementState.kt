@@ -108,6 +108,7 @@ fun classify(inputs: ClassificationInputs): ConfinementState {
             ProbeErrorReason.CONNECTION_REFUSED,
             ProbeErrorReason.UNREACHABLE,
             ProbeErrorReason.TIMEOUT,
+            ProbeErrorReason.UNUSABLE_RESPONSE,
             ProbeErrorReason.OTHER,
             -> ConfinementState.Unknown(bound.message, fallbackMessage(inputs.fallback), UnknownReason.PROBE_ERROR)
         }
