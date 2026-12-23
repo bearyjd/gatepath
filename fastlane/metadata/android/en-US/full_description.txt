@@ -1,15 +1,15 @@
 Hotel, airport and cafe Wi-Fi blocks everything until you click "I agree" on its sign-in page. Your VPN can't connect through that block, so most people turn the VPN off, and every app is exposed to a network they don't trust.
 
-Gatepath opens only the sign-in page on the captive Wi-Fi. It binds its own traffic to that network, checks the binding each time, and wipes cookies, cache and storage when the session closes. Your VPN app and Private DNS settings are left alone.
+Gatepath opens the sign-in page on the captive Wi-Fi. It binds its own traffic to that network, checks the binding each time, and wipes cookies, cache and storage when the session closes. Your VPN app and Private DNS settings are left alone.
 
-If you use a VPN, you must exclude Gatepath in your VPN app (often called split tunnelling). Otherwise Gatepath won't load the page, and tells you why. While excluded, Gatepath's own connectivity check travels outside the VPN.
+If you use a VPN, you must exclude Gatepath in your VPN app (often called split tunnelling). Otherwise Gatepath won't load the page, and tells you why. While excluded, Gatepath's own connectivity checks travel outside the VPN.
 
 Good to know:
-- Android's "Block connections without VPN" setting may also block excluded apps.
+- Expect to turn off Android's "Block connections without VPN" to sign in. It can block excluded apps too.
 - Strict Private DNS can block some sign-in pages.
-- Trackers on the sign-in page are counted, not blocked, because blocking them breaks real portals.
+- Gatepath can't tell a real sign-in page from a fake one. Trackers and links to other sites are counted, not blocked.
 - Gatepath does not protect against a browser exploit.
 
-Each session is recorded in an audit log on your device. The log never holds page contents or credentials.
+Sessions started inside the app are recorded in an audit log on your device. The log never holds page contents or credentials.
 
 Free and open source, GPL-3.0-or-later. If you don't use an always-on VPN, your phone's own sign-in window is probably fine.

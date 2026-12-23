@@ -8,6 +8,12 @@ body:
         Successes help as much as failures. Leave out network names, room numbers and addresses.
         For a full desktop helper test, use the [physical card checklist](https://github.com/bearyjd/gatepath/blob/main/docs/PHYSICAL_CARD_TEST.md).
   - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Android, "Linux desktop, with the host helper", "Linux desktop, without the host helper"]
+    validations: {required: true}
+  - type: dropdown
     id: result
     attributes:
       label: Result

@@ -127,7 +127,9 @@ authenticated, and hands it straight back. You go from "no connectivity" to
 "authenticated, VPN coming up" without your protected programs ever being
 exposed in between. Nothing that was working stops working.
 
-This is also why Gatepath keeps your **kill switch armed the whole time**. The
+This is also why, on desktop with the helper, your **kill switch stays armed the
+whole time**. (On Android, expect "Block connections without VPN" to block
+Gatepath as well; it is untested.) The
 naive fix disarms it; Gatepath never does. Your resident programs remain blocked
 from the hostile network throughout — they don't get a chance to leak, because
 the protection is never lowered for them. Only the single browser, in its own
@@ -237,9 +239,9 @@ What Gatepath adds:
   nothing else leaves through the portal path.
 - **An audit log** of each sign-in.
 
-In the Flatpak build, interface binding is "No" (see the README capability
-table), so the gap to these tools is smaller there: mostly the throwaway session
-and the audit log.
+The Flatpak alone does not bind to the interface; it needs the host helper for
+that. Without the helper, the gap to these tools is smaller: mostly the throwaway
+session and the audit log.
 
 Other notes: `captive-netns-helper`, the one project found that targets VPN
 routing, looks stale (last commit 2022-04-19). The maintenance status of

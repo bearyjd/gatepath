@@ -22,11 +22,12 @@ page. Your VPN can't connect through that block, and its kill switch won't let
 you reach the page. So most people turn the VPN off, and every app on the device
 is exposed to a network they don't trust.
 
-Gatepath opens the sign-in page, and only the sign-in page, in a temporary
-compartment on the captive Wi-Fi. It wipes cookies, cache and storage when you
-close it. Your VPN app and its settings are left alone.
+On Android, and on Linux with the host helper, Gatepath opens the sign-in page in
+a temporary compartment on the captive Wi-Fi. It wipes cookies, cache and storage
+when you close it. Gatepath never changes your VPN's settings. On Android you
+exclude Gatepath in your VPN app yourself.
 
-<p align="center"><img src="docs/assets/how-it-works.svg" alt="The sign-in page goes through a temporary Gatepath compartment to the captive Wi-Fi. Every other app stays with your VPN." width="880"></p>
+<p align="center"><img src="docs/assets/how-it-works.svg" alt="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Everything else stays with your VPN." width="880"></p>
 
 If you don't run an always-on VPN, you probably don't need Gatepath. Your
 system's own sign-in window is fine.
@@ -37,13 +38,16 @@ system's own sign-in window is fine.
 |---|---|---|
 | **Maturity** | The more complete app | Preview |
 | **How it isolates** | Binds its own traffic to the captive Wi-Fi, and checks the binding each time | A host helper moves the Wi-Fi radio into its own network namespace |
-| **What you must set up** | Exclude Gatepath in your VPN app | Install the host helper. Without it there is **no isolation** |
-| **Tested on** | A physical Pixel with Tailscale and TorGuard ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
+| **What you must set up** | Exclude Gatepath in your VPN app, and keep Android's "Block connections without VPN" off ([why](#what-it-does-not-do)) | Install the host helper. Without it there is **no isolation** |
+| **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
 | **Networks** | Captive Wi-Fi | Open captive Wi-Fi only, not password-protected |
 
-Both apps close the session after 10 minutes and keep a local audit log of what
-happened. Neither has an account, and neither blocks trackers on the portal page:
-they are counted and logged, because blocking them breaks real sign-in pages.
+Sessions on desktop, and those you start inside the Android app, close after 10
+minutes and are recorded in a local audit log. **Sign-ins opened from Android's
+own "Sign in to network" notification are not covered by either yet.** They stay
+open until sign-in is detected or you close them.
+
+Neither app has an account.
 
 ## Install
 
@@ -58,11 +62,14 @@ Gatepath is not in an app store yet. Downloads are on the
 
 **Linux desktop**
 
-- `gatepath.flatpak` is the app. On its own it uses your normal network route.
-- `gatepath-netns-helper.raw` is the host helper as a systemd sysext, which adds
-  the isolation. It needs the app and its GTK/WebKit runtime on the host.
-- On Fedora, you can build one RPM with the app and helper together using
-  `desktop/gatepath-netns-helper/packaging/build-rpm.sh`.
+- **With isolation, on Fedora:** build and install the RPM with
+  `desktop/gatepath-netns-helper/packaging/build-rpm.sh`. It includes the app, the
+  helper and what they need, so you don't need the Flatpak.
+- **With isolation, on image-based systems such as Bazzite:**
+  `gatepath-netns-helper.raw` is the helper as a systemd sysext. It also needs the
+  `gatepath` Python package, GTK 4 and WebKitGTK installed on the host itself.
+- **Without isolation:** `gatepath.flatpak` is the app alone. It uses your normal
+  network route.
 
 The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers each route.
 Every release file is signed with cosign:
@@ -70,19 +77,24 @@ Every release file is signed with cosign:
 
 ## What it does not do
 
-- **It does not contain a browser exploit.** The compartment separates network
-  traffic. It is not a virtual machine.
-- **On Android, excluding Gatepath from the VPN is permanent.** Gatepath's own
-  connectivity check always travels outside the VPN. Only Gatepath is excluded,
-  not your local network.
-- **Android's "Block connections without VPN" may stop it.** That setting can
-  also block excluded apps
-  ([Mullvad says so for its app](https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app)).
-  We have not tested it. When Gatepath is blocked it tells you, and does not load
-  the page.
+- **It does not contain a browser exploit.** The compartment mainly separates
+  network traffic. It is not a virtual machine.
+- **It does not judge the page.** Gatepath can't tell a real portal from a fake
+  one. The page can send you to other sites and load trackers. Gatepath counts
+  both but blocks neither, because blocking breaks real sign-in pages.
+- **It accepts invalid certificates from the portal's own host,** because many
+  gateways use them. Other sites are checked as usual.
+- **Expect it not to work with Android's "Block connections without VPN" on.**
+  [Mullvad says](https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app)
+  that setting blocks excluded apps too. We have not tested it. You would have to
+  turn it off to sign in.
+- **On Android, Gatepath stays outside your VPN until you undo the exclusion.** Its
+  own connectivity check then never uses the VPN. When it diagnoses a problem it
+  also sends one DNS query to Cloudflare. Only Gatepath is excluded, not your
+  local network.
 - **Strict Private DNS can block portals** that are reached by hostname.
-- **On desktop, your computer has no Wi-Fi during sign-in.** The radio belongs to
-  the compartment until you finish.
+- **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
+  radio belongs to the compartment until you finish.
 - **On desktop without the helper,** the page uses the normal route. An active
   VPN can stop it loading or hide the portal from Gatepath.
 
