@@ -12,6 +12,6 @@ Good to know:
 - Each time the app detects a sign-in page it runs diagnostics, which can send one DNS query to Cloudflare.
 - Gatepath does not protect against a browser exploit.
 
-Sign-in pages close after 10 minutes, even if you're still using them. Time the phone spends asleep may not count. Sessions are recorded in an audit log on your device, but one can be missing if the app is closed or killed while the page is open. The log never holds page contents or credentials.
+Sign-in pages close after 10 minutes, even if you're still using them. Time the phone spends asleep may not count. Sessions are recorded in an audit log on your device, but one can be missing if the app is killed while the page is open. The log never holds page contents or credentials.
 
 Free and open source, GPL-3.0-or-later. If you don't use an always-on VPN, your phone's own sign-in window is probably fine.

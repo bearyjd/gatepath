@@ -68,10 +68,10 @@ When the page opens without isolation and a VPN is detected, `show_vpn_warning` 
 a banner on the main window, and the same call replaces that window's content with the
 page. The user sees the warning only afterwards. Found by reading `window.py`.
 
-### Open — Android sign-ins started inside the app are lost if the app is closed
+### Open — the time limit for Android sign-ins started inside the app pauses in sleep
 
-`MainViewModel` has no `onCleared`, so finishing the activity while a page is open
-writes no audit entry. Its 10-minute timer also pauses while the phone sleeps.
+`MainViewModel` times the 10 minutes with a coroutine delay, which stops while the phone
+sleeps. Sign-ins opened from the notification count that time.
 
 ### Open — the desktop helper exposes the portal URL on the local machine
 

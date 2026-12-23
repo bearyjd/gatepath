@@ -21,7 +21,12 @@ session**.
   (`DisposableEffect.onDispose`):
   `CookieManager.removeAllCookies` + `CookieManager.flush` +
   `WebStorage.deleteAllData` + `clearCache(true)` + `clearFormData` +
-  `clearHistory`.
+  `clearHistory`. On Android the WebView is then destroyed and the shared stores are
+  wiped again. The same wipe runs before each session's first load, because a process
+  killed with the page open never reaches the first one; until then, what it left
+  stays in the app's private storage.
+- On Android a page cannot stop itself being closed: "leave this page?" is answered yes
+  without asking.
 - Off-domain navigations and tracker subresource requests are **observed and
   counted** (audit log) but **allowed to load**. Captive vendors POST sign-in
   forms to backend hosts (e.g. `n143.network-auth.com`) different from the splash
@@ -74,8 +79,9 @@ session**.
   was opened, not that Android asked for it, and such an app can add entries.
 - **Known gaps:** on desktop, closing an isolated session can wait for an
   administrator prompt, and some sessions are missed by the audit log or logged
-  with zero counts. On Android, a sign-in started inside the app has no entry if the app
-  is closed while the page is open. In version 1.2.2 and earlier, sign-ins opened from
+  with zero counts. On Android, no session has an entry if the process is killed while the page is
+  open. In version 1.2.2 and earlier, a sign-in started inside the app also had none if
+  the app was closed with the page open. In version 1.2.2 and earlier, sign-ins opened from
   the notification have no time limit and no entry. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
