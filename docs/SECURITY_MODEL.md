@@ -55,7 +55,8 @@ session**.
   rather than only a logcat line. Refusals (cert errors on non-portal hosts)
   are logged but not counted — the field records trust granted, not trust
   withheld.
-- Session is time-bounded: auto-closes after 10 minutes.
+- Session is time-bounded: auto-closes after 10 minutes. For sign-ins started inside
+  the Android app, time the phone spends asleep does not count.
 - Every session is written to an append-only audit log
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
 - On Android both also hold for sign-ins opened from the system's "Sign in to
@@ -71,6 +72,11 @@ session**.
 - Another app on the phone can start this sign-in screen while the Wi-Fi is
   captive, and chooses the address it opens. An entry therefore shows which host
   was opened, not that Android asked for it, and such an app can add entries.
+- **Known gaps:** on desktop, closing an isolated session can wait for an
+  administrator prompt, and some sessions are missed by the audit log or logged
+  with zero counts. On Android, a sign-in started inside the app has no entry if the app
+  is closed while the page is open. In version 1.2.2 and earlier, sign-ins opened from
+  the notification have no time limit and no entry. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
 
@@ -253,16 +259,25 @@ which only asks Android to re-check the network, exactly like Dismiss, back or s
 Gatepath never sends `ignoreNetwork` or use-as-is. A venue that answers 204 before login
 never triggers it.
 
+**The Tailscale check.** When a VPN interface looks like Tailscale, Android also sends one GET
+to Tailscale's local status address, `100.100.100.100`. Another VPN that uses the same address
+range can trigger it. See
+[Tailscale full-tunnel detection](#tailscale-full-tunnel-exit-node-detection).
+
 **2. The diagnostic battery.** Both platforms ship a battery now; each declares its probe
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
-Most probes read cached/context state and send nothing at all; a few issue network requests.
+Some probes only read cached or context state; the rest issue network requests.
 
-*Android* (ten probes; four read cached state and send nothing). Runs only when a network is
-flagged captive-suspected and sign-in is stuck — never on a healthy network. The other six
+*Android* (ten probes; four read cached state and send nothing). Runs each time the
+app flags a network as captive-suspected, even if sign-in then opens normally, and never on
+a healthy network. The other six
 issue, at most:
 
 - one GET re-running the connectivity check over the captive Wi-Fi, only when a VPN is up,
   to tell whether the VPN is in Gatepath's way (`VpnProbe`)
+- one GET re-running the connectivity check on the default route, shared by the probes that
+  need to know whether that route bypasses the captive network, only when the monitor has
+  not already measured it
 - one GET re-running the connectivity check (`HttpProbe`)
 - up to 5 GETs following the portal's own redirect chain (`RedirectLoopProbe`)
 - one GET re-running the connectivity check, and — only if that one validates — a second
@@ -312,9 +327,10 @@ exception.** `VpnProbe`'s GET is bound to the captive Wi-Fi, so it travels outsi
 when Gatepath is excluded from it. When it is not, Android normally refuses the connection,
 though the name lookup before it can go to the VPN's DNS servers instead. Unlike the portal
 WebView and the connectivity probe, the rest of the battery issues its requests on the
-device's **default route**. This is causal, not incidental: the battery only runs after the
-bound path has already failed, and part of its job is to test whether the *unbound* path
-works now (for example, because you just paused your VPN). The consequence is that when
+device's **default route**. This is deliberate: part of the battery's job is to test
+whether the *unbound* path works now (for example, because you just paused your VPN). When
+a sign-in page has opened normally, though, it pins the whole process to the captive Wi-Fi,
+so requests made while it is open can travel that way instead. The consequence is that when
 your default route is a VPN tunnel or cellular, these requests — including the DoH query —
 travel that path rather than the captive Wi-Fi.
 
@@ -341,7 +357,11 @@ in the hwsim test. [Desktop limitations](#desktop-specific-limitations-be-explic
   reports **Tunnelled** and does not open a sign-in WebView. The product
   contract is therefore: **exclude Gatepath in your VPN client's app
   split-tunnelling.** Only then does the Wi-Fi-bound probe reach the gateway
-  (**Confined**) and in-app sign-in is offered. The state is classified by
+  (**Confined**) and in-app sign-in is offered. If Android's "Block connections
+  without VPN" is on, we expect it to block Gatepath even when excluded (not
+  tested), so sign-in also means turning that setting off. Until the VPN
+  reconnects, your other apps are then protected only by the VPN app's own kill
+  switch, if it has one. Turn the setting back on afterwards. The state is classified by
   `ConfinementState.classify` and recorded in the evidence bundle; every
   audit entry carries `confinement`.
 
@@ -438,9 +458,9 @@ aborting the decision for the others.
 
 The Android API only allows process-wide rebinding. For the duration of an active
 portal session, **every socket opened by the Gatepath process** is routed over the
-captive WiFi network — including any future feature that issues HTTP. Gatepath does no
-other network I/O during a session and the session is capped at 10 minutes, so the
-exposure window is small, but new features that issue HTTP from the same process
+captive WiFi network — including any future feature that issues HTTP. During a
+session Gatepath also sends its own connectivity checks and diagnostics (see "What
+Gatepath itself sends"), and these can travel over the captive Wi-Fi. New features that issue HTTP from the same process
 during a session **must** re-evaluate this guarantee.
 
 A single `ProcessBinding` (`network/ProcessBinding.kt`, one `@Singleton`, backed by
@@ -676,7 +696,8 @@ only in debug builds and is stripped from release, like every other
   routing. A full-tunnel VPN may send its traffic through the tunnel, where
   the VPN endpoint may be unable to reach the captive gateway.
 - **Mitigation:** Gatepath detects active VPN interfaces. When the portal opens in the
-  in-process WebView it shows a warning banner at that point; on the netns-helper path
+  in-process WebView it sets a warning banner on its main window. The sign-in page covers
+  that window, so you see the banner only after the page closes. On the netns-helper path
   the portal window is route-confined and no banner is shown.
 - **Detection with a VPN up:** Gatepath's own HTTP probe follows the host routes, so
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
@@ -763,8 +784,8 @@ only in debug builds and is stripped from release, like every other
     (for example the offer is dropped before the window sees it) does it fall back
     to its 5-minute safety expiry.
 - **Audit field `vpn_warning_shown`:** `AUDIT_LOG_SCHEMA.md` defines it on desktop as
-  `true` only if the VPN warning banner was actually shown, and not on the
-  netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
+  `true` if the VPN warning was set on the main window, which the user sees after the
+  page closes, and not on the netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
   so a session opened from an accepted NM prompt on the helper path records
   `vpn_warning_shown=false`, consistent with every other helper-path session. The
   fact that the session was NM-triggered is not recorded in the audit entry.
@@ -921,8 +942,8 @@ pin's persistence is uncertain. A later positive read can allow a revert.
 The state machine emits `WARN_PIN_MAY_PERSIST` after two consecutive unreliable
 results or when the retry limit is reached.
 Turning the setting off leaves an existing pin in place. While a pin lasts the profile
-presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md)
-lines 88-89 and 201-203) does not change. Stage 2 is unverified on real
+presents one fixed MAC that venues sharing an SSID can link across sites. The helper's authority bound ([`RATIONALE.md`](RATIONALE.md),
+sections 3 and 5) does not change. Stage 2 is unverified on real
 NetworkManager and on real hardware ([`BLOCKERS.md`](BLOCKERS.md)). Verification
 status: unit tests with fakes, plus one `tests/e2e-hwsim/` matrix run on
 2026-12-04 (bare-metal Bazzite, NetworkManager 1.58.1, `mac80211_hwsim` virtual
@@ -968,7 +989,7 @@ Flatpak confinement, inside a netns instead:
 | | Flatpak sandbox | netns (helper) |
 |---|---|---|
 | Network isolation | none beyond `--share=network` | kernel-enforced no-leak |
-| Filesystem / syscall isolation | strong | host-level, user UID |
+| Filesystem / syscall isolation | strong | filesystem mostly read-only (not in version 1.2.2 and earlier, where the window can write to your home directory), no syscall filter; runs as your user with your session bus |
 
 We take the netns side deliberately, because this document is explicit that the
 product's core claim is *network* isolation — preventing captive-portal traffic
@@ -981,7 +1002,7 @@ this grant, a sandbox escape also inherits a line to the helper. What that
 actually buys an attacker is bounded:
 
 - `SetupCaptive` / `TeardownCaptive` are polkit `auth_admin_keep` — an admin
-  password, cached thereafter.
+  password, which polkit remembers briefly (about five minutes) for each of the two.
 - `LaunchPortal` is **not** polkit-gated. It is gated on an active session
   already existing, on the caller being the same D-Bus sender that created it,
   and on a **compile-time-fixed** exec path (`PORTAL_RUNNER_PATH`) with
@@ -1048,7 +1069,7 @@ the exposure is bounded to the sign-in flow. See `GatepathWebView`'s
 | Portal page persisting cookies / `sessionStorage` / `localStorage` / cache after session | In — wiped via `CookieManager.removeAllCookies` + `WebStorage.deleteAllData` + `clearCache` |
 | Portal page navigating to off-domain phishing pages | **Partial** — allowed (captive vendors POST sign-in forms cross-host); observed + counted; 10-minute session window caps the exposure |
 | Operator-network attacker exploiting WebView vulns | Out (mitigated by platform updates) |
-| Bug in Gatepath's own state machine leaving session open | In — auto-timeout caps exposure at 10 min |
+| Bug in Gatepath's own state machine leaving session open | In — a 10-minute limit; see "Known gaps" for desktop with the helper |
 | Connectivity-check host (Google/Canonical) learning a device is probing | Out (inherent — the OS's own captive check contacts the same endpoint) |
 | Third party (Cloudflare) learning a device is behind a captive portal | **Out — accepted cost**: one DoH query per diagnostic run, no identifiers attached; see [What Gatepath itself sends](#what-gatepath-itself-sends) |
 | Portal operator observing Gatepath's own diagnostic requests | Out (unavoidable — diagnosing a portal means talking to it) |

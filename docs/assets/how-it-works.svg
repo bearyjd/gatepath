@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 500" width="1280" height="500" role="img" aria-label="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Other apps are not moved into it: on Android they rely on your VPN app's kill switch until the VPN reconnects, and on Linux the rest of the computer has no Wi-Fi until you finish.">
+  <style>
+    text{font-family:Cantarell,'Segoe UI','Noto Sans',sans-serif;fill:#F4F7FF}
+    .t{font-size:27px;font-weight:700}.s{font-size:21px;fill:#AEB9D6}
+  </style>
+  <rect width="1280" height="500" rx="24" fill="#0A0E1C"/>
+  <rect x="350" y="36" width="560" height="184" rx="18" fill="#1B2438" stroke="#E2E8F0" stroke-width="3" stroke-dasharray="12 9"/>
+  <text class="s" x="630" y="72" text-anchor="middle">Temporary compartment, wiped on close</text>
+  <rect x="44" y="92" width="250" height="100" rx="14" fill="#29334A"/>
+  <text class="t" x="169" y="136" text-anchor="middle">Gatepath</text>
+  <text class="s" x="169" y="167" text-anchor="middle">opens the page</text>
+  <rect x="470" y="92" width="320" height="100" rx="14" fill="#E7ECF3"/>
+  <text class="t" x="630" y="136" text-anchor="middle" style="fill:#0A0E1C">Sign-in window</text>
+  <text class="s" x="630" y="167" text-anchor="middle" style="fill:#3A4658">its own cookies and cache</text>
+  <rect x="986" y="92" width="250" height="100" rx="14" fill="#FF7A66"/>
+  <text class="t" x="1111" y="136" text-anchor="middle" style="fill:#25100C">Captive Wi-Fi</text>
+  <text class="s" x="1111" y="167" text-anchor="middle" style="fill:#4A1E16">the untrusted network</text>
+  <g stroke="#E2E8F0" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M308 142H452M438 129l15 13-15 13"/><path d="M804 142H968M954 129l15 13-15 13"/>
+  </g>
+  <path d="M44 254H1236" stroke="#3A4658" stroke-width="3"/>
+  <rect x="44" y="300" width="250" height="100" rx="14" fill="#29334A"/>
+  <text class="t" x="169" y="344" text-anchor="middle">Everything else</text>
+  <text class="s" x="169" y="375" text-anchor="middle">mail, sync, browser</text>
+  <rect x="470" y="300" width="320" height="100" rx="14" fill="#3F5C9E"/>
+  <text class="t" x="630" y="344" text-anchor="middle">Your VPN</text>
+  <text class="s" x="630" y="375" text-anchor="middle" style="fill:#F4F7FF">Gatepath never changes its settings</text>
+  <rect x="986" y="300" width="250" height="100" rx="14" fill="#29334A"/>
+  <text class="t" x="1111" y="344" text-anchor="middle">Internet</text>
+  <text class="s" x="1111" y="375" text-anchor="middle">once you are signed in</text>
+  <g stroke="#8FA8E0" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M308 350H452M438 337l15 13-15 13"/><path d="M804 350H968M954 337l15 13-15 13"/>
+  </g>
+  <text class="s" x="640" y="446" text-anchor="middle">Android: other apps rely on your VPN app's kill switch until it reconnects.</text>
+  <text class="s" x="640" y="476" text-anchor="middle">Linux, with the host helper: the rest of the computer has no Wi-Fi until you finish.</text>
+</svg>

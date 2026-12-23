@@ -8,8 +8,8 @@ Operator- and user-facing guide for diagnosing the **desktop helper**
 [`BLOCKERS.md`](BLOCKERS.md) (known limitations).
 
 Two intentional limitations up front, because they explain most "it won't work"
-reports: Gatepath supports **open captive networks only** (WPA/WPA2/WPA3/EAP are
-refused), and the desktop helper needs **root / `CAP_NET_ADMIN`** (there is no
+reports: the desktop helper supports **open captive networks only** (WPA/WPA2/WPA3/EAP
+are refused), and it needs **root / `CAP_NET_ADMIN`** (there is no
 unprivileged path — see DESKTOP_NETNS_DEPLOYMENT.md §2).
 
 ---
@@ -41,7 +41,7 @@ checks. If a `SetupCaptive` fails, walk this list first.
 | On an immutable host, sysext merged | `systemd-sysext status` shows `gatepath-netns-helper` | `systemd-sysext merge` |
 | Runs as root w/ `CAP_NET_ADMIN` | unit has `User=root` | don't override the unit's user |
 | **NetworkManager active** | `systemctl is-active NetworkManager` | start/enable NetworkManager |
-| Tools on PATH | `iw`, `wpa_supplicant`, `dnsmasq`, `nmcli`, `ip` present | install them (the sysext ships only the helper, not these) |
+| Tools on PATH | `iw`, `wpa_supplicant`, `ip` and `dhclient` present | install them; the sysext ships only the helper ([full list](DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have)) |
 | PolicyKit action registered | an auth prompt appears on first use | reinstall the `.policy`; on read-only `/usr` it must be merged, not bind-mounted away |
 | Not inside a container | `ls /run/.containerenv /.dockerenv` absent | run on the host; netns + PHY move need the real kernel |
 | **Open** captive network | the network has no Wi-Fi password | secured networks are unsupported (returns `unsupported_security`) |
@@ -113,7 +113,7 @@ DNS-over-TLS, so it is shared.)
 
 | | Path | Owner |
 |---|---|---|
-| Desktop helper | `/var/lib/gatepath/helper-audit.jsonl` | `root:gatepath` `0640` (read with sudo) |
+| Desktop helper | `/var/lib/gatepath/helper-audit.jsonl` | `root:root` `0640` (read with sudo) |
 | Desktop GUI | `${XDG_DATA_HOME:-~/.local/share}/gatepath/audit.jsonl` | your user |
 | Android | `<app filesDir>/audit.jsonl` | app-private |
 
@@ -161,15 +161,19 @@ A helper entry looks like:
   above. After a successful setup, check for WebView launch or display errors
   (`spawn_failed` or `invalid_display_env`).
   [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
-- **It asks for an admin password every time.** Expected on the first call per
-  session (`auth_admin_keep`). Re-prompting *every* call means the session
-  auth isn't being kept — check PolicyKit and that you're in an active session.
+- **It asks for an admin password twice.** Expected. Opening the isolated window and
+  giving the Wi-Fi back are separate permissions, and polkit remembers each only
+  briefly (about five minutes). If the 10-minute limit is reached while the window is
+  open, the computer stays without Wi-Fi until you answer. After
+  closing the window, answer within 30 seconds. A late or cancelled answer can leave the
+  computer without Wi-Fi until a restart ([BLOCKERS.md](BLOCKERS.md#open)).
 - **"This network isn't supported."** `unsupported_security` means the
   password-protected Wi-Fi is outside the desktop namespace helper's scope.
 - **Nothing happens / `backend_unavailable`.** NetworkManager isn't running or
   reachable. `systemctl status NetworkManager`.
 - **Worked once, now `already_active`.** A prior session didn't tear down.
-  `sudo ip netns del gatepath` and retry, or restart the helper.
+  Follow [If the session wedges](PHYSICAL_CARD_TEST.md#if-the-session-wedges). If the
+  Wi-Fi does not come back, restart the computer.
 
 When filing a bug, follow the [privacy guidance](#privacy) and share only the
 files you reviewed and manually redacted.
@@ -180,8 +184,9 @@ files you reviewed and manually redacted.
 
 The desktop helper audit log records the **D-Bus sender**, the **Wi-Fi interface
 name**, and **timestamps** — not the SSID or your traffic. The GUI/Android logs
-additionally record the **SSID** and **gateway IP** (never page contents or
-credentials; see AUDIT_LOG_SCHEMA.md). The support bundle also includes raw
+additionally record the **portal's hostname** and the **VPN interface names** (never
+page contents; see AUDIT_LOG_SCHEMA.md). Their SSID and gateway IP fields exist but
+are always empty today. The support bundle also includes raw
 NetworkManager and journald output, and its filename and environment file contain
 the hostname. The `--redact` option uses Python 3 to mask SSID, gateway IP,
 and portal domain fields in the copied audit records. It skips invalid audit

@@ -84,7 +84,7 @@ software-validation gate. The physical Wi-Fi card check remains open.
 ### P1.1 — `UnsupportedSecurity` contract drift + drift guard
 **Status:** core fix landed (#51). Wire-error guards and a shared schema for
 the D-Bus method and signal signatures are in CI. Nonprivileged wire coverage
-for NetworkManager's AP security flags remains open.
+for NetworkManager's AP security flags is in CI too (`tests/nm_wire/`, #252).
 
 The Rust helper could emit `RefusalReason::UnsupportedSecurity` (secured captive
 network refused pre-setup), but the Python `RefusalReason` enum and
@@ -129,9 +129,8 @@ trailing `.`) equals the contract — so a lone edit of the Rust prefix now fail
 in CI. The `#[ignore]`d `tests/dbus_integration.rs` live-wire
 round-trip checks (real bus/polkit/NM, incl. `active_ap_state`'s open/secured
 read) now run via `--ignored` in the manual-dispatch `desktop-hwsim.yml`
-(self-hosted; unverified until its next dispatch). **Still open:** a
-non-privileged python-dbusmock AP Flags/WpaFlags/RsnFlags test, so the flag
-read is wire-covered without the self-hosted runner.
+(self-hosted; unverified until its next dispatch). `tests/nm_wire/` covers the AP
+Flags/WpaFlags/RsnFlags read without the self-hosted runner (python-dbusmock, #252).
 
 ### P1.2 — Property/fuzz the privileged boundary validators
 **Status:** **DONE — `proptest` (2026-06-30) + `cargo-fuzz` (2026-07-23).** In-CI
@@ -302,8 +301,8 @@ not a fuzzy probe.
   `portal_launcher.PortalLauncher`. When the probe fails behind a VPN and
   NetworkManager reports `PORTAL` for the Wi-Fi device, the app shows a consent
   banner and requests the helper only after the user clicks Open (#234).
-  An offer can appear before helper reachability is verified.
-  [Known helper-reachability limitation](BLOCKERS.md#open--desktop-vpn-offers-can-appear-before-helper-reachability-is-verified)
+  Since #250 the offer appears only if the bus says the helper is running or can be
+  started. Version 1.2.2 and earlier can show it without a reachable helper.
   Detection prefers the **event-driven NetworkManager D-Bus-signal path**
   (`portal_monitor.NMSignalMonitor` +
   `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and to

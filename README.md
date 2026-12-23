@@ -1,4 +1,3 @@
-<!-- glowup:hero start -->
 <div align="center">
 <h1>
   <picture>
@@ -7,204 +6,159 @@
   </picture>
 </h1>
 
-[![Android build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/android.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=android)](https://github.com/bearyjd/gatepath/actions/workflows/android.yml)
-[![Desktop build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/desktop.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=desktop)](https://github.com/bearyjd/gatepath/actions/workflows/desktop.yml)
-[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/bearyjd/gatepath?style=for-the-badge)](https://github.com/bearyjd/gatepath/releases)
+[![Android build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/android.yml?branch=main&style=flat-square&label=android)](https://github.com/bearyjd/gatepath/actions/workflows/android.yml)
+[![Desktop build](https://img.shields.io/github/actions/workflow/status/bearyjd/gatepath/desktop.yml?branch=main&style=flat-square&label=desktop)](https://github.com/bearyjd/gatepath/actions/workflows/desktop.yml)
+[![Release](https://img.shields.io/github/v/release/bearyjd/gatepath?style=flat-square)](https://github.com/bearyjd/gatepath/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 
-![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
-![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-badge&logo=android&logoColor=black)
-![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![GTK](https://img.shields.io/badge/GTK4-4A86CF?style=for-the-badge&logo=gtk&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white)
+**Get past the Wi-Fi sign-in page. Keep your VPN on.**
+
+[Install](#install) · [What it does not do](#what-it-does-not-do) · [Security model](docs/SECURITY_MODEL.md) · [Why it exists](docs/RATIONALE.md)
+
 </div>
-<!-- glowup:hero end -->
 
-A captive-portal sign-in handler for **Android** and **Linux desktop** that finishes
-sign-in in an isolated window instead of weakening your VPN or system setup.
+Hotel, airport and cafe Wi-Fi blocks everything until you click "I agree" on its
+page. Your VPN can't connect through that block, and its kill switch won't let
+you reach the page. If you turn the VPN off to sign in, every app on the device is
+exposed to a network you don't trust.
 
-When you connect to a hotel, airport, or cafe WiFi, the network typically intercepts
-HTTP traffic until you authenticate through their portal page. Gatepath gives you a
-controlled window for sign-in. On Android and on Linux with the host helper,
-Gatepath can isolate portal traffic from your VPN tunnel, encrypted DNS and
-normal browsing traffic.
+On Android, and on Linux with the host helper, Gatepath opens the sign-in page in
+a temporary compartment on the captive Wi-Fi. It wipes cookies, cache and storage
+when you close it. Gatepath never changes your VPN's settings. On Android you
+exclude Gatepath in your VPN app yourself.
 
-## What problem are we trying to solve?
+<p align="center"><img src="docs/assets/how-it-works.svg" alt="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Other apps are not moved into it: on Android they rely on your VPN app's kill switch until the VPN reconnects, and on Linux the rest of the computer has no Wi-Fi until you finish." width="880"></p>
 
-**Getting through a hotel or airport sign-in page should never mean lowering
-your guard.**
+If you don't run an always-on VPN, you probably don't need Gatepath. Your
+system's own sign-in window is fine.
 
-If you run an always-on VPN with a kill switch, a captive portal puts you in a
-chicken-and-egg trap. The network blocks everything until you click "I agree"
-on its page, but your VPN can't connect through that block, and your kill
-switch (doing its job) refuses to let anything else through either. The page
-you must reach to get online is the one thing your setup won't let you reach.
+## Where it stands
 
-The usual way out is to degrade everything for the sake of one page:
+| | Android | Linux desktop |
+|---|---|---|
+| **Maturity** | The more complete app | Preview |
+| **How it isolates** | Binds its own traffic to the captive Wi-Fi, and checks the binding each time | A host helper moves the Wi-Fi radio into its own network namespace |
+| **What you must set up** | Exclude Gatepath in your VPN app. If you use Android's "Block connections without VPN", expect to turn it off while you sign in and back on afterwards ([why](#what-it-does-not-do)) | Install the host helper. Without it there is **no isolation** |
+| **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
+| **Networks** | Captive Wi-Fi | With the helper, open captive Wi-Fi only, not password-protected |
 
-- **Pause the VPN:** every app on the device is exposed to a network you
-  don't trust, all at once.
-- **Split-tunnel the local network:** a permanent hole that outlives the
-  one hotel you opened it for.
-- **Use a second device, or Qubes or Tails:** strong isolation, but heavy, and not something you can drop onto an ordinary laptop or phone.
+Sign-in pages are meant to close after 10 minutes and be recorded in a local audit
+log. Desktop has [known gaps](docs/BLOCKERS.md#open) in both. On Android, a page has
+no log entry if the system kills the app while it is open, or if you opened it inside
+Gatepath and then closed the app. In version 1.2.2 and earlier, sign-ins opened from
+Android's own notification have no time limit and are not logged.
 
-**The approach: a compartment, the way Qubes does it.** Qubes keeps the hostile
-network in its own isolated qube and opens untrusted content in disposable
-ones, so your trusted VMs never touch the hostile network or the untrusted content directly. Gatepath ports that idea down to
-one ordinary machine: where the platform allows it, the sign-in page is handled
-in a single-purpose compartment, and on Android and the native Linux helper your
-kill switch stays armed for everything else (on Android, turning off "Block
-connections without VPN" to sign in leaves other apps to your VPN app's own kill
-switch until you turn it back on; on desktop the host has no Wi-Fi
-meanwhile; a Flatpak without the helper is the exception, see below). The compartment is wiped when you close it (cookies, cache and
-storage), and a local audit log records what happened.
-
-**What "compartment" means here, and what it does not.** It is not a Qubes VM.
-There is no hypervisor and no separate kernel. On desktop the portal window runs
-as your own user on the host, and the helper that sets the compartment up runs
-as root. On Android it is a network binding of one app process, not an isolated
-container. A WebView exploit is not contained by any of this.
-
-How far each platform gets:
-
-- **Android:** portal traffic is bound to the Wi-Fi network, re-verified each time
-  a portal is detected. If your VPN covers Gatepath, the system won't let it
-  bind, so Gatepath refuses to load the portal and tells you why; nothing leaks, you just don't get a portal. The fix is to
-  exclude Gatepath in your VPN app's split-tunnelling. That is a narrow, per-app
-  exception (only Gatepath, not your local network), but it does put Gatepath's own
-  connectivity probe outside the VPN, and strict Private DNS can still block
-  portals reached by hostname. While a portal is open, everything the Gatepath
-  process sends goes over the Wi-Fi network.
-- **Linux desktop with the host helper:** Gatepath moves the Wi-Fi radio into
-  a dedicated network namespace and runs the sign-in window there. The host
-  loses access to that radio until the session ends. This path is designed for
-  initial sign-in on open captive networks. The namespace path has been
-  validated with virtual radios. Physical Wi-Fi-card confirmation is pending.
-  Diagnostic requests use the host's normal route.
-- **Linux desktop behind a VPN:** if Gatepath's HTTP probe misses the portal,
-  Gatepath can offer an isolated sign-in when it detects a VPN interface and
-  NetworkManager reports **Portal** for the Wi-Fi device's IPv4 connectivity.
-  The offer appears only if the host helper is running or can be started on
-  demand. Select **Open** to use the helper. If the helper fails or refuses, that
-  ends the attempt and shows a VPN warning. A portal found by the ordinary
-  HTTP probe can still fall back to the unconfined WebView if the helper
-  fails. The offer was tested with a simulated NetworkManager signal. Its
-  availability with a real VPN client and NetworkManager remains unverified.
-  [Desktop security model](docs/SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
-- **Linux desktop without a reachable helper:** the portal window uses the
-  host route. A full-tunnel VPN may stop the page from loading or hide the
-  portal from detection. Installing the host helper enables isolation for both
-  the native app and Flatpak.
-- The portal page can still run its own trackers and navigate off-domain.
-  Gatepath logs both and does not block them.
-- The desktop namespace helper supports open captive Wi-Fi only.
-
-The long version, including the trade-offs and the "isn't this more attack
-surface?" objection, is in [`docs/RATIONALE.md`](docs/RATIONALE.md).
-
-> **Read first:** [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) — what Gatepath
-> does and does not protect, by platform.
->
-> **Why this exists:** [`docs/RATIONALE.md`](docs/RATIONALE.md) — the problem, why the
-> obvious fixes (pause the VPN, split-tunnel) weaken your whole posture, why the
-> single-purpose compartment works, and an honest accounting of its costs.
-
-## Repo layout
-
-```
-gatepath/
-├── android/      Kotlin / Jetpack Compose / Hilt — signed APK on GitHub Releases
-├── desktop/      Python 3.11+ / GTK4 / libadwaita / WebKit2GTK — Flatpak bundle; native RPM built from source
-├── mockportal/   Shared mock captive portal (Python stdlib only) — used by tests
-└── docs/         SECURITY_MODEL, AUDIT_LOG_SCHEMA, ARCHITECTURE, BLOCKERS
-```
-
-The two apps share the audit-log schema ([`docs/AUDIT_LOG_SCHEMA.md`](docs/AUDIT_LOG_SCHEMA.md))
-and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
-## Platform comparison
-
-| Capability                                             | Android        | Linux desktop |
-|--------------------------------------------------------|----------------|-------------------|
-| Detect captive portal                                  | NetworkCallback| HTTP probe, with a NetworkManager-assisted offer behind a VPN when the host helper is reachable |
-| Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **Requires the host helper**, including with Flatpak. The netns helper was validated on open networks in a `mac80211_hwsim` virtual-radio harness. Physical-card confirmation is pending. [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN. "Block connections without VPN" may also have to be off while you sign in | With the helper, the kill switch stays armed while the Wi-Fi radio is out of the host namespace. Without the helper, an active VPN can block sign-in. |
-| Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
-| Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
-| Wipe cookies / cache / storage on session close        | Yes            | Yes |
-| Auto-close session after timeout                       | Yes (10 min)   | Yes (10 min) |
-| Append-only audit log                                  | Yes (JSONL)    | Yes (JSONL) |
-
-The privileged host helper (`desktop/gatepath-netns-helper/`) works with the
-native app and with Flatpak installs that can reach it, including on atomic
-distros such as Bazzite. It moves the whole Wi-Fi PHY into a dedicated netns
-(`iw phy … set netns`) and re-establishes connectivity inside it (`wpa_supplicant`
-+ DHCP). This is validated end-to-end on a `mac80211_hwsim` virtual-radio harness
-(`tests/e2e-hwsim/`) for **open** captive networks; physical-card confirmation is
-pending. Its status, the remaining confirmation items, and the deployment options
-are documented in
-[`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md) and
-[`docs/BLOCKERS.md`](docs/BLOCKERS.md).
-
-## Build
-
-### Android
-
-```bash
-cd android
-./gradlew :app:assembleDebug         # produces app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:test                  # full unit test suite via Android Gradle plugin
-```
-
-For development without an Android SDK install — pure-Kotlin JVM unit tests:
-
-```bash
-# Requires JDK 21 + kotlinc 2.0.x + Python 3 (for the mockportal subprocess)
-bash android/run-jvm-tests.sh
-```
-
-### Desktop
-
-```bash
-cd desktop
-python -m pytest tests/                # full test suite
-python -m pip install -e '.[gui]'      # install with GUI extras (PyGObject, dasbus)
-python -m gatepath                     # run
-
-# Flatpak build
-flatpak-builder --install --user --force-clean build com.ventouxlabs.Gatepath.yml
-flatpak run com.ventouxlabs.Gatepath
-```
-
-### Mock portal (used by both test suites)
-
-```bash
-python -m pytest mockportal/           # tests for the mock server itself
-python -m mockportal.server            # run on 127.0.0.1:18080 by default
-```
+Neither app has an account.
 
 ## Install
 
-Gatepath is not in an app store yet. Releases are published on
-[GitHub Releases](https://github.com/bearyjd/gatepath/releases), and each file is
-signed with keyless [cosign](https://docs.sigstore.dev/) so you can check it was
-built by this repository's release workflow.
+Gatepath is not in an app store yet. Downloads are on the
+[latest release](https://github.com/bearyjd/gatepath/releases/latest). Gatepath does not
+update itself, and only the latest release gets security fixes, so check that page now
+and then.
 
-| App      | What you get | Notes |
-|----------|--------------|-------|
-| Android  | `.apk` and `.aab` | Release-signed. Updates are manual for now. F-Droid is a goal, not yet published. [Android sign-in app setup](docs/howto/android-default-sign-in-app.md) |
-| Desktop  | `.flatpak` bundle; `gatepath-netns-helper.raw` (systemd sysext) | The sysext carries only the helper and needs the desktop app and its GTK/WebKit runtime on the host. Neither the Flatpak nor the sysext is in a store; Flathub is a goal, not yet published. |
-| Desktop, native | RPM, built from source | Not attached to releases yet. Build it with `desktop/gatepath-netns-helper/packaging/build-rpm.sh` (see [`docs/DESKTOP_NETNS_DEPLOYMENT.md`](docs/DESKTOP_NETNS_DEPLOYMENT.md)). It installs the desktop app and the host helper together. |
+**Android 10 or later**
+
+1. Install `app-release.apk`.
+2. In your VPN app, exclude Gatepath (often called split tunnelling).
+3. Optional: [make Gatepath your sign-in app](docs/howto/android-default-sign-in-app.md).
+
+**Linux desktop**
+
+- **With isolation, on Fedora:** [build and install the RPM](desktop/README.md#native-fedora-installation).
+  It includes the app and the helper, and DNF installs what they need. On image-based
+  Fedora systems such as Bazzite, build it in a Fedora toolbox, layer it with
+  `rpm-ostree install`, then reboot. CI tests the DNF route; we have not tested this one.
+- **Helper only, for hosts that already have the rest:** `gatepath-netns-helper.raw` is
+  the helper as a systemd sysext for x86-64. The host itself must already have
+  [everything it needs](docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have).
+  The version 1.2.2 image has a known bug: a sign-in page address can make it send your
+  username or home folder path to the portal. An RPM built from the current source has
+  the fix.
+- **Without isolation:** `gatepath.flatpak` (x86-64) is the app alone, on your normal
+  network route. Install it with `flatpak install --user ./gatepath.flatpak` and start it
+  with `flatpak run com.ventouxlabs.Gatepath`. It is allowed to use the helper if the host has it and its
+  requirements, but we have not tested that.
+
+The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers the RPM and the
+helper image.
+Every release file is signed with cosign:
+[how to verify a download](docs/RELEASING.md#4-verify-release-provenance-cosign).
+
+## What it does not do
+
+- **It does not contain a browser exploit.** The compartment mainly separates
+  network traffic. It is not a virtual machine.
+- **It does not judge the page.** Gatepath can't tell a real portal from a fake
+  one. The page can send you to other sites and load trackers. Gatepath tries
+  to count both in the sessions it logs, but blocks neither, because blocking breaks real
+  sign-in pages.
+- **It accepts invalid certificates from the portal's own host and its
+  subdomains,** because many gateways use them. Other sites are checked as usual.
+- **Expect it not to work with Android's "Block connections without VPN" on.**
+  [Mullvad says](https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app)
+  that setting blocks excluded apps too. We have not tested it. If you
+  turn it off to sign in, Android itself no longer stops your other apps using the
+  Wi-Fi while the VPN is disconnected. Whether anything does then depends on your
+  VPN app's own kill switch. Turn it back on afterwards.
+- **On Android, Gatepath stays outside your VPN until you undo the exclusion.** Its
+  own connectivity checks then never use the VPN. Only Gatepath is excluded, not
+  your local network.
+- **Diagnostics can send one DNS query to Cloudflare.** On Android they run each time
+  the app detects a sign-in page. On desktop they run only when you press "Run
+  diagnostics". The query uses your normal route or, on
+  Android while a sign-in page is open, possibly the captive Wi-Fi.
+- **Strict Private DNS can block portals** that are reached by hostname.
+- **On desktop, having the helper does not guarantee isolation.** If it refuses, for
+  example on a password-protected network or if you cancel the password prompt,
+  Gatepath can still open the page on your normal route, and the page itself doesn't
+  say so. If Gatepath detected a VPN, its main window shows a warning after you close
+  the page. The exception is the offer to sign in behind a VPN, which stops
+  instead.
+- **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
+  radio belongs to the compartment until you finish. The helper is a small
+  system service that runs as root. It asks for an administrator
+  password to start, and usually again to give the Wi-Fi back. **Answer that second
+  prompt within 30 seconds of closing the page.** If you cancel it or answer late, a
+  [known bug](docs/BLOCKERS.md#open) can leave the computer without Wi-Fi until you
+  restart it. At the 10-minute limit the page stays open until you answer.
+- **On desktop without the helper,** the page uses the normal route. An active
+  VPN can stop it loading or hide the portal from Gatepath. With the helper,
+  Gatepath can still offer to sign in behind a VPN, but we have not confirmed that
+  with a real VPN client.
+
+The [security model](docs/SECURITY_MODEL.md) has the full detail by platform, and
+the [roadmap](docs/ROADMAP.md) separates what is proven from what is only claimed.
+
+## Build from source
+
+```bash
+# Android (JDK 21 and the Android SDK)
+cd android && ./gradlew :app:assembleDebug
+
+# Desktop (Python 3.11+, GTK 4, WebKitGTK)
+cd desktop && python -m pip install -e '.[gui]' && python -m gatepath
+```
+
+| Folder | Contents |
+|---|---|
+| [`android/`](android/README.md) | Kotlin and Jetpack Compose app |
+| [`desktop/`](desktop/README.md) | Python and GTK 4 app, plus the Rust host helper |
+| `mockportal/` | A fake captive portal, used by the tests |
+| `tests/` | End-to-end tests on emulators, containers and virtual radios |
+| [`docs/`](docs/README.md) | Security model, design and guides |
+
+The two apps share a security model and an audit-log format, but
+[no code](docs/ARCHITECTURE.md).
+
+## Contributing and security
+
+Start with [CONTRIBUTING](docs/CONTRIBUTING.md). Test reports from real captive
+networks and real Wi-Fi cards are especially useful; the
+[physical card checklist](docs/PHYSICAL_CARD_TEST.md) walks you through one.
+
+Please report vulnerabilities privately, as described in [SECURITY](SECURITY.md).
 
 ## License
 
-GPL-3.0-or-later; the license text is in [`LICENSE`](LICENSE).
-
-## Status
-
-Released: see [`CHANGELOG.md`](CHANGELOG.md) and the
-[Releases page](https://github.com/bearyjd/gatepath/releases) for the latest version. The Android
-app is the more complete of the two. The desktop native helper is proven on
-virtual Wi-Fi radios only; a run on a physical card is still pending. Open
-limitations are tracked in [`docs/BLOCKERS.md`](docs/BLOCKERS.md), and what is
-proven versus claimed is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+[GPL-3.0-or-later](LICENSE)
