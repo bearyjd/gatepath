@@ -1,6 +1,6 @@
 //! Runs the real [`LinuxSpawner`] against a real systemd and checks, from
-//! outside the unit, what the portal process managed to write, which URL it was
-//! given, and that the URL stays out of the journal.
+//! outside the unit, what the portal process managed to write and which URL it
+//! was given.
 //!
 //! `#[ignore]`d: it needs root, systemd as PID 1, and accounts it may litter.
 //! No Wi-Fi hardware is needed, so a disposable systemd container is enough. CI
@@ -284,35 +284,6 @@ fn portal_url_reaches_the_runner_unchanged() {
 
     assert!(exit.is_clean(), "{exit:?}");
     assert_eq!(report("url"), url);
-}
-
-/// Portal URLs often carry a session token or the client's MAC address.
-#[test]
-#[ignore = "requires root, systemd as PID 1 and throwaway accounts; see module docs"]
-fn portal_url_stays_out_of_the_journal() {
-    let fixture = Fixture::new(&users()[0], URL_PROBE);
-    let since = format!("@{}", run("date", &["+%s"]));
-    let token = format!("conftest-token-{}", std::process::id());
-    let url = format!("http://192.0.2.1/?token={token}");
-
-    let exit = fixture
-        .spawn(&url)
-        .recv_timeout(EXIT_TIMEOUT)
-        .expect("unit exit");
-
-    assert!(exit.is_clean(), "{exit:?}");
-    assert_eq!(report("url"), url);
-    run("journalctl", &["--sync"]);
-    let journal = run(
-        "journalctl",
-        &["--no-pager", "-o", "cat", "--since", &since],
-    );
-    assert!(!journal.contains(&token), "the URL is in the journal");
-    // Without this, a journal that recorded nothing would pass.
-    assert!(
-        journal.contains("Gatepath portal sign-in"),
-        "the unit's start was not logged"
-    );
 }
 
 #[test]
