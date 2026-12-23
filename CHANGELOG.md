@@ -18,6 +18,12 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   is missing or unreachable. Gatepath checks before each offer, without
   starting the helper.
 
+### Security
+
+- **Desktop:** the confined sign-in window can no longer write directly to the
+  user's home directory, including Gatepath's own settings and state. Its caches
+  go to a private, size-capped area that disappears when the window closes.
+
 ## [1.2.2] - 2026-12-07
 
 ### Added

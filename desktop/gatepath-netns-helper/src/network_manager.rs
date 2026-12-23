@@ -178,6 +178,14 @@ impl NMCaptiveCheck {
         })
     }
 
+    /// Run the check over an existing connection. `tests/nm_wire/` uses this to
+    /// point the real implementation at a mock NetworkManager on a private bus;
+    /// the helper binary always uses [`Self::connect`].
+    #[must_use]
+    pub fn with_connection(conn: Connection) -> Self {
+        Self { conn }
+    }
+
     /// Resolve `interface` to its NetworkManager device object path.
     fn find_device(&self, interface: &str) -> Result<OwnedObjectPath, NMError> {
         let nm =

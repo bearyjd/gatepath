@@ -52,6 +52,7 @@ Runs as root; PolicyKit-authorized on every D-Bus method.
 |------|------|
 | `service.rs` | Core orchestration — `GatepathHelperService` |
 | `spawn.rs` | Privileged exec into the netns (webview, wpa_supplicant, DHCP); portal-URL + display-env validators |
+| `portal_confinement.rs` | Read-only filesystem for the portal WebView's unit, with a fixed list of writable exceptions |
 | `connectivity.rs` | In-netns re-association + DHCP reacquire (was BLOCKER-DESK-002) |
 | `netns.rs` | Named-netns create/teardown, PHY move via `iw` (was BLOCKER-DESK-001) |
 | `network_manager.rs` | NM D-Bus integration — captive re-checks |
@@ -84,6 +85,8 @@ supported — open SSIDs only.
 - `build-sysext.sh` / `validate-sysext.sh`: helper, runner wrapper, D-Bus/PolicyKit
   config and tmpfiles.d in a `.raw` extension; host Python app/runtime required
   separately.
+- `smoke-sysext.sh` / `check-introspection.py` / `prove-sysext-smoke-fails.sh`:
+  CI-only real merge, D-Bus activation, contract check and removal of that image.
 - `release.yml` publishes cosign-signed sysext and Flatpak bundles on `v*` tags;
   RPM build/install coverage is CI validation, not an RPM release-publishing job.
 Physical-card/open captive AP validation is still pending (#45).

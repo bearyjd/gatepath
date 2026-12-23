@@ -7,7 +7,9 @@
 - `gui` extra: `PyGObject`, `dasbus>=1.7` (D-Bus client to the Rust helper)
 - `dev` extra: `pytest>=8.0`, `pytest-timeout`
 - CI-only test deps (not in pyproject): `pyyaml`, `python-dbusmock` (private-bus
-  NM wire-contract test), `PyGObject`/`dasbus` — installed by `desktop.yml`
+  NM wire-contract test), `PyGObject`/`dasbus` — installed by `desktop.yml`.
+  The Rust helper's `tests/nm_wire/` uses the distro `python3-dbusmock` package
+  in the same workflow's `rust-helper` job
 - Version: `1.2.2`; native RPM installs the app plus helper/runner. Required
   RPM GUI stack: `python3-gobject` (including Cairo), `python3-dasbus>=1.7`,
   GTK4, libadwaita and WebKitGTK 6.0. Fedora CI imports the installed UI/runner

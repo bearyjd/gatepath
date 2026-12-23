@@ -15,6 +15,21 @@ structurally cannot run in a sandboxed agent session at all.
 | GrapheneOS-specific captive-portal bugs | Not reproducible via any harness here — GrapheneOS hardcodes probe URLs in its patched NetworkStack (see `docs/TESTING_ANDROID.md`). Needs a physical Graphene device. | — | No |
 | Secured (WPA2-PSK/EAP) captive Wi-Fi | Not implemented — `desktop/gatepath-netns-helper` returns `ConnectivityError::Unsupported` by design (`docs/BLOCKERS.md`). Don't try to "fix" this without reading that entry first. | — | N/A |
 
+The Rust helper's NetworkManager property reads (`Ip4Connectivity`, access
+point security flags) have their own wire tests against a python-dbusmock
+service on a private bus. They need `dbus-daemon` and python-dbusmock but no
+root, and are `#[ignore]`d so a plain `cargo test` works without them:
+`cargo test --test nm_wire -- --include-ignored` (set
+`GATEPATH_DBUSMOCK_PYTHON` if `python3` cannot import `dbusmock`). They check
+the helper against the mock's property names and types, not against a real
+NetworkManager.
+
+What the portal WebView's systemd unit may write is checked by
+`tests/portal_unit_confinement.rs`, against a real systemd. It needs root,
+systemd as PID 1 and two throwaway accounts, so it is `#[ignore]`d; run it in a
+disposable container or VM (see the file's header), or let `desktop.yml`'s
+`portal-confinement` job do it.
+
 If a bug report doesn't clearly map to one row, start with the JVM/pytest
 unit layer and `mockportal/` fixtures before reaching for a Docker/emulator
 harness — most business-logic bugs don't need one.

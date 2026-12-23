@@ -3,9 +3,8 @@
 # validate-sysext.sh — structural check of a built gatepath sysext `.raw`.
 # Asserts every expected /usr file is present with the right mode AND is
 # root-owned with no group/other write bit, plus the extension-release metadata.
-# This does NOT perform a real `systemd-sysext merge` (that needs a privileged
-# host) — an on-host merge + helper-start smoke test is a follow-up for the
-# self-hosted runner; see DESKTOP_NETNS_DEPLOYMENT.md.
+# This does NOT perform a real `systemd-sysext merge`; smoke-sysext.sh does,
+# on a throwaway CI runner.
 #
 # Usage: validate-sysext.sh <image.raw>
 # Requires: unsquashfs (squashfs-tools).

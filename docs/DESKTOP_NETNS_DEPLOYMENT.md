@@ -162,7 +162,11 @@ for `Type=exec` and `NetworkNamespacePath=`, which every target here already
 ships). Because the transient unit inherits no session environment, the helper
 forwards the user's display identifiers (`WAYLAND_DISPLAY`/`DISPLAY`/`XAUTHORITY`,
 plus UID-derived `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`) to it via
-`--setenv` (DESK-004). The `gatepath` Python package **and** host
+`--setenv` (DESK-004). The unit's filesystem is read-only except `/tmp`,
+`/run/user/<uid>`, `/dev`, the user's own cgroups, anything mounted later, and `/run/gatepath-portal-cache`: a
+private tmpfs for caches, capped at 64 MiB and gone when the unit stops. A custom
+runner must not expect to write anywhere else.
+The `gatepath` Python package **and** host
 GTK4/libadwaita/WebKitGTK + PyGObject must therefore be present on the host (they
 are not reachable from inside the Flatpak sandbox), and the host graphical
 session must be reachable from the helper. Any deployment option below must
@@ -381,15 +385,35 @@ systemctl reload dbus         # load the system-bus policy
 #   systemctl start gatepath-netns-helper.service
 ```
 
-Persist the merge across reboots with `systemctl enable systemd-sysext`. Remove
-with `rm /var/lib/extensions/gatepath-netns-helper.raw && systemd-sysext refresh`.
+Persist the merge across reboots with `systemctl enable systemd-sysext`.
+
+Remove it, as root:
+
+```bash
+systemctl stop gatepath-netns-helper.service   # a running helper would outlive the unmerge
+rm /var/lib/extensions/gatepath-netns-helper.raw
+systemd-sysext refresh       # unmerge the files from /usr
+systemctl daemon-reload      # forget the unit
+systemctl reload dbus        # forget the bus policy and activation entry
+```
+
+`/var/lib/gatepath` (the audit log) and `/etc/logrotate.d/gatepath-netns-helper`
+were created outside the image, so they stay after removal.
 
 If install or sign-in misbehaves, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)
 — the preconditions checklist, the refusal-reason table, and
 `packaging/collect-diagnostics.sh` for a support bundle.
 
-> **Not yet wired:** a real `systemd-sysext merge` + helper-start smoke test on a
-> privileged host (the self-hosted hwsim runner is the natural place). CI today
-> builds and structurally validates the image but does not merge it. Published
-> images carry detached cosign provenance. Signing for verified-sysext remains
-> future work. [Release artifact verification](RELEASING.md#4-verify-release-provenance-cosign)
+> **What CI checks:** the `build-sysext` job runs `packaging/smoke-sysext.sh` on
+> a GitHub-hosted Ubuntu runner: the install commands above, a D-Bus-activated
+> helper start, a comparison of the live interface with
+> `docs/netns_helper_dbus_contract.json`, then the removal commands.
+> `packaging/prove-sysext-smoke-fails.sh` checks that broken images fail it.
+>
+> **Not covered:** an immutable/atomic distro (Bazzite, Fedora Atomic), SELinux
+> enforcement, PolicyKit authorisation, any `SetupCaptive` call, and persistence
+> across a reboot.
+>
+> Published images carry detached cosign provenance. Signing for verified-sysext
+> remains future work.
+> [Release artifact verification](RELEASING.md#4-verify-release-provenance-cosign)

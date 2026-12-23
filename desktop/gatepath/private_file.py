@@ -1,6 +1,7 @@
 """Owner-only, atomic reads and writes for small app state files.
 
-Shared by :py:mod:`gatepath.app_settings` and :py:mod:`gatepath.mac_pin_journal`.
+Shared by :py:mod:`gatepath.app_settings` and :py:mod:`gatepath.mac_pin_journal`;
+:py:mod:`gatepath.private_lock` applies the same checks to its lock files.
 
 Writing: the data goes to a fresh temporary name created with ``O_EXCL`` (a
 planted file or symlink at that name makes the write fail, never redirects
@@ -102,6 +103,26 @@ def _check_chain(path: Path, root: Path) -> None:
         _check_private_dir(directory)
 
 
+def ensure_private_dirs(path: Path, *, root: Path) -> None:
+    """Create ``path``'s missing directories 0700, then check every one up to
+    ``root``. Raises :py:class:`DirectoryNotPrivate` or another OSError, or
+    ValueError if ``root`` does not contain ``path``."""
+    _ancestors(path, root)
+    _make_private_dirs(path.parent)
+    _check_chain(path, root)
+
+
+def check_private_file(info: os.stat_result) -> None:
+    """Raise PermissionError unless ``info`` (an ``fstat`` of an open file) is
+    a regular file of this user that others cannot write, with one name."""
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise PermissionError("not a regular file owned by this user")
+    if info.st_mode & _FOREIGN_WRITE:
+        raise PermissionError("file is writable by other users")
+    if info.st_nlink != 1:
+        raise PermissionError("file has more than one hard link")
+
+
 def _make_private_dirs(directory: Path) -> None:
     """Create each missing level 0700, top down, whatever the umask."""
     missing = []
@@ -140,9 +161,7 @@ def _unlink_quietly(path: Path) -> None:
 def write_private_atomic(path: Path, data: bytes, *, root: Path) -> None:
     """Replace ``path`` with ``data`` atomically, mode 0600. Raises OSError,
     or ValueError if ``root`` does not contain ``path``."""
-    _ancestors(path, root)
-    _make_private_dirs(path.parent)
-    _check_chain(path, root)
+    ensure_private_dirs(path, root=root)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, _MODE)
     try:
@@ -178,13 +197,7 @@ def read_private_file(path: Path, max_bytes: int, *, root: Path) -> Optional[byt
         return None
     try:
         _check_chain(path, root)
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise PermissionError("not a regular file owned by this user")
-        if info.st_mode & _FOREIGN_WRITE:
-            raise PermissionError("file is writable by other users")
-        if info.st_nlink != 1:
-            raise PermissionError("file has more than one hard link")
+        check_private_file(os.fstat(fd))
         chunks = []
         remaining = max_bytes + 1
         while remaining > 0:

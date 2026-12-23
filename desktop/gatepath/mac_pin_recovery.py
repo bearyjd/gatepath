@@ -24,6 +24,11 @@ reverting those would overwrite someone else's change. For each entry:
 * NM read or revert failed: keep the entry for the next start.
 
 The current boot_id unreadable: do nothing, keep the journal as is.
+
+Another instance of this user may be running with a live pin in the same
+journal. :py:func:`recover_from_file` therefore takes each entry's lifetime
+lock first and SKIPS the entry (``KEPT_LOCKED``) while it is held; if that
+instance dies, a later run gets the lock and handles the entry.
 """
 
 from __future__ import annotations
@@ -39,11 +44,14 @@ from gatepath.mac_pin_clock import PinClock
 from gatepath.mac_pin_journal import (
     Journal,
     JournalEntry,
-    read_journal,
-    save_journal,
     value_matches,
 )
-from gatepath.mac_pin_journal_write import JournalWriteResult, journal_problem
+from gatepath.mac_pin_journal_write import (
+    JournalWriteResult,
+    read_shared,
+    try_pin_lock,
+    update_journal,
+)
 from gatepath.nm_profile_pin import (
     ProfileState,
     ReadOutcome,
@@ -78,6 +86,7 @@ class RecoveryStatus(enum.Enum):
     REVERT_FAILED = "revert_failed"
     BOOT_UNKNOWN = "boot_unknown"
     FLAG_UNRELIABLE = "flag_unreliable"  # cannot tell disk from memory; keep
+    KEPT_LOCKED = "kept_locked"  # pinned by a live instance, or its lock is unusable
 
 
 _KEEP = frozenset({
@@ -86,6 +95,7 @@ _KEEP = frozenset({
     RecoveryStatus.BOOT_UNKNOWN,
     RecoveryStatus.KEPT_PENDING,
     RecoveryStatus.FLAG_UNRELIABLE,
+    RecoveryStatus.KEPT_LOCKED,
 })
 
 #: How long an unconfirmed entry is kept while its value does not show the
@@ -109,10 +119,11 @@ class EntryResult:
 class RecoveryReport:
     journal: Journal
     results: tuple[EntryResult, ...]
-    #: recover_from_file only: whether the updated journal was written back.
+    #: recover_from_file only: the journal read cleanly and every entry this
+    #: run resolved is gone from the file.
     saved: bool = False
     #: recover_from_file only: why the journal could not be used (directory
-    #: not private, or unreadable), for the user; None when it was clean.
+    #: not private, unreadable, or locked), for the user; None when it was clean.
     blocked: Optional[JournalWriteResult] = None
 
 
@@ -192,17 +203,47 @@ def recover(
 def recover_from_file(
     path: Path, boot_id: Optional[str], pinner: ProfilePinner, *, clock: PinClock
 ) -> RecoveryReport:
-    """Load, recover, and write back ONLY if the file read cleanly: a journal
-    with a problem (over the cap, a malformed entry) is never overwritten, so
-    entries this run could not see are not lost."""
-    journal, problem = read_journal(path)
-    report = recover(journal, boot_id, pinner, clock=clock)
-    if problem is not None:
-        logger.warning("MAC pin recovery: journal has a problem (%s); not rewriting it", problem)
-        return dataclasses.replace(report, blocked=journal_problem(path))
+    """Recover the entries no live instance holds, removing each resolved one
+    from the file in its own locked update, so an entry another instance adds
+    meanwhile is kept. The journal lock is never held across an NM call. A
+    journal with a problem (over the cap, a malformed entry) is never
+    rewritten, so entries this run could not see are not lost."""
+    snapshot, blocked = read_shared(path)
+    if boot_id is None:
+        report = recover(snapshot, boot_id, pinner, clock=clock)
+        return dataclasses.replace(report, saved=blocked is None, blocked=blocked)
+    remaining, results, saved = snapshot, [], blocked is None
+    for uuid in (e.profile_uuid for e in snapshot.entries):
+        status, cleared = _recover_unlocked(path, uuid, boot_id, pinner, clock)
+        saved = saved and cleared
+        if status is not None:
+            results.append(EntryResult(uuid, status))
+        if status not in _KEEP:
+            remaining = remaining.without(uuid)
+    return RecoveryReport(remaining, tuple(results), saved=saved, blocked=blocked)
+
+
+def _recover_unlocked(
+    path: Path, uuid: str, boot_id: str, pinner: ProfilePinner, clock: PinClock
+) -> tuple[Optional[RecoveryStatus], bool]:
+    """One entry, holding its lock throughout: its status (None if its owner
+    resolved it since the snapshot) and whether the file is up to date."""
     try:
-        save_journal(report.journal, path)
-    except Exception as exc:  # noqa: BLE001 - OSError or JournalFull; keep the old file
-        logger.warning("MAC pin recovery: could not save the journal (%s)", type(exc).__name__)
-        return report
-    return dataclasses.replace(report, saved=True)
+        lock = try_pin_lock(path, uuid)
+    except OSError as exc:
+        logger.info("MAC pin recovery: entry skipped, lock not taken (%s)", type(exc).__name__)
+        return RecoveryStatus.KEPT_LOCKED, True
+    try:
+        # Read again under the lock: the owner may have changed the entry
+        # between the snapshot and its release.
+        journal, blocked = read_shared(path)
+        entry = next((e for e in journal.entries if e.profile_uuid == uuid), None)
+        if entry is None:
+            gone = blocked is None
+            return (None if gone else RecoveryStatus.KEPT_LOCKED), gone
+        status = recover(Journal((entry,)), boot_id, pinner, clock=clock).results[0].status
+        if status in _KEEP:
+            return status, True
+        return status, blocked is None and update_journal(path, lambda j: j.without(uuid))
+    finally:
+        lock.release(remove=True)

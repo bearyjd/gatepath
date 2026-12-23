@@ -106,7 +106,8 @@ Modules (`desktop/gatepath/`): `mac_pin_policy.py` (pure decision),
 `nm_gio_transport.py` (its system-bus transport), `mac_pin_recovery.py`
 (startup compare-and-revert), `mac_pin_session.py` (sequencing state machine),
 `app_settings.py` (`mac_pin_enabled`, `mac_pin_allow_unset_policy`, both
-default False).
+default False). `mac_pin_journal_write.py` makes every journal update, under
+the locks of `private_lock.py` (a checked, bounded `flock`).
 
 1. **Pin after setup, not before.** Read the device and profile while the
    device is ACTIVATED (before SetupCaptive). A SetupCaptive refusal then needs
@@ -173,6 +174,21 @@ default False).
      the hash, so it can be brute-forced. This is not a security boundary.
    - The file is untrusted: on a schema failure it reads as empty and the
      failure is logged.
+   - Two instances of the same user can share the journal, so it is guarded by
+     advisory `flock`s on separate files beside it (the journal itself is
+     replaced on each write, which would leave a lock on the old file):
+     - `mac-pins.json.lock`, held for each read-modify-write and never across
+       an NM call. The wait is at most 2 s.
+     - `mac-pins.json.pin-<profile uuid>.lock`, taken before the entry is
+       written and held for the pin's lifetime: until the entry is cleared,
+       the session stops while keeping it (`RELEASE_PIN_LOCK`), or the process
+       dies. It is never waited for, and is removed on release.
+     - Lock files get the journal's directory, owner, mode, symlink and
+       hard-link checks. A lock that cannot be taken means no pin (`LOCKED`
+       or `FAILED`).
+     - Recovery takes an entry's pin lock before it looks at the profile and
+       keeps the entry untouched (`KEPT_LOCKED`) if it cannot. If the owner
+       crashes later, the next recovery run handles the entry.
    - Recovery runs only at app start today. Before wiring it must also run
      after the `KEPT_PENDING` window and for abandoned entries (BLOCKERS,
      BEFORE-WIRING checklist). It works from the journal only:
