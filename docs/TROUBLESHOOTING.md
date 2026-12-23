@@ -149,10 +149,13 @@ A helper entry looks like:
   If no offer appears, quit Gatepath and start it from a terminal with
   `gatepath --log-level INFO` (Flatpak:
   `flatpak run com.ventouxlabs.Gatepath --log-level INFO`); the default level,
-  `WARNING`, hides the reason. `netns helper not reachable` means the helper is
-  not installed or the system bus has not loaded its service file. Install the
-  helper if it is missing, run `sudo systemctl reload dbus`, then reconnect to
-  the network.
+  `WARNING`, hides the reason. `netns helper not reachable` gives the reason in
+  parentheses. `name neither owned nor activatable` means the helper is not
+  installed, the system bus has not loaded its service file, or the Flatpak was
+  built without permission to talk to the helper. Install the helper if it is
+  missing, run `sudo systemctl reload dbus`, then reconnect to the network. Any
+  other reason is an error from the system bus connection itself, which
+  reinstalling the helper does not fix.
   [Install steps](DESKTOP_NETNS_DEPLOYMENT.md#install-on-the-target-box-as-root)
   If the helper ran, check its last audit `decision` using the refusal table
   above. After a successful setup, check for WebView launch or display errors

@@ -676,7 +676,8 @@ only in debug builds and is stripped from release, like every other
 - **Helper reachability** (`helper_reachability.py`) is asked of the bus daemon, not
   the helper: the name has an owner (`NameHasOwner`) or a service file
   (`ListActivatableNames`). Neither call starts the helper or prompts. No bus, an error
-  or a timeout means unreachable, so no offer. It runs on the monitor's worker thread
+  or a call that times out means unreachable, so no offer (connecting to the bus has no
+  timeout of its own). It runs on the monitor's worker thread
   before each offer and is never cached. A helper that appears after start-up is
   therefore offered at the next check (an NM signal or a bounded re-read; installing it
   does not itself wake a check), and the checks it missed spend no budget and start no
@@ -919,8 +920,8 @@ can fall back to explicitly unconfined browsing. An attempt started from the
 NetworkManager consent offer ends when the helper fails. Desktop diagnostic
 fetches use the caller's normal route. The helper namespace confines the WebView.
 
-Before this, `NetnsClient.connect()` always raised `HelperUnavailable` inside
-the sandbox, so a user who had installed both components silently received the
+Before this, the sandbox's bus proxy hid the helper's name, so every helper call
+failed (`NetnsClient.connect()` itself contacts nothing and can still succeed), and a user who had installed both components silently received the
 *weakest* configuration Gatepath ships. The helper never excluded the Flatpak —
 its bus policy allows any caller, and authorisation is polkit, not bus policy —
 so the missing grant was the only thing in the way.

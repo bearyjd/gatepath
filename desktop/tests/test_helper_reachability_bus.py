@@ -2,8 +2,10 @@
 
 ``test_app_offer`` runs the app's own wiring (``_try_build_isolation`` and
 ``_monitor_starter``) in a subprocess whose *system* bus is the private one, so
-the lazy-proxy bug is reproduced end to end: a dead socket or a bus without the
-helper must produce no offer. The Flatpak cases put the real ``xdg-dbus-proxy``
+the lazy-proxy bug is reproduced end to end: a bus without the helper must
+produce no offer. The NM reading is faked as captive, so the dead-socket case
+checks only that this check fails closed: in the real app NM is read over the
+same bus and could not report a portal either. The Flatpak cases put the real ``xdg-dbus-proxy``
 in front with exactly the names the manifest grants.
 """
 
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -51,8 +54,9 @@ def _bus_call(conn, method: str, args):  # type: ignore[no-untyped-def]
 
 
 class _Bus:
-    def __init__(self, address: str, services: Path, marker: Path) -> None:
+    def __init__(self, address: str, services: Path, marker: Path, pid: int) -> None:
         self.address = address
+        self.pid = pid
         self.marker = marker  # created if the "helper" is ever started
         self._services = services
         self._conns: list = []
@@ -94,7 +98,7 @@ def bus(tmp_path) -> Iterator[_Bus]:  # type: ignore[no-untyped-def]
     )
     if address is None:
         pytest.skip("dbus-daemon printed no address within 5 s")
-    private = _Bus(address, services, tmp_path / "started")
+    private = _Bus(address, services, tmp_path / "started", daemon.pid)
     try:
         yield private
     finally:
@@ -139,6 +143,23 @@ def test_a_connection_that_died_is_unreachable(bus: _Bus) -> None:
     conn.close_sync(None)
 
     assert HelperReachability(lambda: conn)() is False
+
+
+def test_a_bus_that_stops_answering_times_out_as_unreachable(bus: _Bus) -> None:
+    bus.own_helper()
+    conn = bus.connect()
+    check = HelperReachability(lambda: conn)
+    assert check() is True
+
+    os.kill(bus.pid, signal.SIGSTOP)
+    try:
+        started = time.monotonic()
+        assert check() is False
+        elapsed = time.monotonic() - started
+    finally:
+        os.kill(bus.pid, signal.SIGCONT)
+
+    assert 1 < elapsed < 10  # the 2 s call timeout, not GDBus's 25 s default
 
 
 # ── the app's wiring, in a process whose system bus is the private one ──────

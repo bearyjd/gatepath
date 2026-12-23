@@ -5,8 +5,10 @@ about the bus or the helper. This check asks the bus daemon itself (never the
 helper) whether the helper's name has an owner or is D-Bus-activatable. Neither
 call starts the helper or involves polkit.
 
-Fails closed: no ``gi``, no bus, an error reply or a timeout all read as
-unreachable. "Activatable" means a service file is installed, not that the
+Fails closed: no ``gi``, no bus, an error reply or a call that times out all
+read as unreachable. The timeout covers the two calls, not connecting: a bus
+that accepts the connection but never authenticates blocks here, as it already
+blocks the NM lookup that runs first over the same shared connection. "Activatable" means a service file is installed, not that the
 helper will start; a start failure is still caught when the user clicks "Open".
 
 Flatpak: ``xdg-dbus-proxy`` answers both calls for names the sandbox may see,

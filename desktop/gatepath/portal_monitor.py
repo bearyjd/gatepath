@@ -334,9 +334,9 @@ def with_nm_portal_fallback(
     fallback_url: str,
     gate: Optional[NMRetriggerGate] = None,
     *,
+    helper_reachable: Callable[[], bool],
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
-    helper_reachable: Callable[[], bool] = lambda: True,
 ) -> Callable[[], "Optional[str | NMTriggered]"]:
     """Wrap *probe_fn* so NM's per-device ``PORTAL`` verdict can also offer a window.
 

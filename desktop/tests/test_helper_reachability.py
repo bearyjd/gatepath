@@ -16,7 +16,12 @@ import pytest
 
 from gatepath.__main__ import _build_parser
 from gatepath.helper_reachability import HelperReachability
-from gatepath.nm_retrigger_gate import CaptiveReading, CaptiveState, NMRetriggerGate
+from gatepath.nm_retrigger_gate import (
+    NM_DEVICE_STATE_ACTIVATED,
+    CaptiveReading,
+    CaptiveState,
+    NMRetriggerGate,
+)
 from gatepath.portal_monitor import (
     NMTriggered,
     start_nm_monitor,
@@ -31,12 +36,14 @@ TROUBLESHOOTING = Path(__file__).resolve().parents[2] / "docs" / "TROUBLESHOOTIN
 class _Lookup:
     def __init__(self, state: CaptiveState = CaptiveState.CAPTIVE) -> None:
         self.state = state
+        self.token = "network-a"
 
     def get_captive_interface(self) -> Optional[str]:
         return "wlan0" if self.state is CaptiveState.CAPTIVE else None
 
     def read_captive_state(self) -> CaptiveReading:
-        return CaptiveReading(self.state, self.get_captive_interface())
+        links = frozenset({("wlan0", self.token, NM_DEVICE_STATE_ACTIVATED)})
+        return CaptiveReading(self.state, self.get_captive_interface(), links=links)
 
 
 class _Rig:
@@ -89,6 +96,32 @@ def test_helper_going_away_after_startup_stops_further_offers() -> None:
 
     rig.reachable = True
     assert isinstance(rig.check(), NMTriggered)
+
+
+def test_a_reconnect_seen_while_unreachable_still_releases_the_interface() -> None:
+    """Readings are recorded without a helper; only the offer is withheld."""
+    rig = _Rig(reachable=True)
+    offer = rig.check()
+    assert isinstance(offer, NMTriggered)
+    rig.gate.consume(offer.offer_id)
+    rig.now += 120  # past the cooldown, well before the latch expiry
+    assert rig.check() is None  # same network: spent
+
+    rig.reachable = False
+    rig.lookup.token = "network-b"
+    assert rig.check() is None
+    # Back on the first network: only the unreachable check saw the change.
+    rig.lookup.token = "network-a"
+
+    rig.reachable = True
+    assert isinstance(rig.check(), NMTriggered)
+
+
+def test_the_wrapper_cannot_be_built_without_a_reachability_check() -> None:
+    with pytest.raises(TypeError, match="helper_reachable"):
+        with_nm_portal_fallback(  # type: ignore[call-arg]
+            lambda: None, _Lookup(), CHECK_URL  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.parametrize("reachable", [True, False])
