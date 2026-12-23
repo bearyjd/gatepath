@@ -17,6 +17,7 @@ class CellularFallbackProbeTest {
         isTailscaleFullTunnel = false,
         dnsServerCount = 1,
         hasValidatedCellular = hasValidatedCellular,
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

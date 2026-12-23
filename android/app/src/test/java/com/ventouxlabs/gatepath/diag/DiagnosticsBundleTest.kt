@@ -127,6 +127,17 @@ class DiagnosticsBundleTest {
     }
 
     @Test
+    fun `an unknown portal domain does not scrub that word elsewhere`() {
+        val diagnosis = DiagnosisResult(
+            top = DiagnosticReport.Inconclusive(listOf("vpn: tun0 (unknown)")),
+            checks = emptyList(),
+            recommended = RecommendedAction.NoActionAvailable,
+        )
+        val out = DiagnosticsBundle.build(meta, listOf(entry(portalDomain = "(unknown)")), diagnosis, redact = true)
+        assertTrue(out, out.contains("tun0 (unknown)"))
+    }
+
+    @Test
     fun `redact masks ip literals in the diagnosis text`() {
         val diagnosis = DiagnosisResult(
             top = DiagnosticReport.DnsHijack(
@@ -164,9 +175,9 @@ class DiagnosticsBundleTest {
     @Test
     fun `latest diagnosis is rendered when present`() {
         val diagnosis = DiagnosisResult(
-            top = DiagnosticReport.VpnBlocking(interfaceName = "tun0", isFullTunnel = true),
+            top = DiagnosticReport.VpnBlocking(interfaceName = "tun0", isFullTunnel = true, confirmed = true),
             checks = listOf(
-                ProbeCheck("vpn", DiagnosticReport.VpnBlocking(interfaceName = "tun0", isFullTunnel = true)),
+                ProbeCheck("vpn", DiagnosticReport.VpnBlocking(interfaceName = "tun0", isFullTunnel = true, confirmed = true)),
                 ProbeCheck("ok", DiagnosticReport.Healthy),
             ),
             recommended = RecommendedAction.UserAction(RecommendedAction.PAUSE_VPN, "Pause your VPN"),
@@ -175,6 +186,7 @@ class DiagnosticsBundleTest {
         val out = DiagnosticsBundle.build(meta, entries = emptyList(), diagnosis = diagnosis, redact = false)
 
         assertTrue(out.contains("VpnBlocking"))
+        assertTrue(out.contains("confirmed=true"))
         assertTrue(out.contains("tun0"))
         assertTrue(out.contains("Pause your VPN"))
     }

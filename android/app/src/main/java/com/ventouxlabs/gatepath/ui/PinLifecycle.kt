@@ -73,7 +73,7 @@ class PinLifecycle(
     /**
      * Whether the portal session is still active. A portal that completed while
      * the app was backgrounded must not reload on return, before the screen is
-     * removed. The system-launched screen has no session: the default is true.
+     * removed. Default true: no session to end.
      */
     private val sessionActive: () -> Boolean = { true },
     private val url: () -> String,

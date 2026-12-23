@@ -19,14 +19,15 @@
 
 Hotel, airport and cafe Wi-Fi blocks everything until you click "I agree" on its
 page. Your VPN can't connect through that block, and its kill switch won't let
-you reach the page. So most people turn the VPN off, and every app on the device
-is exposed to a network they don't trust.
+you reach the page. If you turn the VPN off to sign in, every app on the device is
+exposed to a network you don't trust.
 
-Gatepath opens the sign-in page, and only the sign-in page, in a temporary
-compartment on the captive Wi-Fi. It wipes cookies, cache and storage when you
-close it. Your VPN app and its settings are left alone.
+On Android, and on Linux with the host helper, Gatepath opens the sign-in page in
+a temporary compartment on the captive Wi-Fi. It wipes cookies, cache and storage
+when you close it. Gatepath never changes your VPN's settings. On Android you
+exclude Gatepath in your VPN app yourself.
 
-<p align="center"><img src="docs/assets/how-it-works.svg" alt="The sign-in page goes through a temporary Gatepath compartment to the captive Wi-Fi. Every other app stays with your VPN." width="880"></p>
+<p align="center"><img src="docs/assets/how-it-works.svg" alt="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Other apps are not moved into it: on Android they rely on your VPN app's kill switch until the VPN reconnects, and on Linux the rest of the computer has no Wi-Fi until you finish." width="880"></p>
 
 If you don't run an always-on VPN, you probably don't need Gatepath. Your
 system's own sign-in window is fine.
@@ -37,18 +38,24 @@ system's own sign-in window is fine.
 |---|---|---|
 | **Maturity** | The more complete app | Preview |
 | **How it isolates** | Binds its own traffic to the captive Wi-Fi, and checks the binding each time | A host helper moves the Wi-Fi radio into its own network namespace |
-| **What you must set up** | Exclude Gatepath in your VPN app | Install the host helper. Without it there is **no isolation** |
-| **Tested on** | A physical Pixel with Tailscale and TorGuard ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
-| **Networks** | Captive Wi-Fi | Open captive Wi-Fi only, not password-protected |
+| **What you must set up** | Exclude Gatepath in your VPN app. If you use Android's "Block connections without VPN", expect to turn it off while you sign in and back on afterwards ([why](#what-it-does-not-do)) | Install the host helper. Without it there is **no isolation** |
+| **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
+| **Networks** | Captive Wi-Fi | With the helper, open captive Wi-Fi only, not password-protected |
 
-Both apps close the session after 10 minutes and keep a local audit log of what
-happened. Neither has an account, and neither blocks trackers on the portal page:
-they are counted and logged, because blocking them breaks real sign-in pages.
+Sign-in pages are meant to close after 10 minutes and be recorded in a local audit
+log. Desktop has [known gaps](docs/BLOCKERS.md#open) in both. On Android, a page has
+no log entry if the system kills the app while it is open, or if you opened it inside
+Gatepath and then closed the app. In version 1.2.2 and earlier, sign-ins opened from
+Android's own notification have no time limit and are not logged.
+
+Neither app has an account.
 
 ## Install
 
 Gatepath is not in an app store yet. Downloads are on the
-[latest release](https://github.com/bearyjd/gatepath/releases/latest).
+[latest release](https://github.com/bearyjd/gatepath/releases/latest). Gatepath does not
+update itself, and only the latest release gets security fixes, so check that page now
+and then.
 
 **Android 10 or later**
 
@@ -58,33 +65,67 @@ Gatepath is not in an app store yet. Downloads are on the
 
 **Linux desktop**
 
-- `gatepath.flatpak` is the app. On its own it uses your normal network route.
-- `gatepath-netns-helper.raw` is the host helper as a systemd sysext, which adds
-  the isolation. It needs the app and its GTK/WebKit runtime on the host.
-- On Fedora, you can build one RPM with the app and helper together using
-  `desktop/gatepath-netns-helper/packaging/build-rpm.sh`.
+- **With isolation, on Fedora:** [build and install the RPM](desktop/README.md#native-fedora-installation).
+  It includes the app and the helper, and DNF installs what they need. On image-based
+  Fedora systems such as Bazzite, build it in a Fedora toolbox, layer it with
+  `rpm-ostree install`, then reboot. CI tests the DNF route; we have not tested this one.
+- **Helper only, for hosts that already have the rest:** `gatepath-netns-helper.raw` is
+  the helper as a systemd sysext for x86-64. The host itself must already have
+  [everything it needs](docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have).
+  The version 1.2.2 image has a known bug: a sign-in page address can make it send your
+  username or home folder path to the portal. An RPM built from the current source has
+  the fix.
+- **Without isolation:** `gatepath.flatpak` (x86-64) is the app alone, on your normal
+  network route. Install it with `flatpak install --user ./gatepath.flatpak` and start it
+  with `flatpak run com.ventouxlabs.Gatepath`. It is allowed to use the helper if the host has it and its
+  requirements, but we have not tested that.
 
-The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers each route.
+The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers the RPM and the
+helper image.
 Every release file is signed with cosign:
 [how to verify a download](docs/RELEASING.md#4-verify-release-provenance-cosign).
 
 ## What it does not do
 
-- **It does not contain a browser exploit.** The compartment separates network
-  traffic. It is not a virtual machine.
-- **On Android, excluding Gatepath from the VPN is permanent.** Gatepath's own
-  connectivity check always travels outside the VPN. Only Gatepath is excluded,
-  not your local network.
-- **Android's "Block connections without VPN" may stop it.** That setting can
-  also block excluded apps
-  ([Mullvad says so for its app](https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app)).
-  We have not tested it. When Gatepath is blocked it tells you, and does not load
-  the page.
+- **It does not contain a browser exploit.** The compartment mainly separates
+  network traffic. It is not a virtual machine.
+- **It does not judge the page.** Gatepath can't tell a real portal from a fake
+  one. The page can send you to other sites and load trackers. Gatepath tries
+  to count both in the sessions it logs, but blocks neither, because blocking breaks real
+  sign-in pages.
+- **It accepts invalid certificates from the portal's own host and its
+  subdomains,** because many gateways use them. Other sites are checked as usual.
+- **Expect it not to work with Android's "Block connections without VPN" on.**
+  [Mullvad says](https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app)
+  that setting blocks excluded apps too. We have not tested it. If you
+  turn it off to sign in, Android itself no longer stops your other apps using the
+  Wi-Fi while the VPN is disconnected. Whether anything does then depends on your
+  VPN app's own kill switch. Turn it back on afterwards.
+- **On Android, Gatepath stays outside your VPN until you undo the exclusion.** Its
+  own connectivity checks then never use the VPN. Only Gatepath is excluded, not
+  your local network.
+- **Diagnostics can send one DNS query to Cloudflare.** On Android they run each time
+  the app detects a sign-in page. On desktop they run only when you press "Run
+  diagnostics". The query uses your normal route or, on
+  Android while a sign-in page is open, possibly the captive Wi-Fi.
 - **Strict Private DNS can block portals** that are reached by hostname.
-- **On desktop, your computer has no Wi-Fi during sign-in.** The radio belongs to
-  the compartment until you finish.
+- **On desktop, having the helper does not guarantee isolation.** If it refuses, for
+  example on a password-protected network or if you cancel the password prompt,
+  Gatepath can still open the page on your normal route, and the page itself doesn't
+  say so. If Gatepath detected a VPN, its main window shows a warning after you close
+  the page. The exception is the offer to sign in behind a VPN, which stops
+  instead.
+- **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
+  radio belongs to the compartment until you finish. The helper is a small
+  system service that runs as root. It asks for an administrator
+  password to start, and usually again to give the Wi-Fi back. **Answer that second
+  prompt within 30 seconds of closing the page.** If you cancel it or answer late, a
+  [known bug](docs/BLOCKERS.md#open) can leave the computer without Wi-Fi until you
+  restart it. At the 10-minute limit the page stays open until you answer.
 - **On desktop without the helper,** the page uses the normal route. An active
-  VPN can stop it loading or hide the portal from Gatepath.
+  VPN can stop it loading or hide the portal from Gatepath. With the helper,
+  Gatepath can still offer to sign in behind a VPN, but we have not confirmed that
+  with a real VPN client.
 
 The [security model](docs/SECURITY_MODEL.md) has the full detail by platform, and
 the [roadmap](docs/ROADMAP.md) separates what is proven from what is only claimed.

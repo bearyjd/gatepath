@@ -164,4 +164,11 @@ class ConfinementStateTextTest {
             assertTrue(ConfinementStateText.actionLabel(a).isNotBlank())
         }
     }
+
+    @Test
+    fun `kill switch copy also names the Android setting expected to block excluded apps`() {
+        val sentence = ConfinementStateText.sentence(ConfinementState.Blocked(VpnKind.OTHER), "ExampleVPN")
+        assertTrue(sentence.contains("Exclude Gatepath in ExampleVPN"))
+        assertTrue(sentence.contains("Block connections without VPN"))
+    }
 }

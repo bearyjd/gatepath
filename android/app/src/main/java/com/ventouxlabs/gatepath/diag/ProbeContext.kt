@@ -16,8 +16,7 @@ import kotlinx.coroutines.sync.withLock
  * `VpnDetector`, `ConnectivityManager`) before invoking the engine.
  *
  * @property activeProbe Suspending callable that performs an HTTP probe over
- *   the captive [Network] (passing the [Network] is the responsibility of the
- *   caller; the closure captures it). Returning [ProbeResult] keeps the probe
+ *   the default route; see [boundProbe] for the captive Wi-Fi. Returning [ProbeResult] keeps the probe
  *   protocol shared with the existing [com.ventouxlabs.gatepath.network.PortalProbe].
  */
 data class ProbeContext(
@@ -52,7 +51,7 @@ data class ProbeContext(
     val probeUrl: String = CONNECTIVITY_CHECK_URL,
 
     /**
-     * Single no-follow GET over the captive network. Defaults to a stub so
+     * Single no-follow GET over the default route. Defaults to a stub so
      * context-only test fixtures need not wire it; network probes treat the
      * stub's error as Inconclusive-grade evidence, not a finding.
      */
@@ -64,6 +63,14 @@ data class ProbeContext(
 
     /** Injectable clock for skew math in tests. */
     val nowEpochMillis: () -> Long = System::currentTimeMillis,
+
+    /**
+     * Fresh connectivity probe bound to the captive Wi-Fi, null if it is slower
+     * than the per-probe budget allows. Unlike [activeProbe] it does not use the
+     * default route, so its answer says whether a VPN stops Gatepath's own
+     * traffic. No default, so a caller cannot forget it.
+     */
+    val boundProbe: suspend () -> ProbeResult?,
 
     val activeProbe: suspend () -> ProbeResult,
 ) {

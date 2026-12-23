@@ -40,6 +40,9 @@
 //!   *runtime* or caller input reaches the command path); only the validated
 //!   portal URL is passed, after `--` so it can never be mistaken for a
 //!   `systemd-run` option.
+//! - **Read-only filesystem** apart from a fixed list of exceptions, so the
+//!   WebView cannot directly write the app's config or state
+//!   ([`crate::portal_confinement`], including what that does not cover).
 //! - **One controlled argument**: the portal URL, validated against [`url::Url`]
 //!   (RFC 3986) — `http`/`https` only, no control bytes, length-bounded.
 //! - **Fail-closed**: any error spawning `systemd-run` aborts the launch; the
@@ -145,7 +148,9 @@ pub trait Spawner: Send + Sync + 'static {
     ///    don't trust prior validation).
     /// 2. Fail closed if the target netns is absent.
     /// 3. Relax W^X for the child only — never for the helper.
-    /// 4. Spawn a wait-thread that reaps the child and invokes the
+    /// 4. Keep the child's filesystem read-only except for the exceptions in
+    ///    [`crate::portal_confinement`].
+    /// 5. Spawn a wait-thread that reaps the child and invokes the
     ///    exit callback, if registered.
     ///
     /// # Errors
@@ -279,6 +284,9 @@ fn netns_mount_path(name: &str) -> PathBuf {
 ///   only. The helper proper keeps `MemoryDenyWriteExecute=yes`.
 /// - `--property=NetworkNamespacePath=…`: **join** the existing gatepath netns;
 ///   never create a new one.
+/// - `--property=ProtectSystem=…` and the rest of
+///   [`crate::portal_confinement::property_args`]: read-only filesystem with a
+///   fixed list of exceptions.
 /// - `--uid` (only): drop to the caller's identity. systemd resolves the
 ///   caller's *real* primary group from the user database and resets
 ///   supplementary groups via `initgroups(3)`. We deliberately do NOT pass
@@ -289,6 +297,8 @@ fn netns_mount_path(name: &str) -> PathBuf {
 ///   a value can never escape into a `systemd-run` option (no shell).
 /// - `--`: terminate option parsing so the runner path and the (validated)
 ///   portal URL can never be interpreted as `systemd-run` options.
+/// - The portal URL goes through [`escape_exec_arg`], or systemd would expand
+///   `${USER}` or `${HOME}` in it and the portal would receive the result.
 fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
     let netns_path = netns_mount_path(&request.netns_name);
     let mut args = vec![
@@ -312,18 +322,29 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
             "--property=BindReadOnlyPaths={}:/etc/resolv.conf",
             crate::netns::netns_resolv_conf_path(&request.netns_name).display()
         ),
-        format!("--uid={}", request.caller_uid),
     ];
+    args.extend(crate::portal_confinement::property_args(request.caller_uid));
+    args.push(format!("--uid={}", request.caller_uid));
     args.extend(setenv_args(request));
     args.push("--".to_string());
     args.push(runner_path.to_string_lossy().into_owned());
-    args.push(request.portal_url.clone());
+    args.push(escape_exec_arg(&request.portal_url));
     args
+}
+
+/// Escape an argument of the unit's command line so that systemd hands it over
+/// unchanged. systemd expands `${VAR}` in `ExecStart=` arguments and reads `$$`
+/// as a literal `$`. `systemd-run --expand-environment=no` would also do, but
+/// systemd 252 (Debian 12) does not have it.
+fn escape_exec_arg(arg: &str) -> String {
+    arg.replace('$', "$$")
 }
 
 /// Build the `--setenv=KEY=VAL` tokens for the WebView's graphical-session env.
 ///
-/// Two sources, by trust:
+/// Three sources, by trust:
+/// - **Fixed** by the helper: `XDG_CACHE_HOME`, the unit's private tmpfs (see
+///   [`crate::portal_confinement::cache_env_arg`]). Always emitted.
 /// - **Derived** from the SO_PEERCRED-authenticated `caller_uid` (never trusted
 ///   from the client, because they point WebKit's IPC at a socket):
 ///   `XDG_RUNTIME_DIR=/run/user/<uid>` and
@@ -340,6 +361,7 @@ fn setenv_args(request: &SpawnRequest) -> Vec<String> {
     let mut args = vec![
         format!("--setenv=XDG_RUNTIME_DIR=/run/user/{uid}"),
         format!("--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"),
+        crate::portal_confinement::cache_env_arg(),
     ];
     if !request.wayland_display.is_empty() {
         args.push(format!(
@@ -519,6 +541,16 @@ mod validator_proptests {
     }
 
     proptest! {
+        // ── escape_exec_arg ──────────────────────────────────────────────
+        /// Every `$` is doubled, so systemd has nothing to expand and its
+        /// `$$` rule gives the original back.
+        #[test]
+        fn escaped_arg_round_trips(s in "[a-z${}/%]{0,40}") {
+            let escaped = escape_exec_arg(&s);
+            prop_assert!(!escaped.replace("$$", "").contains('$'));
+            prop_assert_eq!(escaped.replace("$$", "$"), s);
+        }
+
         // ── validate_portal_url ──────────────────────────────────────────
         #[test]
         fn url_never_panics(s in arb_url()) {
@@ -838,6 +870,16 @@ mod tests {
     // ── systemd-run argv (C4): pin the privileged command shape ──────────
 
     #[test]
+    fn portal_url_cannot_name_environment_variables() {
+        let runner = Path::new(PORTAL_RUNNER_PATH);
+        let args = systemd_run_args(runner, &req("http://captive.example/?u=${USER}&p=$5"));
+        assert_eq!(
+            args.last().unwrap(),
+            "http://captive.example/?u=$${USER}&p=$$5"
+        );
+    }
+
+    #[test]
     fn systemd_run_args_pins_transient_service_shape() {
         let runner = Path::new("/usr/lib/gatepath/portal-webview-runner");
         let args = systemd_run_args(runner, &req("http://captive.example/login"));
@@ -852,9 +894,17 @@ mod tests {
                 "--property=NetworkNamespacePath=/var/run/netns/gatepath".to_string(),
                 "--property=BindReadOnlyPaths=/etc/netns/gatepath/resolv.conf:/etc/resolv.conf"
                     .to_string(),
+                "--property=ProtectSystem=strict".to_string(),
+                "--property=ProtectHome=read-only".to_string(),
+                "--property=ReadWritePaths=-/run/user/1000".to_string(),
+                "--property=ReadWritePaths=/tmp".to_string(),
+                "--property=TemporaryFileSystem=/run/gatepath-portal-cache:\
+                 size=64M,nr_inodes=16k,mode=0700,uid=1000,nosuid,nodev"
+                    .to_string(),
                 "--uid=1000".to_string(),
                 "--setenv=XDG_RUNTIME_DIR=/run/user/1000".to_string(),
                 "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus".to_string(),
+                "--setenv=XDG_CACHE_HOME=/run/gatepath-portal-cache".to_string(),
                 "--".to_string(),
                 "/usr/lib/gatepath/portal-webview-runner".to_string(),
                 "http://captive.example/login".to_string(),
@@ -943,6 +993,40 @@ mod tests {
         args.iter()
             .position(|a| a == needle)
             .unwrap_or_else(|| panic!("missing {needle:?} in {args:?}"))
+    }
+
+    #[test]
+    fn systemd_run_args_confines_the_filesystem_before_the_command() {
+        // After `--` these would be arguments to the runner, not properties.
+        let runner = Path::new(PORTAL_RUNNER_PATH);
+        let args = systemd_run_args(runner, &req("http://captive.example/"));
+        let dashdash = pos(&args, "--");
+        for property in crate::portal_confinement::property_args(1000) {
+            assert!(pos(&args, &property) < dashdash, "{property} after `--`");
+        }
+        assert!(pos(&args, &crate::portal_confinement::cache_env_arg()) < dashdash);
+    }
+
+    #[test]
+    fn systemd_run_args_writable_exceptions_ignore_client_input() {
+        // Client-supplied paths must never widen what the WebView may write.
+        let runner = Path::new(PORTAL_RUNNER_PATH);
+        let mut r = req("http://captive.example/");
+        r.caller_uid = 1234;
+        r.wayland_display = "/home/u/.config/wayland-0".into();
+        r.x_authority = "/home/u/.local/state/gatepath".into();
+        let args = systemd_run_args(runner, &r);
+        let writable: Vec<_> = args
+            .iter()
+            .filter(|a| a.starts_with("--property=ReadWritePaths="))
+            .collect();
+        assert_eq!(
+            writable,
+            [
+                "--property=ReadWritePaths=-/run/user/1234",
+                "--property=ReadWritePaths=/tmp"
+            ]
+        );
     }
 
     #[test]

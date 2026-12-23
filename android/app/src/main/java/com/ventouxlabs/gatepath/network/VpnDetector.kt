@@ -34,8 +34,12 @@ object VpnDetector {
      * Enumerate active VPN-pattern network interfaces.
      * Returns a [VpnInfo] describing what was found.
      * Never throws — all errors are swallowed and logged.
+     *
+     * [askTailscale] false skips the request to Tailscale's local status page,
+     * which can take seconds, and reports no full tunnel. For a caller that may
+     * not live that long.
      */
-    fun detect(): VpnInfo {
+    fun detect(askTailscale: Boolean = true): VpnInfo {
         val detected = mutableListOf<String>()
         val vpnIfaces = mutableListOf<VpnIface>()
 
@@ -61,7 +65,7 @@ object VpnDetector {
             Log.w(TAG, "Interface enumeration failed: ${ex.message}")
         }
 
-        val isFullTunnel = VpnHeuristics.resolveTailscaleFullTunnel(vpnIfaces, ::checkTailscaleFullTunnel)
+        val isFullTunnel = askTailscale && VpnHeuristics.resolveTailscaleFullTunnel(vpnIfaces, ::checkTailscaleFullTunnel)
         return VpnInfo(interfaces = detected, isTailscaleFullTunnel = isFullTunnel)
     }
 

@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,6 +65,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -116,7 +118,7 @@ import javax.inject.Inject
  * after the first minute, at most 10 minutes of watching in total) with the same probe
  * `onCreate` uses. Once it has seen the portal, two 204s in a row mean the
  * portal let the user through (a sign-in that clears while the screen is
- * stopped is still detected on return): the screen reports
+ * stopped is still detected on return, within the limit below): the screen reports
  * [CaptivePortal.reportCaptivePortalDismissed] once (Dismiss, back and
  * `onDestroy` then see it as already answered), shows a short "Signed in"
  * confirmation and finishes. Android does not re-check on its own for minutes,
@@ -124,6 +126,12 @@ import javax.inject.Inject
  * with 204 before login (a walled garden allowlisting the probe host) is never
  * handed off by this watcher, and neither is the Unknown "try signing in
  * anyway" page, whose own probe already saw a 204; the user taps Dismiss there.
+ * The page also has the same limit as one opened inside the app: 10 minutes
+ * after it is first ready to be shown the session ends, Android is asked to re-check the
+ * network and the screen closes. Every session that got that far writes one
+ * audit entry when it ends, unless the process is killed first; a screen that
+ * only ever showed a card opened no session and writes none. See
+ * [HandoffSessionViewModel].
  * If the process dies before `onDestroy` runs, nothing is answered and Android
  * re-checks on its own schedule. This activity never sends
  * [CaptivePortal.ignoreNetwork] ("the user rejects this network" — Android drops
@@ -151,6 +159,12 @@ class CaptivePortalActivity : ComponentActivity() {
      */
     @Inject
     lateinit var monitor: CaptivePortalMonitor
+
+    /** The portal session: time limit, counters and audit entry. Survives a rebuild. */
+    private val sessionModel: HandoffSessionViewModel by viewModels()
+
+    /** True while [onStart] checks the limit; see [onSessionTimedOut]. */
+    private var returning = false
 
     private var captivePortal: CaptivePortal? = null
     private var reported = false
@@ -277,6 +291,12 @@ class CaptivePortalActivity : ComponentActivity() {
         // reads as a crash.
         setContent { GatepathTheme { ConfinementProbePlaceholder() } }
 
+        // Not repeatOnLifecycle: the limit also closes a screen in the background.
+        lifecycleScope.launch {
+            sessionModel.timedOut.first { it }
+            onSessionTimedOut()
+        }
+
         lifecycleScope.launch {
             val bound = withContext(Dispatchers.IO) { probe.probe(network, testUrl = monitor.probeUrl) }
             val vpn = withContext(Dispatchers.IO) { VpnDetector.detect() }
@@ -389,6 +409,7 @@ class CaptivePortalActivity : ComponentActivity() {
         vpnKind: VpnKind,
         watchSignIn: Boolean = false,
     ) {
+        if (url != null) sessionModel.open(url, confined = state is ConfinementState.Confined)
         timeline?.record(if (url != null) "Showing the login page: ${LogRedaction.origin(url)}" else "Showing the '${state.schemaName}' card")
         if (url != null && watchSignIn) watchForSignIn(network)
         setContent {
@@ -401,9 +422,9 @@ class CaptivePortalActivity : ComponentActivity() {
                         network = network,
                         processBinding = processBinding,
                         onDismiss = ::reportSignedIn,
-                        onBlockedNavigation = {},
-                        onBlockedResource = {},
-                        onTlsCertErrorBypassed = {},
+                        onBlockedNavigation = sessionModel.session::recordNavigation,
+                        onBlockedResource = sessionModel.session::recordResource,
+                        onTlsCertErrorBypassed = sessionModel.session::recordTlsCertErrorBypassed,
                         // No evidence record on this entry point — see render's KDoc.
                         onCertSummary = {},
                         // No IncidentTracker on this entry point either — see
@@ -412,6 +433,9 @@ class CaptivePortalActivity : ComponentActivity() {
                         incidentId = null,
                         timeline = timeline,
                         onExportLog = ::exportLog,
+                        // A session that ended while this screen was stopped
+                        // must not load its page again before the screen goes.
+                        sessionActive = { sessionModel.session.isActive },
                     )
                 } else {
                     val kind = when (state) {
@@ -534,7 +558,7 @@ class CaptivePortalActivity : ComponentActivity() {
                 if (watcher.awaitSignIn()) {
                     onSignInDetected(watcher)
                 } else {
-                    timeline?.record("Stopped watching for sign-in after 10 minutes in total; tap Dismiss when signed in")
+                    timeline?.record("Stopped watching for sign-in after 10 minutes in total")
                     // Cancelling the job (not just returning) stops
                     // repeatOnLifecycle from re-entering this block on the next
                     // START; the exhausted watcher would refuse anyway.
@@ -558,6 +582,7 @@ class CaptivePortalActivity : ComponentActivity() {
         ) {
             return
         }
+        sessionModel.session.signedIn()
         signedIn = true
         // A rebuild during this window (config change) cancels this scope;
         // the rebuilt screen sees the saved `reported` flag and finishes itself.
@@ -571,9 +596,15 @@ class CaptivePortalActivity : ComponentActivity() {
     private fun reportOnce(logLine: String): Boolean {
         if (reported) return false
         reported = true
-        captivePortal?.reportCaptivePortalDismissed()
+        tellAndroidToRecheck()
         timeline?.record(logLine)
         return true
+    }
+
+    /** The token comes from whoever launched this screen, so it may be unusable. */
+    private fun tellAndroidToRecheck() {
+        runCatching { captivePortal?.reportCaptivePortalDismissed() }
+            .onFailure { Log.w(TAG, "Could not answer Android: ${it.javaClass.simpleName}") }
     }
 
     /**
@@ -583,7 +614,31 @@ class CaptivePortalActivity : ComponentActivity() {
      */
     private fun reportSignedIn() {
         reportOnce("Dismiss tapped: told Android to re-check the network")
+        sessionModel.session.dismiss()
         finish()
+    }
+
+    /**
+     * The session limit passed. Android re-checks the network and, if it is
+     * still captive, posts its sign-in notification again.
+     */
+    private fun onSessionTimedOut() {
+        watchJob?.cancel()
+        reportOnce("Closed after the 10-minute limit: told Android to re-check the network")
+        // In onStart the lifecycle is not STARTED yet, but the user is looking.
+        if (returning || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            Toast.makeText(this, R.string.signin_timed_out, Toast.LENGTH_LONG).show()
+        }
+        finish()
+    }
+
+    override fun onStart() {
+        // Before the page's own ON_START, which would otherwise reload it. The
+        // limit's timer does not run while the device sleeps.
+        returning = true
+        sessionModel.session.expireIfDue()
+        returning = false
+        super.onStart()
     }
 
     /**
@@ -630,7 +685,7 @@ class CaptivePortalActivity : ComponentActivity() {
             changingConfigurations = isChangingConfigurations,
         )
         when (reply) {
-            CaptivePortalReply.DISMISSED -> captivePortal?.reportCaptivePortalDismissed()
+            CaptivePortalReply.DISMISSED -> tellAndroidToRecheck()
             CaptivePortalReply.NONE -> Unit
         }
         timeline?.record(

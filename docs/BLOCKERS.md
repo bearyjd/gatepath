@@ -11,8 +11,8 @@ The two code-level blockers that gated the desktop **netns isolation** path
 are now **implemented** — see RESOLVED entries below. The privileged exec paths
 are now **validated end-to-end on a `mac80211_hwsim` virtual radio** by
 `tests/e2e-hwsim/` — see BLOCKER-DESK-003 (RESOLVED) below. Remaining:
-physical-card confirmation (#45), plus the documented open-networks-only
-limitation. See [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)
+physical-card confirmation (#45), the documented open-networks-only
+limitation, and the open items below. See [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)
 for the full findings and deployment analysis. The complete native RPM now
 includes the desktop app, helper, runner and required GUI dependencies; Fedora
 CI covers build/install/runtime smoke tests. The sysext still requires the
@@ -29,13 +29,62 @@ and MAC checks are still pending, as is H1, whether real NetworkManager reports
 
 ## Open
 
-### Open — Desktop VPN offers can appear before helper reachability is verified
+### Open — closing an isolated desktop session needs a second administrator check
 
-The desktop app can create a lazy D-Bus proxy and enable NetworkManager-assisted
-offers even when the system bus is unreachable. This was reproduced using a
-nonexistent bus socket. If the helper is unreachable when the user selects
-**Open**, Gatepath stops and shows a warning. Successful isolated sign-in
-requires the host helper. [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
+`TeardownCaptive` has its own polkit action with `auth_admin_keep`, separate from
+`SetupCaptive`. At the 10-minute limit the app asks the helper to tear down. If
+nobody answers the prompt, the page stays open and the computer stays without Wi-Fi.
+If it is refused, the app does not ask again, and closing the window then leads to the
+hang described below. Found by
+reading the code and with a stub helper; the real prompt has not been observed.
+
+### Open — the helper's automatic cleanup can hang, leaving the computer without Wi-Fi
+
+The helper should give the Wi-Fi back by itself when the app disappears from the bus,
+or 30 s after the window exits if no teardown has been authorised by then. That includes
+a teardown the app asked for whose administrator prompt is still open or was cancelled. Both paths (`name_watch.rs`,
+`backstop.rs`) run their cleanup while holding a lock that the cleanup also takes, so
+the helper hangs instead. Reproduced with the real timer and bus watcher but fake
+kernel operations, not on a real card; the existing tests use fakes that hide it. A teardown authorised within those 30 s is not affected. A restart of the computer should give
+the Wi-Fi back.
+
+### Open — some desktop sessions are missing from the audit log or logged with zero counts
+
+Found by reading the code:
+
+- Closing the main window while a page is open without the helper skips the audit
+  write. Only Dismiss, the time limit and errors reach `SessionController.close`.
+- The isolated window writes its counts only when it exits. At the 10-minute limit
+  it is still running, so the entry is written with zeros.
+- With the Flatpak, the helper's window and the app probably use different
+  `XDG_RUNTIME_DIR` paths, which would also give zeros. This is untested.
+- With the helper, closing the window normally is logged as `portal_completed` even if
+  sign-in did not succeed. Without the helper, `portal_completed` is never written.
+- `portal_domain` can include a user name and password embedded in the portal's URL.
+
+### Open — the desktop VPN warning appears only after the sign-in page closes
+
+When the page opens without isolation and a VPN is detected, `show_vpn_warning` reveals
+a banner on the main window, and the same call replaces that window's content with the
+page. The user sees the warning only afterwards. Found by reading `window.py`.
+
+### Open — Android sign-ins started inside the app are lost if the app is closed
+
+`MainViewModel` has no `onCleared`, so finishing the activity while a page is open
+writes no audit entry. Its 10-minute timer also pauses while the phone sleeps.
+
+### Open — the desktop helper exposes the portal URL on the local machine
+
+The helper passes the portal URL to the sign-in window as a command-line
+argument, and portal URLs can contain a session token or the client's MAC
+address. The URL therefore reaches the system journal, both in systemd's start
+message and in the `_CMDLINE` field of every line the runner logs. Other local
+users can also read it with `systemctl show` while the window is open.
+
+A fixed `systemd-run --description=` cleans only the start message. A full fix
+has to stop passing the URL as an argument. A test for it needs a runner that
+logs a line, and has to search `journalctl -o json`, because `-o cat` hides
+`_CMDLINE`. (#257)
 
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
@@ -89,14 +138,17 @@ Gates before any code path may call it:
      boot, and the profile cannot be pinned again until then. Stage 2 must
      stay unwired until this is confirmed.
 5. Before wiring, the portal's transient unit must not be able to write
-   `~/.config/gatepath` or `~/.local/state/gatepath` (for example
-   `InaccessiblePaths=` or `ProtectHome=read-only` in the helper's
-   `spawn.rs`). Today it runs as the user with full home access, so a
-   compromised portal process could turn the setting on or plant journal
-   entries. This is a Rust helper change and is not part of this work.
-6. Before wiring, the journal needs an advisory lock (`fcntl.flock`) held for
-   every read-modify-write and for the pin's lifetime, and recovery must skip
-   entries whose lock is held. Without it two Gatepath instances of the same
+   `~/.config/gatepath` or `~/.local/state/gatepath`: a compromised portal
+   process could turn the setting on or plant journal entries. **Partly done:**
+   the unit's filesystem is read-only apart from a few exceptions
+   (`portal_confinement.rs`), so it cannot write them directly. Still open,
+   because it runs as the user: it can get them written through the session
+   bus (`systemd --user`), another process's `/proc/<pid>/root`, or a unit
+   drop-in left in `/run/user/<uid>/systemd/user`. It can also hold the
+   journal's locks (gate 6), since `flock` needs only a readable file.
+6. **Built, unwired (#249):** `flock`s guard every journal read-modify-write and
+   each pin's lifetime, and recovery skips entries whose lock is held. Tested
+   between processes, not in the running app. Without them two Gatepath instances of the same
    user (two logins on separate session buses) share the journal, and one
    instance's startup recovery would revert the other's live pin.
 7. The NM calls block (5 s timeout each, about ten per read); the wiring must
@@ -141,8 +193,7 @@ BEFORE-WIRING checklist (all required before any code path may call Stage 2):
   pin).
 - Never put an exception object itself in a log line: log its type and the
   D-Bus error name only (`log_nm_error`); messages can echo profile contents.
-- Hold an `flock` on the journal for every read-modify-write and the pin's
-  lifetime; run all NM work in one serial worker thread with an overall time
+- Run all NM work in one serial worker thread with an overall time
   limit, never on the GTK main loop.
 - Re-check the opt-in setting immediately before each pin, and revert live
   pins when the setting is turned off.
@@ -199,6 +250,11 @@ future, in-sandbox angle unrelated to DoH: the NetworkMonitor portal's
 
 ## Resolved
 
+### Resolved 2026-12-23 — Desktop VPN offers appeared before helper reachability was verified
+
+The offer now appears only if the bus daemon says the helper is running or can be
+started. Covered by unit tests, not by a run against a real VPN client. (#250)
+
 ### Resolved — Desktop diagnostics did not redact desktop app audit fields
 
 The collector's `--redact` mode parses each audit record as JSON, covering
@@ -237,8 +293,8 @@ privilege:
   `.github/workflows/desktop.yml`'s `pytest` job now installs all three so
   it runs for real in CI.
 
-**Remaining Rust coverage gap:** the Rust `Ip4Connectivity` read is exercised
-by `tests/e2e-hwsim/` and still lacks a nonprivileged wire test. The manual
+The Rust helper's NetworkManager reads have a nonprivileged wire test too
+(`tests/nm_wire/`, python-dbusmock, run in CI, #252). The manual
 `desktop-hwsim.yml` workflow also runs live D-Bus checks for device lookup
 and the active AP security properties (#217).
 

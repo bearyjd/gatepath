@@ -64,6 +64,7 @@ pub mod name_watch;
 pub mod netns;
 pub mod network_manager;
 pub mod policykit;
+mod portal_confinement;
 pub mod service;
 pub mod spawn;
 pub mod throttle;

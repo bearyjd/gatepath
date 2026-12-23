@@ -147,7 +147,8 @@ def test_suppress_latches_without_a_pending_trigger() -> None:
 def test_second_signal_while_still_portal_does_not_retrigger() -> None:
     gate = _gate(clock=_Clock())
     fn = with_nm_portal_fallback(
-        lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
+        lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True,
+        helper_reachable=lambda: True,
     )
 
     assert _url(fn()) == CHECK_URL
@@ -160,7 +161,8 @@ def test_launcher_refusal_leaves_the_episode_unspent() -> None:
     clock = _Clock()
     gate = _gate(clock=clock)
     fn = with_nm_portal_fallback(
-        lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True
+        lambda: None, _SeqLookup(CAPTIVE), CHECK_URL, gate, vpn_active=lambda: True,
+        helper_reachable=lambda: True,
     )
 
     assert _url(fn()) == CHECK_URL
@@ -184,6 +186,7 @@ def test_production_style_lookup_unknown_mid_session_does_not_reopen() -> None:
         gate,
         is_session_active=lambda: active["v"],
         vpn_active=lambda: True,
+        helper_reachable=lambda: True,
     )
 
     assert _url(fn()) == CHECK_URL
@@ -206,6 +209,7 @@ def test_probe_found_portal_also_latches_the_nm_fallback() -> None:
         CHECK_URL,
         _gate(clock=_Clock()),
         vpn_active=lambda: True,
+        helper_reachable=lambda: True,
     )
 
     assert fn() == "http://portal.example/login"
@@ -218,7 +222,8 @@ def test_lookup_exception_is_treated_as_unknown() -> None:
             raise RuntimeError("NM hiccup")
 
     fn = with_nm_portal_fallback(
-        lambda: None, _Boom(), CHECK_URL, vpn_active=lambda: True
+        lambda: None, _Boom(), CHECK_URL, vpn_active=lambda: True,
+        helper_reachable=lambda: True,
     )
 
     assert fn() is None
@@ -425,7 +430,8 @@ def test_lookup_wrong_shape_and_exception_warn_once_each(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="gatepath.portal_monitor"):
         for lookup in (_Wrong(), _Boom()):
             fn = with_nm_portal_fallback(
-                lambda: None, lookup, CHECK_URL, vpn_active=lambda: True
+                lambda: None, lookup, CHECK_URL, vpn_active=lambda: True,
+                helper_reachable=lambda: True,
             )
             for _ in range(3):
                 assert fn() is None
@@ -436,7 +442,8 @@ def test_lookup_wrong_shape_and_exception_warn_once_each(caplog) -> None:
 def test_vpn_is_checked_before_any_nm_lookup() -> None:
     lookup = _SeqLookup(CAPTIVE)
     fn = with_nm_portal_fallback(
-        lambda: None, lookup, CHECK_URL, vpn_active=lambda: False
+        lambda: None, lookup, CHECK_URL, vpn_active=lambda: False,
+        helper_reachable=lambda: True,
     )
 
     assert fn() is None
@@ -521,6 +528,7 @@ def test_fallback_releases_the_latch_when_the_vpn_goes_away() -> None:
         CHECK_URL,
         gate,
         vpn_active=lambda: vpn["up"],
+        helper_reachable=lambda: True,
     )
 
     assert _url(fn()) == CHECK_URL

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from gatepath.app import _monitor_starter
+from gatepath.helper_reachability import HelperReachability
 
 
 def test_starter_without_lookup_passes_no_lookup(monkeypatch) -> None:
@@ -14,6 +15,7 @@ def test_starter_without_lookup_passes_no_lookup(monkeypatch) -> None:
 
     assert _monitor_starter(None)(print, probe_url="u") == "monitor"
     assert seen["captive_lookup"] is None
+    assert seen["helper_reachable"] is None
 
 
 def test_starter_with_lookup_forwards_it(monkeypatch) -> None:
@@ -27,3 +29,4 @@ def test_starter_with_lookup_forwards_it(monkeypatch) -> None:
     _monitor_starter(lookup)(print, probe_url="u")  # type: ignore[arg-type]
 
     assert seen["captive_lookup"] is lookup
+    assert isinstance(seen["helper_reachable"], HelperReachability)

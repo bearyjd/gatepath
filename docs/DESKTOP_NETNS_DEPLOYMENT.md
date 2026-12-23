@@ -162,7 +162,11 @@ for `Type=exec` and `NetworkNamespacePath=`, which every target here already
 ships). Because the transient unit inherits no session environment, the helper
 forwards the user's display identifiers (`WAYLAND_DISPLAY`/`DISPLAY`/`XAUTHORITY`,
 plus UID-derived `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`) to it via
-`--setenv` (DESK-004). The `gatepath` Python package **and** host
+`--setenv` (DESK-004). The unit's filesystem is read-only except `/tmp`,
+`/run/user/<uid>`, `/dev`, the user's own cgroups, anything mounted later, and `/run/gatepath-portal-cache`: a
+private tmpfs for caches, capped at 64 MiB and gone when the unit stops. A custom
+runner must not expect to write anywhere else.
+The `gatepath` Python package **and** host
 GTK4/libadwaita/WebKitGTK + PyGObject must therefore be present on the host (they
 are not reachable from inside the Flatpak sandbox), and the host graphical
 session must be reachable from the helper. Any deployment option below must
@@ -249,8 +253,8 @@ polkit reads **actions** only from read-only `/usr/share` — a polkit
 ### Recommendation
 
 For a security daemon that holds `CAP_NET_ADMIN` and moves your NIC, **prefer
-Option B (systemd-sysext) as the primary path on Bazzite**, with **Option A
-(layered RPM) as the close, more-conventional alternative**:
+Option B (systemd-sysext) on Bazzite if the host already has the app and its
+requirements**, and **Option A (layered RPM) otherwise**:
 
 - Choose **sysext** if the host app/runtime is already installed and your priority is *avoiding rpm-ostree layering and
   rebase friction* — a very Bazzite-aligned priority. It keeps the hardcoded
@@ -369,6 +373,20 @@ structurally checks the layout. The image contains (all root-owned):
 `ID=_any` means the image merges on any distribution (systemd skips the OS
 version match); it is x86-64-only.
 
+### What the host must already have
+
+The image holds only the helper. Without these on the host, isolated sign-in fails,
+and Gatepath can open the page on the normal route without isolation:
+
+- `iw`, `wpa_supplicant`, `iproute` and the ISC `dhclient` (`dhcp-client` on Fedora,
+  which may not install it by default)
+- The `gatepath` Python package, visible to `/usr/bin/python3`
+- PyGObject, `dasbus` 1.7 or later, GTK 4, libadwaita and WebKitGTK 6.0
+- NetworkManager, systemd and polkit
+
+The RPM (Option A) declares all of these, so it is the simpler route unless the host
+already has them. It is not a release download: build it with `packaging/build-rpm.sh`.
+
 ### Install (on the target box, as root)
 
 ```bash
@@ -382,6 +400,10 @@ systemctl reload dbus         # load the system-bus policy
 ```
 
 Persist the merge across reboots with `systemctl enable systemd-sysext`.
+
+When you close an isolated sign-in page, answer the second administrator prompt within
+30 seconds. A late or cancelled answer can leave the computer without Wi-Fi until you
+restart it ([known bug](BLOCKERS.md#open)).
 
 Remove it, as root:
 

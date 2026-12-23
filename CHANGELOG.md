@@ -12,6 +12,38 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **Android:** when a VPN blocks sign-in, Gatepath now tells you to exclude it in
+  your VPN app instead of pausing the VPN, and names the "Block connections
+  without VPN" setting. Diagnostics now recheck the Wi-Fi when a VPN is up, and
+  say the VPN "may be" the cause unless Android refused Gatepath's connection.
+- **Desktop:** the main window no longer suggests pausing your VPN. Diagnostics
+  and the VPN warning mention pausing only as a last resort. The message after
+  the helper refuses a VPN sign-in offer is unchanged.
+
+### Fixed
+
+- **Android:** sign-ins opened from the system's "Sign in to network"
+  notification now close after 10 minutes and are recorded in the audit log, like
+  sign-ins started inside the app. A page still in use at 10 minutes closes too,
+  without a warning.
+- **Desktop:** the VPN sign-in offer no longer appears when the host helper
+  is missing or unreachable. Gatepath checks before each offer, without
+  starting the helper.
+
+### Security
+
+- **Desktop:** the confined sign-in window can no longer write directly to the
+  user's home directory, including Gatepath's own settings and state. Its caches
+  go to a private, size-capped area that disappears when the window closes.
+- **Desktop:** a sign-in page address can no longer make the host helper add
+  your username or home directory path to it, which would have sent them to the
+  portal.
+- **Android:** the audit log no longer stores the full sign-in address when Gatepath
+  cannot read a host name from it. Entries written by earlier versions may still
+  contain one; check them before sharing diagnostics.
+
 ## [1.2.2] - 2026-12-07
 
 ### Added

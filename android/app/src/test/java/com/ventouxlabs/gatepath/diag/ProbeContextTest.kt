@@ -24,6 +24,7 @@ class ProbeContextTest {
         isTailscaleFullTunnel = false,
         dnsServerCount = 1,
         defaultRouteBypassesCaptive = defaultRouteBypassesCaptive,
+        boundProbe = { null },
         activeProbe = activeProbe,
     )
 

@@ -1,6 +1,7 @@
 package com.ventouxlabs.gatepath.diag
 
 import com.ventouxlabs.gatepath.audit.AuditEntry
+import com.ventouxlabs.gatepath.audit.UNKNOWN_PORTAL_DOMAIN
 import com.ventouxlabs.gatepath.network.PortalProbeCapture
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -257,7 +258,7 @@ object DiagnosticsBundle {
             for (e in entries) {
                 e.ssid?.takeIf { it.isNotBlank() }?.let { add(it) }
                 e.gatewayIp?.takeIf { it.isNotBlank() }?.let { add(it) }
-                e.portalDomain.takeIf { it.isNotBlank() }?.let { add(it) }
+                e.portalDomain.takeIf { it.isNotBlank() && it != UNKNOWN_PORTAL_DOMAIN }?.let { add(it) }
             }
             evidence?.resolverWifi?.forEach { it.takeIf { v -> v.isNotBlank() }?.let { add(it) } }
             evidence?.resolverDoh?.forEach { it.takeIf { v -> v.isNotBlank() }?.let { add(it) } }
@@ -413,7 +414,7 @@ object DiagnosticsBundle {
         is DiagnosticReport.Healthy ->
             "Healthy"
         is DiagnosticReport.VpnBlocking ->
-            "VpnBlocking(interface=${r.interfaceName}, fullTunnel=${r.isFullTunnel})"
+            "VpnBlocking(interface=${r.interfaceName}, fullTunnel=${r.isFullTunnel}, confirmed=${r.confirmed})"
         is DiagnosticReport.DnsHijack ->
             "DnsHijack(host=${r.hostProbed}, system=${r.systemAnswer}, doh=${r.doHAnswer})"
         is DiagnosticReport.PrivateDnsBlocking ->
