@@ -58,6 +58,12 @@ session**.
 - Session is time-bounded: auto-closes after 10 minutes.
 - Every session is written to an append-only audit log
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
+- On Android both also hold for sign-ins opened from the system's "Sign in to
+  network" notification (`HandoffSession`). The limit starts when the page is first
+  shown, counts time the phone sleeps, and is not restarted by a rebuilt screen. At
+  the limit the screen closes and Android is asked to re-check the network. A page
+  opened with "try signing in anyway" is logged as `unconfined`. If the process is
+  killed while a page is open, that session has no entry.
 
 ### Certificate errors during the captive session (both platforms)
 

@@ -4,8 +4,8 @@ import android.net.Network
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ventouxlabs.gatepath.audit.AuditEntry
 import com.ventouxlabs.gatepath.audit.AuditLog
+import com.ventouxlabs.gatepath.audit.sessionAuditEntry
 import com.ventouxlabs.gatepath.diag.CertSummary
 import com.ventouxlabs.gatepath.diag.DiagnosisResult
 import com.ventouxlabs.gatepath.diag.DiagnosticEngine
@@ -21,6 +21,7 @@ import com.ventouxlabs.gatepath.network.NetworkEvent
 import com.ventouxlabs.gatepath.network.PortalProbe
 import com.ventouxlabs.gatepath.network.VpnDetector
 import com.ventouxlabs.gatepath.session.CloseReason
+import com.ventouxlabs.gatepath.session.HandoffSession
 import com.ventouxlabs.gatepath.session.IncidentTracker
 import com.ventouxlabs.gatepath.session.PortalSession
 import com.ventouxlabs.gatepath.session.PortalSessionManager
@@ -35,13 +36,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
-import java.net.URI
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
 private const val TAG = "GatepathVM"
-private const val SESSION_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes — see SECURITY_MODEL.md
+private const val SESSION_TIMEOUT_MS = HandoffSession.LIMIT_MS // 10 minutes — see SECURITY_MODEL.md
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
@@ -614,48 +614,14 @@ class MainViewModel @Inject constructor(
         if (finalState !is PortalSession.Completed) {
             return
         }
-        // Manager-produced timestamps are always valid ISO-8601 (utcNow uses
-        // DateTimeFormatter.ISO_INSTANT). The defensive parse is kept as a
-        // single-line guard against future manager changes — if that ever
-        // returns 0, the next test failure will reveal it.
-        val durationSeconds = runCatching {
-            val opened = Instant.parse(finalState.openedUtc).epochSecond
-            val closed = Instant.parse(finalState.closedUtc).epochSecond
-            (closed - opened).coerceAtLeast(0).toInt()
-        }.getOrDefault(0)
-
-        val vpnInfo = VpnDetector.detect()
-        val vpnIfaces = vpnInfo.interfaces.map { iface ->
-            if (vpnInfo.isTailscaleFullTunnel && iface.startsWith("tailscale")) {
-                iface.replace("split_tunnel", "full_tunnel")
-            } else {
-                iface
-            }
-        }
-
-        val portalDomain = runCatching { URI(finalState.portalUrl).host ?: finalState.portalUrl }
-            .getOrDefault(finalState.portalUrl)
-
-        val entry = AuditEntry(
-            timestampUtc = finalState.closedUtc,
-            ssid = null, // SSID retrieval requires ACCESS_FINE_LOCATION on Android 10+
-            gatewayIp = null,
-            portalDomain = portalDomain,
-            vpnInterfacesDetected = vpnIfaces,
-            vpnWarningShown = vpnIfaces.isNotEmpty(),
-            sessionOpenedUtc = finalState.openedUtc,
-            sessionClosedUtc = finalState.closedUtc,
-            closeReason = finalState.closeReason.schemaValue,
-            durationSeconds = durationSeconds,
-            observedNavigationAttempts = finalState.blockedNavigationAttempts,
-            observedResourceRequests = finalState.blockedResourceRequests,
-            // Latched at session open, not read live: the tracker's clear on
-            // a validated or lost network is conditional on that network
-            // still being the suspected one, so reading
-            // incidents.confinement.value here would not reliably report
-            // "unconfined" for precisely the confined sessions.
-            confinement = if (sessionIncidentState.value.wasConfined) "confined" else "unconfined",
-            tlsCertErrorsBypassed = finalState.tlsCertErrorsBypassed,
+        // Latched at session open, not read live: the tracker's clear on a
+        // validated or lost network is conditional on that network still being
+        // the suspected one, so reading incidents.confinement.value here would
+        // not reliably report "unconfined" for precisely the confined sessions.
+        val entry = sessionAuditEntry(
+            session = finalState,
+            vpn = VpnDetector.detect(),
+            confined = sessionIncidentState.value.wasConfined,
         )
 
         viewModelScope.launch {
