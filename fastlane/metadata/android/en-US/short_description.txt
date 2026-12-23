@@ -1,1 +1,1 @@
-Sign in to captive Wi-Fi without leaking onto your VPN or private DNS.
+Get past the Wi-Fi sign-in page. Keep your VPN on.

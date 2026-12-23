@@ -1,0 +1,39 @@
+name: Captive network report
+description: Tell us how Gatepath did on a real sign-in page or Wi-Fi card
+title: "Network report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Successes help as much as failures. Leave out network names, room numbers and addresses.
+        For a full desktop helper test, use the [physical card checklist](https://github.com/bearyjd/gatepath/blob/main/docs/PHYSICAL_CARD_TEST.md).
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Signed in, Page opened but sign-in failed, Gatepath refused to open the page, Portal not detected]
+    validations: {required: true}
+  - type: input
+    id: device
+    attributes:
+      label: Device and system version
+      description: On desktop, include the Wi-Fi card and its driver.
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes:
+      label: Gatepath version
+    validations: {required: true}
+  - type: input
+    id: vpn
+    attributes:
+      label: VPN app and kill switch setting
+  - type: input
+    id: place
+    attributes:
+      label: Type of place
+      placeholder: Hotel, airport, train
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
