@@ -37,6 +37,19 @@ nonexistent bus socket. If the helper is unreachable when the user selects
 **Open**, Gatepath stops and shows a warning. Successful isolated sign-in
 requires the host helper. [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 
+### Open — the desktop helper exposes the portal URL on the local machine
+
+The helper passes the portal URL to the sign-in window as a command-line
+argument, and portal URLs can contain a session token or the client's MAC
+address. The URL therefore reaches the system journal, both in systemd's start
+message and in the `_CMDLINE` field of every line the runner logs. Other local
+users can also read it with `systemctl show` while the window is open.
+
+A fixed `systemd-run --description=` cleans only the start message. A full fix
+has to stop passing the URL as an argument. A test for it needs a runner that
+logs a line, and has to search `journalctl -o json`, because `-o cat` hides
+`_CMDLINE`. (#257)
+
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
 The safe half of Stage 2 exists in `desktop/gatepath/`: `mac_pin_policy`,
