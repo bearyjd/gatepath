@@ -80,18 +80,13 @@ class PortalProbe {
     ): ProbeResult = withContext(Dispatchers.IO) {
         runCatching {
             val url = URL(testUrl)
-            val conn = (if (network != null) {
-                network.openConnection(url)
-            } else {
-                url.openConnection()
-            }) as HttpURLConnection
+            val conn = openGatepathConnection(network, url)
 
             conn.apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
-                useGenericUserAgent()
             }
 
             try {

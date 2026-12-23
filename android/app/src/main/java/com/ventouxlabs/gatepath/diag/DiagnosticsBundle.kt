@@ -218,6 +218,22 @@ object DiagnosticsBundle {
     )
     private val LONG_TOKEN = Regex("""(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*(?![A-Za-z0-9_-])""")
 
+    private val MAC_COLON_OR_DOT = Regex(
+        """(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}(?![0-9A-Fa-f])|""" +
+            """(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Fa-f.])""",
+    )
+
+    /**
+     * MAC addresses [LogRedaction] leaves alone: any run of exactly 12 hex
+     * digits (in JSON, or after a key such as `client_mac=`), and one right
+     * after an escape such as `%20`. It can hide an ordinary 12-digit id, which
+     * a file the user is told is redacted can afford.
+     */
+    private val MAC_LOOSE = Regex(
+        """(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{2}))""" +
+            """(?:[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{12})(?![0-9A-Za-z])""",
+    )
+
     /**
      * Console text gets the known-identifier/IPv4 scrub first, then the
      * generic token pass. Order matters: LONG_TOKEN matches any 20+ char
@@ -227,10 +243,14 @@ object DiagnosticsBundle {
      * fragment. Running known-identifier first is safe because its
      * replacement is the literal "REDACTED" (8 chars), below the 20-char
      * LONG_TOKEN threshold, so it isn't re-matched by the generic pass.
+     * [maskAddresses] comes last for the same reason: a MAC address with
+     * dashes, or an escape it decodes, can sit inside a token, and what is left
+     * on either side would be too short to be masked. A MAC with colons or dots
+     * goes first instead, or a token in front would take its first digits.
      */
     private fun redactConsoleText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence?): String {
-        val knownMasked = redactDiagnosisText(text, entries, evidence)
-        return knownMasked.replace(JWT, REDACTED).replace(LONG_TOKEN, REDACTED)
+        val knownMasked = maskKnown(text, entries, evidence).replace(MAC_COLON_OR_DOT, "[mac]")
+        return maskAddresses(knownMasked.replace(JWT, REDACTED).replace(LONG_TOKEN, REDACTED))
     }
 
     private fun redactEntry(entry: AuditEntry): AuditEntry = entry.copy(
@@ -253,7 +273,15 @@ object DiagnosticsBundle {
      * [IncidentEvidence.fallbackError] independently echoes would have
      * nothing in `known` to match against and would leak.
      */
-    private fun redactDiagnosisText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence? = null): String {
+    private fun redactDiagnosisText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence? = null): String =
+        maskAddresses(maskKnown(text, entries, evidence))
+
+    /** Line by line: MAC addresses, and whatever URL a message quotes, cut to its origin. */
+    private fun maskAddresses(text: String): String =
+        text.split('\n').joinToString("\n") { LogRedaction.redact(it).replace(MAC_LOOSE, "[mac]") }
+
+    /** The named identifiers and bare IP literals of [redactDiagnosisText]. */
+    private fun maskKnown(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence?): String {
         val known = buildSet {
             for (e in entries) {
                 e.ssid?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -273,10 +301,7 @@ object DiagnosticsBundle {
         for (value in known) {
             out = out.replace(value, REDACTED)
         }
-        // Last, line by line: MAC addresses, and whatever URL a message quotes,
-        // cut to its origin.
         return out.replace(IPV4, REDACTED).replace(IPV6, REDACTED)
-            .split('\n').joinToString("\n") { LogRedaction.redact(it) }
     }
 
     /**
@@ -448,11 +473,24 @@ object DiagnosticsBundle {
     private fun renderChain(chain: List<String>, redact: Boolean): String {
         val origins = chain.map { LogRedaction.origin(it) }
         val hops = if (!redact) origins else {
-            val seen = origins.distinct()
-            origins.map { "${it.substringBefore(':')}://host${seen.indexOf(it) + 1}" }
+            val hosts = origins.mapNotNull(::hostOfOrigin).distinct()
+            origins.map { origin ->
+                // A placeholder such as "(relative URL)" names no host.
+                val host = hostOfOrigin(origin) ?: return@map origin
+                val (scheme, authority) = origin.split("://", limit = 2)
+                "$scheme://host${hosts.indexOf(host) + 1}${authority.drop(host.length)}"
+            }
         }
         val repeats = chain.indexOf(chain.lastOrNull())
         return hops.joinToString(" -> ") + if (repeats in 0 until chain.lastIndex) " (back to hop ${repeats + 1})" else ""
+    }
+
+    /** The host in a [LogRedaction.origin] result, lowercase and without the port; null if there is none. */
+    private fun hostOfOrigin(origin: String): String? {
+        if ("://" !in origin) return null
+        val authority = origin.substringAfter("://").lowercase()
+        // An IPv6 host has colons of its own, inside brackets.
+        return if (authority.startsWith("[")) authority.substringBefore("]") + "]" else authority.substringBefore(":")
     }
 
     private fun renderAction(a: RecommendedAction): String = when (a) {

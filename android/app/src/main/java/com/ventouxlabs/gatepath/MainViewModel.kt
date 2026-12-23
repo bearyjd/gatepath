@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ventouxlabs.gatepath.audit.AuditLog
 import com.ventouxlabs.gatepath.audit.sessionAuditEntry
+import com.ventouxlabs.gatepath.diag.DiagnosisTrigger
 import com.ventouxlabs.gatepath.diag.CertSummary
 import com.ventouxlabs.gatepath.diag.DiagnosisResult
 import com.ventouxlabs.gatepath.diag.DiagnosticEngine
@@ -318,22 +319,25 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
-        // Not while the sign-in page is about to open: most sign-ins just work,
-        // and the battery tells Cloudflare that this device is behind a portal.
-        // It then waits for a page that fails to load, or for the user to ask.
-        if (state is ConfinementState.Confined) {
-            engineJob?.cancel()
-        } else {
+        if (DiagnosisTrigger.onIncident(state)) {
             runDiagnosticEngine(begun.id, event.network, event.diagnostics)
+        } else {
+            engineJob?.cancel()
         }
     }
 
-    /** The sign-in page did not load: find out why, once per incident. */
+    /**
+     * The sign-in page did not load: find out why. Uses the monitor's snapshot,
+     * not a fresh one: that would be taken on the main thread, where the
+     * Tailscale request always fails.
+     */
     fun onPortalLoadFailed() {
         val id = _sessionIncidentId.value
-        if (id == 0L || id != incidents.currentId) return
-        if (diagnosis.value != null || engineJob?.isActive == true) return
-        rerunDiagnostics()
+        val running = engineJob?.isActive == true
+        if (!DiagnosisTrigger.onLoadFailure(id, incidents.currentId, diagnosis.value != null, running)) return
+        val network = incidents.suspectedNetwork ?: return
+        val diagnostics = incidents.lastDiagnostics ?: return
+        runDiagnosticEngine(id, network, diagnostics)
     }
 
     /**

@@ -126,7 +126,7 @@ class CaptivePortalMonitor(
         val lastCaps = java.util.concurrent.ConcurrentHashMap<Network, Pair<Boolean, Boolean>>()
 
         fun probeAndEmit(network: Network, caps: NetworkCapabilities) {
-            if (!reprobe.begin(network, reprobeState(network, caps))) return
+            val run = reprobe.begin(network, reprobeState(network, caps)) ?: return
             ioScope.launch {
                 Log.d(TAG, "Probing network $network (bind path)")
                 val bindResult = processBinding.borrow(network) {
@@ -135,7 +135,7 @@ class CaptivePortalMonitor(
                 if (bindResult is ProbeResult.Validated) {
                     // Capability said NOT validated; the Wi-Fi itself answered 204. Not an incident.
                     Log.d(TAG, "Network $network probed validated despite NOT_VALIDATED capability")
-                    reprobe.finished(network, settled = true)
+                    reprobe.finished(run, settled = true)
                     return@launch
                 }
                 // The default-route probe is evidence, never the decision: it
@@ -176,7 +176,7 @@ class CaptivePortalMonitor(
                 incidents.add(network)
                 Log.i(TAG, "Captive incident on $network: bound=${bindResult::class.simpleName}")
                 trySend(NetworkEvent.CaptiveIncident(network, inputs, ProbePath.BOUND_WIFI, diagnostics))
-                reprobe.finished(network, settled = bindResult is ProbeResult.Portal)
+                reprobe.finished(run, settled = bindResult is ProbeResult.Portal)
             }
         }
 

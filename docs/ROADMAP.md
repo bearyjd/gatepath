@@ -268,7 +268,7 @@ leak" checks); the platform I/O + share sheet live in `share/DiagnosticsSharer.k
 **Diagnostics expansion — DONE (2026-07-19):** the diagnosis vocabulary grew to a
 shared **12-cause** set (network probes — DNS hijack, HTTPS-only, portal redirect
 loop, clock skew — on top of the original context probes) and the in-app diagnosis
-panel now ships on **both** platforms: Android (`MainScreen`, automatic) and
+panel now ships on **both** platforms: Android (`MainScreen`, automatic; after 1.2.2 only when the page can't be opened or fails to load) and
 desktop (the "Run diagnostics" button in the monitoring window, manual-run today).
 Sequence: #79/#80 (Android context + network probes), #82/#83 (desktop engine
 package + panel), and a cross-platform **cause-parity drift guard**

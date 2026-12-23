@@ -30,8 +30,7 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 ### Fixed
 
 - **Android:** a redacted diagnostics file could contain full sign-in page addresses,
-  including your MAC address or a session token, after a redirect loop. MAC addresses
-  and page addresses in error and console messages are now hidden too.
+  including your MAC address or a session token, after a redirect loop. MAC addresses in the usual formats are now hidden too, and full web addresses in error and console messages are cut to the site name.
 - **Android:** Gatepath's own requests no longer name your phone model and Android build.
 - **Android:** sign-ins opened from the system's "Sign in to network"
   notification now close after 10 minutes and are recorded in the audit log, like

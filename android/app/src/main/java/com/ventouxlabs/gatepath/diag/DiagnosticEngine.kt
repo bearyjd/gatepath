@@ -32,8 +32,8 @@ internal const val PER_PROBE_BUDGET_MS = 2_000L
  *
  * Engine is pure — no Android dependencies — so its ranking and
  * deadline-enforcement logic is JVM-testable directly. The platform glue lives
- * in `MainViewModel`, which calls [run] on each `CaptiveIncident`
- * event from `CaptivePortalMonitor`.
+ * in `MainViewModel`, which calls [run] when [DiagnosisTrigger]
+ * says so or the user asks.
  *
  * Single source of truth for severity ordering: [rankOf]. UI rendering MUST
  * NOT re-rank — if priority changes, change it here.

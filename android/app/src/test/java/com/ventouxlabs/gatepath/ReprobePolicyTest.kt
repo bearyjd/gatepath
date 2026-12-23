@@ -3,6 +3,8 @@ package com.ventouxlabs.gatepath
 import com.ventouxlabs.gatepath.network.ReprobePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,13 +13,13 @@ class ReprobePolicyTest {
     private val policy = ReprobePolicy<String> { now }
 
     private fun probe(state: Any? = "a", settled: Boolean = false): Boolean =
-        policy.begin("wifi", state).also { if (it) policy.finished("wifi", settled) }
+        policy.begin("wifi", state)?.also { policy.finished(it, settled) } != null
 
     @Test
     fun `a running probe is not started twice, whatever changes`() {
-        assertTrue(policy.begin("wifi", "a"))
-        assertFalse(policy.begin("wifi", "b"))
-        assertTrue("another network is independent", policy.begin("other", "a"))
+        assertNotNull(policy.begin("wifi", "a"))
+        assertNull(policy.begin("wifi", "b"))
+        assertNotNull("another network is independent", policy.begin("other", "a"))
     }
 
     @Test
@@ -27,7 +29,7 @@ class ReprobePolicyTest {
             if (probe()) probes++
             now += 1000
         }
-        assertEquals(17, probes)
+        assertEquals(63, probes)
     }
 
     @Test
@@ -52,10 +54,13 @@ class ReprobePolicyTest {
     }
 
     @Test
-    fun `a probe that finishes after its network was forgotten leaves nothing behind`() {
-        assertTrue(policy.begin("wifi", "a"))
+    fun `a probe that finishes after its network was forgotten does not touch the next one`() {
+        val old = policy.begin("wifi", "a")!!
         policy.forget("wifi")
-        policy.finished("wifi", settled = true)
-        assertTrue(policy.begin("wifi", "a"))
+        val new = policy.begin("wifi", "a")!!
+        policy.finished(old, settled = true)
+        assertNull("the new probe is still running", policy.begin("wifi", "b"))
+        policy.finished(new, settled = false)
+        assertTrue(probe("b"))
     }
 }

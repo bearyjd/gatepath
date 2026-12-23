@@ -1,6 +1,8 @@
 package com.ventouxlabs.gatepath.network
 
+import android.net.Network
 import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * What Gatepath's own requests say they are. Without this Android adds a
@@ -12,5 +14,12 @@ import java.net.HttpURLConnection
 internal const val GENERIC_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.32 Safari/537.36"
 
-/** Call on every connection before it is opened (guarded by `HttpIdentityTest`). */
-internal fun HttpURLConnection.useGenericUserAgent() = setRequestProperty("User-Agent", GENERIC_USER_AGENT)
+/**
+ * The only place a connection is made (guarded by `HttpIdentityTest`): over
+ * [network], or the default route when it is null.
+ */
+internal fun openGatepathConnection(network: Network?, url: URL): HttpURLConnection {
+    val conn = (if (network != null) network.openConnection(url) else url.openConnection()) as HttpURLConnection
+    conn.setRequestProperty("User-Agent", GENERIC_USER_AGENT)
+    return conn
+}

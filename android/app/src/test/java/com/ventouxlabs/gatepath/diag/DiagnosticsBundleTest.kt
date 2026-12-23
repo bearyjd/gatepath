@@ -176,6 +176,50 @@ class DiagnosticsBundleTest {
     }
 
     @Test
+    fun `a redacted loop numbers hosts, whatever their scheme or port`() {
+        fun render(vararg chain: String) = DiagnosticsBundle.build(
+            meta, emptyList(),
+            DiagnosisResult(DiagnosticReport.PortalRedirectLoop(chain.toList()), emptyList(), RecommendedAction.NoActionAvailable),
+            redact = true,
+        ).lineSequence().first { it.startsWith("top_finding") }.substringAfter("chain=")
+        assertEquals(
+            "http://host1 -> https://host1 -> http://host1:8080 -> http://host1 (back to hop 1))",
+            render("http://p.example/a", "https://P.example/a", "http://p.example:8080/a", "http://p.example/a"),
+        )
+        assertEquals("(relative URL) -> http://host1 -> (unparseable URL))", render("/login", "http://p.example/", "http://b.example/y|2"))
+    }
+
+    private fun redactedConsole(message: String): String =
+        DiagnosticsBundle.build(meta, emptyList(), diagnosis = null, consoleEntries = listOf(consoleEntry(message)), redact = true)
+
+    @Test
+    fun `a mac address or an escape inside a token does not expose the rest of it`() {
+        for (token in listOf(
+            "sid7f3a91c2-AA-BB-CC-11-22-33-1719239911",
+            "guest-7f3a9c-AA-BB-CC-11-22-33-k9x2q7",
+            "mac=aabbcc112233ghjkmnpq77",
+            "0a1b2c3d4e5f6a7b8c9d-AA:BB:CC:11:22:33",
+            "AAAAAAAA%2FBBBBBBBBBBBBBBBBBB",
+        )) {
+            val out = redactedConsole("tok $token")
+            for (part in listOf("7f3a", "k9x2q7", "ghjkmnpq77", "BB:CC", "0a1b2c", "BBBBBB")) {
+                assertFalse("$token: $out", part in out)
+            }
+        }
+    }
+
+    @Test
+    fun `redact masks a mac address without separators, in json, or after an escape`() {
+        for (message in listOf(
+            "{\"mac\":\"aabbccddeeff\",\"x\":1}", "client_mac=aabbccddeeff", "clientMac: AABBCCDDEEFF",
+            "joined aabbccddeeff", "/login/aabbccddeeff?t=1", "client%20aa:bb:cc:dd:ee:ff", "client%20aabbccddeeff",
+        )) {
+            val out = redactedConsole(message).lowercase()
+            assertFalse("$message: $out", "aabbccddeeff" in out || "bb:cc" in out)
+        }
+    }
+
+    @Test
     fun `redact masks a mac address and cuts a url in a console message`() {
         val message = "client AA-BB-CC-11-22-33 aa:bb:cc:11:22:33 at $portalUrl"
         val out = DiagnosticsBundle.build(meta, emptyList(), diagnosis = null, consoleEntries = listOf(consoleEntry(message)), redact = true)

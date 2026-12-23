@@ -6,7 +6,6 @@ import com.ventouxlabs.gatepath.network.HttpFetcher
 import com.ventouxlabs.gatepath.network.PortalProbe
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.InetAddress
@@ -37,17 +36,16 @@ class HttpIdentityTest {
         assertEquals(listOf<String?>(GENERIC_USER_AGENT, GENERIC_USER_AGENT), seen)
     }
 
-    /** Android's default names the phone model, so a connection added later must not forget this. */
+    /** Android's default names the phone model, so a connection added later must not go around the helper. */
     @Test
-    fun `every file that opens a connection sets the generic user agent`() {
+    fun `connections are opened only by openGatepathConnection`() {
         val root = generateSequence(File(System.getProperty("gatepath.repo.root") ?: ".").absoluteFile) { it.parentFile }
             .map { File(it, "android/app/src/main/java") }
             .first { it.isDirectory }
-        val opens = Regex("""\.openConnection\(""")
-        val sources = root.walkTopDown().filter { it.extension == "kt" }
-            .associate { file -> file.name to file.readLines().filterNot { it.trim().startsWith("*") || it.trim().startsWith("//") }.joinToString("\n") }
-            .filterValues { opens.containsMatchIn(it) }
-        assertTrue("found no connections: has the source moved?", sources.isNotEmpty())
-        assertEquals(emptyList<String>(), sources.filterValues { "useGenericUserAgent()" !in it }.keys.toList())
+        val opens = Regex("""\.(openConnection|openStream)\(""")
+        val files = root.walkTopDown().filter { it.extension == "kt" }.filter { file ->
+            file.readLines().any { line -> !line.trim().startsWith("*") && !line.trim().startsWith("//") && opens.containsMatchIn(line) }
+        }.map { it.name }.toList()
+        assertEquals(listOf("HttpIdentity.kt"), files)
     }
 }

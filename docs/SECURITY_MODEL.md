@@ -126,9 +126,10 @@ when the user explicitly shares a diagnostics bundle.
 Redaction (default on, same toggle as the rest of the bundle) applies three
 passes to console text: the same known-identifier substitution (SSID,
 gateway IP, portal domain) and IPv4 masking already applied to the diagnosis
-text, then the sign-in log's own pass (`LogRedaction.redact`), which masks MAC addresses
-and cuts any URL to its scheme and host, plus a generic heuristic that masks long alphanumeric/base64/hex runs
-(≥20 characters) and JWT-shaped strings. The patterns use explicit classes
+text, a generic heuristic that masks long alphanumeric/base64/hex runs (≥20 characters) and
+JWT-shaped strings, and last the sign-in log's own pass (`LogRedaction.redact`), which masks
+MAC addresses in the usual formats and cuts any URL to its scheme and host. A web address
+written without `http://` keeps its path. The patterns use explicit classes
 (ASCII token characters, `\p{Nd}` digits) rather than `\b`/`\d`, so
 Android's regex engine (ICU, where those are Unicode-aware) masks the same
 text the JVM tests check, including an address or token right after a
@@ -227,9 +228,10 @@ is written to disk or sent until the user exports.
 
 Like the console capture, this is best-effort: the redaction is pattern-
 and parser-based, and the timeline lives in memory only (one per network,
-continued while active within 30 minutes, lost if the process dies). Known
-gaps in the backstop, which today only the probe's error text reaches
-unreduced (every URL at a call site goes through `origin` first): a MAC or
+continued while active within 30 minutes, lost if the process dies). Known gaps in the backstop, which in this log only the probe's error text reaches unreduced
+(every URL at a call site goes through `origin` first). In a redacted diagnostics bundle the
+console, diagnosis and evidence text reaches it unreduced too, but there any separate run of
+12 hex digits is masked, and so is a MAC after an escape: a MAC or
 IP whose own characters are percent-encoded, or that directly follows an
 escape left encoded (`%20`); a bare 12-hex MAC after other key names
 (`client_mac=`); lookalike separators (fullwidth colons, `%u003A`); an
@@ -256,7 +258,7 @@ the Wi-Fi neither found a portal nor validated, to record whether another path h
 internet. If a portal was found, its host name is also looked up over the Wi-Fi. While a
 network keeps looking captive with no portal found, the check repeats when Android reports
 the network again, but only if something relevant changed (Android's own captive verdict,
-your default network, Private DNS) or after a wait that doubles from 5 s to 5 minutes
+your default network, Private DNS) or after a wait that doubles from 5 s to 1 minute
 (`ReprobePolicy`). Version 1.2.2 and earlier had no such limit.
 
 On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated

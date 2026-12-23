@@ -15,37 +15,37 @@ package com.ventouxlabs.gatepath.network
  */
 class ReprobePolicy<N : Any>(private val clock: () -> Long) {
 
-    private class Entry(var state: Any?) {
-        var running = true
-        var settled = false
-        var waitMs = 0L
-        var finishedAt = 0L
+    /** One network's record, and the caller's token for the probe it was allowed to start. */
+    class Entry internal constructor(internal var state: Any?) {
+        internal var running = true
+        internal var settled = false
+        internal var waitMs = 0L
+        internal var finishedAt = 0L
     }
 
     private val entries = HashMap<N, Entry>()
 
-    /** True if [network] should be probed now; the caller must then call [finished]. */
+    /** Not null if [network] should be probed now; the caller must then pass it to [finished]. */
     @Synchronized
-    fun begin(network: N, state: Any?): Boolean {
+    fun begin(network: N, state: Any?): Entry? {
         val entry = entries[network]
         if (entry == null) {
-            entries[network] = Entry(state)
-            return true
+            return Entry(state).also { entries[network] = it }
         }
-        if (entry.running || entry.settled) return false
+        if (entry.running || entry.settled) return null
         val changed = entry.state != state
-        if (!changed && clock() - entry.finishedAt < entry.waitMs) return false
+        if (!changed && clock() - entry.finishedAt < entry.waitMs) return null
         if (changed) entry.waitMs = 0L
         entry.state = state
         entry.running = true
-        return true
+        return entry
     }
 
     /** [settled]: the probe answered the question, so nothing is left to repeat it for. */
     @Synchronized
-    fun finished(network: N, settled: Boolean) {
-        // Forgotten while the probe ran: a later report starts afresh.
-        val entry = entries[network] ?: return
+    fun finished(entry: Entry, settled: Boolean) {
+        // If the network was forgotten while this probe ran, [entry] is no
+        // longer in the map, and a newer probe of it is left alone.
         entry.running = false
         entry.settled = settled
         entry.finishedAt = clock()
@@ -60,6 +60,6 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
 
     companion object {
         const val FIRST_WAIT_MS = 5_000L
-        const val MAX_WAIT_MS = 300_000L
+        const val MAX_WAIT_MS = 60_000L
     }
 }
