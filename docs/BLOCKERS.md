@@ -46,6 +46,17 @@ nobody answers the prompt, or it is refused, the page stays open and the compute
 stays without Wi-Fi until someone authenticates or closes the window. Found by
 reading the code and with a stub helper; the real prompt has not been observed.
 
+### Open — some desktop sessions are missing from the audit log or logged with zero counts
+
+Found by reading the code:
+
+- Closing the main window while a page is open without the helper skips the audit
+  write. Only Dismiss, the time limit and errors reach `SessionController.close`.
+- The isolated window writes its counts only when it exits. At the 10-minute limit
+  it is still running, so the entry is written with zeros.
+- With the Flatpak, the helper's window and the app probably use different
+  `XDG_RUNTIME_DIR` paths, which would also give zeros. This is untested.
+
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
 The safe half of Stage 2 exists in `desktop/gatepath/`: `mac_pin_policy`,

@@ -42,8 +42,9 @@ system's own sign-in window is fine.
 | **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
 | **Networks** | Captive Wi-Fi | With the helper, open captive Wi-Fi only, not password-protected |
 
-Sessions on desktop, and those you start inside the Android app, close after 10
-minutes and are recorded in a local audit log. **Sign-ins opened from Android's
+Sessions on desktop, and those you start inside the Android app, are meant to close
+after 10 minutes and be recorded in a local audit log. Desktop has
+[known gaps](docs/BLOCKERS.md#open) in both. **Sign-ins opened from Android's
 own "Sign in to network" notification are not covered by either yet.** They stay
 open until you close them, unless Gatepath notices that sign-in worked. Off-site
 links, trackers and certificate errors are not counted there either.
@@ -65,12 +66,14 @@ Gatepath is not in an app store yet. Downloads are on the
 
 - **With isolation, on Fedora:** [build and install the RPM](desktop/README.md#native-fedora-installation).
   It includes the app and the helper, and DNF installs what they need. On image-based
-  Fedora systems such as Bazzite you can layer the same RPM with `rpm-ostree install`.
-- **With isolation, without layering:** `gatepath-netns-helper.raw` is the helper as a
-  systemd sysext for x86-64. The host itself must already have
+  Fedora systems such as Bazzite, build it in a Fedora toolbox and layer it with
+  `rpm-ostree install`.
+- **Helper only, for hosts that already have the rest:** `gatepath-netns-helper.raw` is
+  the helper as a systemd sysext for x86-64. The host itself must already have
   [everything it needs](docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have).
 - **Without isolation:** `gatepath.flatpak` is the app alone, on your normal network
-  route. It uses the helper too if the host has it.
+  route. It is allowed to use the helper if the host has it and its
+  requirements, but we have not tested that.
 
 The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers each route.
 Every release file is signed with cosign:
@@ -81,8 +84,8 @@ Every release file is signed with cosign:
 - **It does not contain a browser exploit.** The compartment mainly separates
   network traffic. It is not a virtual machine.
 - **It does not judge the page.** Gatepath can't tell a real portal from a fake
-  one. The page can send you to other sites and load trackers. Gatepath counts
-  both in the sessions it logs, but blocks neither, because blocking breaks real
+  one. The page can send you to other sites and load trackers. Gatepath tries
+  to count both in the sessions it logs, but blocks neither, because blocking breaks real
   sign-in pages.
 - **It accepts invalid certificates from the portal's own host and its
   subdomains,** because many gateways use them. Other sites are checked as usual.
@@ -97,7 +100,8 @@ Every release file is signed with cosign:
   your local network.
 - **Diagnostics can send one DNS query to Cloudflare.** On Android they run each time
   the app detects a sign-in page. On desktop they run only when you press "Run
-  diagnostics". The query uses your normal route.
+  diagnostics". The query uses your normal route or, on
+  Android while a sign-in page is open, possibly the captive Wi-Fi.
 - **Strict Private DNS can block portals** that are reached by hostname.
 - **On desktop, having the helper does not guarantee isolation.** If it refuses, for
   example on a password-protected network or if you cancel the password prompt,

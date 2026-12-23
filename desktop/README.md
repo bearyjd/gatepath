@@ -26,8 +26,10 @@ WebKitGTK window in a dedicated network namespace.
 - Observes and counts off-origin navigations and third-party tracker/analytics
   resource requests, but allows them so captive portals remain compatible.
 - Wipes all session data (cookies, cache, localStorage) on close.
-- Auto-closes after 10 minutes.
+- Auto-closes after 10 minutes. With the helper, that can wait for a second
+  administrator prompt.
 - Writes an append-only audit log to `~/.local/share/gatepath/audit.jsonl`.
+  [Some sessions are missed or logged with zero counts](../docs/BLOCKERS.md#open).
 
 ## Desktop limitations
 
@@ -72,8 +74,9 @@ gatepath
 
 You can also launch Gatepath from the desktop application menu. A separate
 Python installation or Flatpak is unnecessary. Building uses committed source;
-commit local changes before building an RPM. Atomic Fedora systems can layer
-the RPM with `rpm-ostree install` and reboot; see
+commit local changes before building an RPM. On atomic Fedora systems, run the
+build steps in a Fedora toolbox, then run `rpm-ostree install` on the RPM from the
+host and reboot; see
 [`DESKTOP_NETNS_DEPLOYMENT.md`](../docs/DESKTOP_NETNS_DEPLOYMENT.md) for deployment
 options and the physical Wi-Fi validation limitation.
 

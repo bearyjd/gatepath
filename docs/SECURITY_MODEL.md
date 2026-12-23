@@ -58,8 +58,10 @@ session**.
 - Session is time-bounded: auto-closes after 10 minutes.
 - Every session is written to an append-only audit log
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
-- **Known gap:** neither of the last two holds for Android sign-ins opened from the
-  system's "Sign in to network" notification. See [BLOCKERS.md](BLOCKERS.md).
+- **Known gaps:** neither of the last two holds for Android sign-ins opened from the
+  system's "Sign in to network" notification. On desktop, closing an isolated
+  session can wait for an administrator prompt, and some sessions are missed by the
+  audit log or logged with zero counts. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
 
@@ -297,9 +299,10 @@ without re-fetching. Beyond that connectivity GET, the four network probes issue
 
 **Routing — diagnostic requests are not bound to the captive network.** Unlike the portal
 WebView and the connectivity probe, the diagnostic battery issues its requests on the
-device's **default route**. This is causal, not incidental: the battery only runs after the
-bound path has already failed, and part of its job is to test whether the *unbound* path
-works now (for example, because you just paused your VPN). The consequence is that when
+device's **default route**. This is deliberate: part of the battery's job is to test
+whether the *unbound* path works now (for example, because you just paused your VPN). When
+a sign-in page has opened normally, though, it pins the whole process to the captive Wi-Fi,
+so requests made while it is open can travel that way instead. The consequence is that when
 your default route is a VPN tunnel or cellular, these requests — including the DoH query —
 travel that path rather than the captive Wi-Fi.
 
