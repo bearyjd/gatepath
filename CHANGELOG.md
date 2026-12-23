@@ -24,6 +24,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Fixed
 
+- **Android:** sign-ins opened from the system's "Sign in to network"
+  notification now close after 10 minutes and are recorded in the audit log, like
+  sign-ins started inside the app. A page still in use at 10 minutes closes too,
+  without a warning.
 - **Desktop:** the VPN sign-in offer no longer appears when the host helper
   is missing or unreachable. Gatepath checks before each offer, without
   starting the helper.

@@ -1,6 +1,10 @@
 package com.ventouxlabs.gatepath.audit
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -137,6 +141,8 @@ object AuditLog {
     @Volatile
     private var writer: AuditLogWriter? = null
 
+    private val detachedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     /** Must be called once from Application.onCreate before any [append] call. */
     fun init(filesDir: File) {
         writer = AuditLogWriter(File(filesDir, "audit.jsonl"))
@@ -149,6 +155,19 @@ object AuditLog {
             return
         }
         w.append(entry)
+    }
+
+    /**
+     * [append] for a caller that is going away, such as a screen being closed:
+     * neither [entry], which runs on an IO thread, nor the write is tied to the
+     * caller's scope. A failure is logged, not thrown, because nobody is left to
+     * catch it.
+     */
+    fun appendDetached(entry: () -> AuditEntry) {
+        detachedScope.launch {
+            runCatching { append(entry()) }
+                .onFailure { Log.e(TAG, "Audit entry not written: ${it.javaClass.simpleName}") }
+        }
     }
 
     fun readRecent(limit: Int = BUNDLE_TAIL_LIMIT): AuditReadResult =
