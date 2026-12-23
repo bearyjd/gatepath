@@ -49,7 +49,7 @@ because lines written before the field existed are still valid `v1` (with
 | `platform` | `"android" \| "desktop"` | Which app produced the entry. |
 | `ssid` | `string \| null` | Reserved. Both platforms currently write `null`. |
 | `gateway_ip` | `string \| null` | Reserved. Both platforms currently write `null`. |
-| `portal_domain` | `string` | Host of the captive portal URL. Android writes `(unknown)` if the URL has no usable host, never the URL itself. Desktop writes the host with its port, and any user name or password embedded in the URL. |
+| `portal_domain` | `string` | Host of the captive portal URL. Android writes `(unknown)` if the URL has no usable host (version 1.2.2 and earlier write the whole URL). Desktop writes the host with its port, and any user name or password embedded in the URL. |
 | `vpn_interfaces_detected` | `string[]` | Each entry: `"<iface> (<mode>)"`, mode is `full_tunnel`, `split_tunnel`, or `unknown`. |
 | `vpn_warning_shown` | `bool` | Per platform. Desktop: `true` if the VPN warning was set on the main window, which the user sees after the page closes (not on the netns-helper path). Android: `true` when VPN interfaces were detected for the session. |
 | `session_opened_utc` | `string` (ISO 8601) | When the portal window was opened. |
@@ -101,8 +101,10 @@ treat the file as read-only.
 ## Privacy
 
 On Android the log is in app-private storage. On desktop it is a normal file in your home
-directory that any program running as you can read. No identifying user data (browser cookies, form
-inputs, exact URL paths beyond the domain) is recorded.
+directory that any program running as you can read. Cookies, form inputs and
+page contents are not recorded. On desktop, `portal_domain` can include a user name and
+password embedded in the portal's URL. Android 1.2.2 and earlier can record the full
+sign-in address when they cannot read a host name from it.
 
 ## Related, but separate: WebView console capture
 

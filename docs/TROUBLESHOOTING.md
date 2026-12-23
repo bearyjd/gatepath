@@ -172,7 +172,8 @@ A helper entry looks like:
 - **Nothing happens / `backend_unavailable`.** NetworkManager isn't running or
   reachable. `systemctl status NetworkManager`.
 - **Worked once, now `already_active`.** A prior session didn't tear down.
-  `sudo ip netns del gatepath` and retry, or restart the helper.
+  Follow [If the session wedges](PHYSICAL_CARD_TEST.md#if-the-session-wedges). If the
+  Wi-Fi does not come back, restart the computer.
 
 When filing a bug, follow the [privacy guidance](#privacy) and share only the
 files you reviewed and manually redacted.

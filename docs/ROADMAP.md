@@ -301,8 +301,8 @@ not a fuzzy probe.
   `portal_launcher.PortalLauncher`. When the probe fails behind a VPN and
   NetworkManager reports `PORTAL` for the Wi-Fi device, the app shows a consent
   banner and requests the helper only after the user clicks Open (#234).
-  An offer can appear before helper reachability is verified.
-  [Known helper-reachability limitation](BLOCKERS.md#open--desktop-vpn-offers-can-appear-before-helper-reachability-is-verified)
+  Since #250 the offer appears only if the bus says the helper is running or can be
+  started. Version 1.2.2 and earlier can show it without a reachable helper.
   Detection prefers the **event-driven NetworkManager D-Bus-signal path**
   (`portal_monitor.NMSignalMonitor` +
   `DbusNMConnectivitySignals`, subscribing to NM's manager `StateChanged` and to

@@ -989,7 +989,7 @@ Flatpak confinement, inside a netns instead:
 | | Flatpak sandbox | netns (helper) |
 |---|---|---|
 | Network isolation | none beyond `--share=network` | kernel-enforced no-leak |
-| Filesystem / syscall isolation | strong | filesystem mostly read-only, no syscall filter; runs as your user with your session bus |
+| Filesystem / syscall isolation | strong | filesystem mostly read-only (not in version 1.2.2 and earlier, where the window can write to your home directory), no syscall filter; runs as your user with your session bus |
 
 We take the netns side deliberately, because this document is explicit that the
 product's core claim is *network* isolation — preventing captive-portal traffic

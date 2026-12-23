@@ -233,7 +233,8 @@ Both launch a browser in a throwaway profile and point its DNS at the Wi-Fi
 network's DHCP resolver. Captive-browser makes the same core argument as this
 document: the OS portal window is an attack surface, so use a dedicated,
 stateless browser instead. Captive-browser can also bind its traffic to the Wi-Fi
-interface (`bind-device`), but that is off by default and needs `CAP_NET_RAW` or root.
+interface (`bind-device`), but that is off by default, and its documentation
+says it needs `CAP_NET_RAW` or root (Linux 5.7 and later no longer require that).
 Captive-firefox runs Firefox in a firejail sandbox with JIT off, which Gatepath does
 not do. Neither discusses the VPN.
 
