@@ -42,12 +42,9 @@ system's own sign-in window is fine.
 | **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
 | **Networks** | Captive Wi-Fi | With the helper, open captive Wi-Fi only, not password-protected |
 
-Sessions on desktop, and those you start inside the Android app, are meant to close
-after 10 minutes and be recorded in a local audit log. Desktop has
-[known gaps](docs/BLOCKERS.md#open) in both. **Sign-ins opened from Android's
-own "Sign in to network" notification are not covered by either yet.** They stay
-open until you close them, unless Gatepath notices that sign-in worked. Off-site
-links, trackers and certificate errors are not counted there either.
+Sign-in pages are meant to close after 10 minutes and be recorded in a local audit
+log. Desktop has [known gaps](docs/BLOCKERS.md#open) in both. On Android, a page has
+no log entry if the system kills the app while it is open.
 
 Neither app has an account.
 

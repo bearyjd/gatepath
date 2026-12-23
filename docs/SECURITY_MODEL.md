@@ -58,9 +58,7 @@ session**.
 - Session is time-bounded: auto-closes after 10 minutes.
 - Every session is written to an append-only audit log
   (see [AUDIT_LOG_SCHEMA.md](AUDIT_LOG_SCHEMA.md)).
-- **Known gaps:** neither of the last two holds for Android sign-ins opened from the
-  system's "Sign in to network" notification. On desktop, closing an isolated
-  session can wait for an administrator prompt, and some sessions are missed by the
+- **Known gaps:** on desktop, closing an isolated session can wait for an administrator prompt, and some sessions are missed by the
   audit log or logged with zero counts. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)

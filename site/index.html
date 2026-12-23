@@ -124,7 +124,6 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
     <li><b>Work without setup on Android</b>You must exclude Gatepath in your VPN app. It then stays outside the VPN until you undo that.</li>
     <li><b>Get past Android's “Block connections without VPN”</b>Expect to turn that setting off to sign in. <a href="https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app">Mullvad says</a> it blocks excluded apps too. We haven't tested it. With it off, only your VPN app's own kill switch protects other apps until the VPN reconnects, so turn it back on afterwards.</li>
     <li><b>Guarantee isolation on Linux</b>Without the helper there is none. If the helper refuses, for example on a password-protected network, the page can still open on your normal route. Gatepath warns you only if it detects a VPN.</li>
-    <li><b>Time out every Android sign-in</b>Pages opened from Android's own notification can stay open until you close them, and aren't in the audit log yet.</li>
     <li><b>Help if you don't use a VPN all the time</b>Your system's own sign-in window is probably fine.</li>
   </ul>
 </div></section>

@@ -240,8 +240,7 @@ What Gatepath adds:
 - **Netns / interface binding on native installs.** Portal traffic is bound to
   the Wi-Fi interface inside a network namespace, so the VPN stays up and
   nothing else leaves through the portal path.
-- **An audit log** of each sign-in, except Android sign-ins opened from the system
-  notification.
+- **An audit log** of each sign-in, with [known gaps](BLOCKERS.md#open) on desktop.
 
 The Flatpak alone does not bind to the interface; it needs the host helper for
 that. Without the helper, the gap to these tools is smaller: mostly the throwaway
