@@ -43,6 +43,7 @@ import com.ventouxlabs.gatepath.network.AndroidProcessBinding
 import com.ventouxlabs.gatepath.network.PortalLeaseGate
 import java.io.File
 import java.net.URI
+import java.util.concurrent.atomic.AtomicReference
 
 private const val TAG = "GatepathWebView"
 
@@ -276,6 +277,7 @@ fun GatepathWebView(
     // First effect, so disposed last: after the page is blanked and its lease
     // closed below. PageCloser has the rest of the order, on its own Handler
     // because the one above is emptied when the screen goes.
+    val latestBlank = remember(webView) { AtomicReference<String?>(null) }
     DisposableEffect(webView) {
         openSignInPages++
         onDispose {
@@ -283,12 +285,13 @@ fun GatepathWebView(
             (webView.parent as? ViewGroup)?.removeView(webView)
             val closing = Handler(Looper.getMainLooper())
             val closer = PageCloser(
+                latestBlank = latestBlank.get(),
                 schedule = { delayMs, action -> closing.postDelayed(Runnable(action), delayMs) },
                 destroy = webView::destroy,
                 wipe = { clearPortalStores() },
                 anotherOpen = { openSignInPages > 0 },
             )
-            webView.webViewClient = closingWebViewClient(closer::blankCommitted)
+            webView.webViewClient = closingWebViewClient(closer::pageFinished)
             closer.start()
         }
     }
@@ -307,6 +310,7 @@ fun GatepathWebView(
                 }
 
                 override fun loadBlank(blankUrl: String) {
+                    latestBlank.set(blankUrl)
                     wipeBeforeLoad.cancel()
                     webView.stopLoading()
                     webView.loadUrl(blankUrl)

@@ -14,6 +14,7 @@ package com.ventouxlabs.gatepath.ui
  * Main thread only.
  */
 class PageCloser(
+    private val latestBlank: String?,
     private val schedule: (delayMs: Long, action: () -> Unit) -> Unit,
     private val destroy: () -> Unit,
     private val wipe: () -> Unit,
@@ -23,8 +24,14 @@ class PageCloser(
 
     fun start() = schedule(DEADLINE_MS, ::destroyOnce)
 
-    /** A blank page committed. The WebView is in a callback, so it is destroyed after it. */
-    fun blankCommitted() = schedule(0, ::destroyOnce)
+    /**
+     * WebView finished loading [url]. Only [latestBlank] means the page is gone:
+     * an earlier blank also "finishes" when the latest one replaced it. The
+     * WebView is in a callback here, so it is destroyed after it.
+     */
+    fun pageFinished(url: String) {
+        if (url == latestBlank) schedule(0, ::destroyOnce)
+    }
 
     private fun destroyOnce() {
         if (destroyed) return
