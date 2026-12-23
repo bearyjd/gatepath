@@ -12,6 +12,7 @@ import com.ventouxlabs.gatepath.diag.DiagnosticEngine
 import com.ventouxlabs.gatepath.diag.DiagnosticReport
 import com.ventouxlabs.gatepath.diag.IncidentEvidence
 import com.ventouxlabs.gatepath.diag.ProbeContext
+import com.ventouxlabs.gatepath.diag.awaitAtMost
 import com.ventouxlabs.gatepath.network.CaptivePortalMonitor
 import com.ventouxlabs.gatepath.network.ConfinementState
 import com.ventouxlabs.gatepath.network.HttpFetcher
@@ -41,6 +42,9 @@ import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
 private const val TAG = "GatepathVM"
+
+/** Below the engine's 2 s per-probe budget, so a slow Wi-Fi still reports the VPN. */
+private const val BOUND_RECHECK_TIMEOUT_MS = 1_500L
 private const val SESSION_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes — see SECURITY_MODEL.md
 
 @HiltViewModel
@@ -353,7 +357,6 @@ class MainViewModel @Inject constructor(
                 vpnInterfaces = diagnostics.vpnInterfaces,
                 isTailscaleFullTunnel = diagnostics.isTailscaleFullTunnel,
                 dnsServerCount = diagnostics.dnsServerCount,
-                reachesCaptiveWifi = incidents.confinement.value?.reachesCaptiveWifi == true,
                 hasValidatedCellular = diagnostics.hasValidatedCellular,
                 defaultRouteBypassesCaptive = diagnostics.defaultRouteBypassesCaptive,
                 probeUrl = monitor.probeUrl,
@@ -379,6 +382,11 @@ class MainViewModel @Inject constructor(
                     }.also { answers ->
                         incidents.updateEvidence(id) { it.copy(resolverWifi = answers) }
                     }
+                },
+                boundProbeFindsPortal = {
+                    awaitAtMost(viewModelScope, BOUND_RECHECK_TIMEOUT_MS) {
+                        portalProbe.probe(network = network, testUrl = monitor.probeUrl)
+                    } is ProbeResult.Portal
                 },
                 // Keep whatever this probe intercepts, but only when the
                 // incident has no capture yet: this one travelled the default

@@ -16,6 +16,7 @@ class VpnProbeTest {
         vpnInterfaces = vpnInterfaces,
         isTailscaleFullTunnel = tailscaleFullTunnel,
         dnsServerCount = 1,
+        boundProbeFindsPortal = { false },
         activeProbe = { ProbeResult.Validated },
     )
 
@@ -48,7 +49,22 @@ class VpnProbeTest {
     @Test
     fun `a vpn Gatepath already gets past is not blamed`() = runBlocking {
         val ctx = ctx(vpnInterfaces = listOf("tun0"), tailscaleFullTunnel = true)
-        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx.copy(reachesCaptiveWifi = true)))
+        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx.copy(boundProbeFindsPortal = { true })))
+    }
+
+    @Test
+    fun `each run asks again, so a vpn that starts covering Gatepath is reported`() = runBlocking {
+        var reachable = true
+        val ctx = ctx(vpnInterfaces = listOf("tun0")).copy(boundProbeFindsPortal = { reachable })
+        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx))
+        reachable = false
+        assertTrue(VpnProbe().run(ctx) is DiagnosticReport.VpnBlocking)
+    }
+
+    @Test
+    fun `without a vpn no extra probe is sent`() = runBlocking {
+        val ctx = ctx(vpnInterfaces = emptyList()).copy(boundProbeFindsPortal = { error("must not probe") })
+        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx))
     }
 
     @Test

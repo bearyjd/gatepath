@@ -80,11 +80,13 @@ def vpn_fallback_text(vpn_labels: list[str]) -> str:
     sees again after the page closes, so it must not say "this page" either.
     Adw.Banner cuts text off after three lines, so keep it short.
     """
-    joined = ", ".join(vpn_labels) if vpn_labels else "unknown interface"
+    vpn = vpn_labels[0] if vpn_labels else "unknown interface"
+    if len(vpn_labels) > 1:
+        vpn += f" +{len(vpn_labels) - 1}"
     return (
-        f"VPN ({joined}) may block sign-in: Gatepath could not isolate the page. "
-        "That needs the host helper and an open network. "
-        "Last resort: pause the VPN and reconnect."
+        f"Sign-in is not isolated, so your VPN ({vpn}) may block it. Isolation "
+        "needs the host helper and an open network. Last resort: pause the VPN, "
+        "rejoin the Wi-Fi, sign in, resume the VPN."
     )
 
 

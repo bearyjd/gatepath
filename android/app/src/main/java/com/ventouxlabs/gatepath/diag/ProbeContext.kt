@@ -29,11 +29,6 @@ data class ProbeContext(
     val isTailscaleFullTunnel: Boolean,
     val dnsServerCount: Int,
     /**
-     * `true` when Gatepath's own traffic already reaches the captive Wi-Fi past
-     * any VPN, so a VPN that is up cannot be what blocks sign-in.
-     */
-    val reachesCaptiveWifi: Boolean = false,
-    /**
      * `true` if some *other* network is cellular AND validated right now —
      * i.e. mobile data is silently carrying traffic while the user thinks
      * they're on the captive WiFi.
@@ -69,6 +64,14 @@ data class ProbeContext(
 
     /** Injectable clock for skew math in tests. */
     val nowEpochMillis: () -> Long = System::currentTimeMillis,
+
+    /**
+     * Fresh probe bound to the captive Wi-Fi: `true` if it finds the portal, so
+     * Gatepath's own traffic gets past any VPN. Must return within the
+     * per-probe budget. No default: a caller that forgot it would silently
+     * bring back "exclude Gatepath" advice for people who already have.
+     */
+    val boundProbeFindsPortal: suspend () -> Boolean,
 
     val activeProbe: suspend () -> ProbeResult,
 ) {

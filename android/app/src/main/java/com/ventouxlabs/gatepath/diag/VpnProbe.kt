@@ -12,19 +12,19 @@ package com.ventouxlabs.gatepath.diag
  * interface name (interface enumeration can race teardown) still reports,
  * with a fallback name.
  *
- * Healthy when [ProbeContext.reachesCaptiveWifi]: Gatepath is already excluded
- * from the VPN, so blaming it would hide the real cause and repeat advice the
- * user has followed.
- *
- * No network call — completes synchronously inside the per-probe budget.
+ * Healthy when a fresh bound probe still finds the portal
+ * ([ProbeContext.boundProbeFindsPortal]): Gatepath is already excluded from the
+ * VPN, so blaming it would hide the real cause and repeat advice the user has
+ * followed. The probe is fresh because a VPN can come up, or be changed, after
+ * the incident was classified. It runs only when a VPN is up.
  */
 class VpnProbe : DiagnosticProbe {
     override val name = "vpn"
 
     override suspend fun run(ctx: ProbeContext): DiagnosticReport {
-        if (ctx.reachesCaptiveWifi) return DiagnosticReport.Healthy
         val interfaceName = ctx.vpnInterfaces.firstOrNull()
             ?: if (ctx.isTailscaleFullTunnel) "tailscale" else return DiagnosticReport.Healthy
+        if (ctx.boundProbeFindsPortal()) return DiagnosticReport.Healthy
         return DiagnosticReport.VpnBlocking(
             interfaceName = interfaceName,
             isFullTunnel = ctx.isTailscaleFullTunnel,

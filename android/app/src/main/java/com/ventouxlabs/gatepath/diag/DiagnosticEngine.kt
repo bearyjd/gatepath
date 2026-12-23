@@ -97,7 +97,7 @@ class DiagnosticEngine(
             id = RecommendedAction.Ids.PAUSE_VPN,
             instruction = "Your VPN (${report.interfaceName}) is blocking captive sign-in. " +
                 "Exclude Gatepath in your VPN app. It stays outside the VPN until you undo that. " +
-                "If it is still blocked, turn off \"Block connections without VPN\" while you sign in.",
+                "If it is still blocked, turn off \"Block connections without VPN\", sign in, then turn it back on.",
         )
         is DiagnosticReport.PrivateDnsBlocking -> RecommendedAction.UserAction(
             id = RecommendedAction.Ids.OPEN_PRIVATE_DNS_SETTINGS,

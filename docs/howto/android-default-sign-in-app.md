@@ -42,7 +42,8 @@ handler off, so Gatepath is the only app that can handle sign-in.
      no button.
 
   None of these can re-enable the stock handler. Fix what the message names
-  (exclude Gatepath in the VPN app, or set Private DNS to Automatic), or
+  (exclude Gatepath in the VPN app, turn off "Block connections without VPN"
+  while you sign in, or set Private DNS to Automatic), or
   re-enable Captive Portal Login (step 4) and sign in with the system handler
   for that network.
 - **You end up with no handler at all if** Gatepath is uninstalled, crashes on

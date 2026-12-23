@@ -244,10 +244,12 @@ never triggers it.
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
 Most probes read cached/context state and send nothing at all; a few issue network requests.
 
-*Android* (ten probes; five read cached state and send nothing). Runs only when a network is
-flagged captive-suspected and sign-in is stuck — never on a healthy network. The other five
+*Android* (ten probes; four read cached state and send nothing). Runs only when a network is
+flagged captive-suspected and sign-in is stuck — never on a healthy network. The other six
 issue, at most:
 
+- one GET re-running the connectivity check over the captive Wi-Fi, only when a VPN is up,
+  to tell whether the VPN is in Gatepath's way (`VpnProbe`)
 - one GET re-running the connectivity check (`HttpProbe`)
 - up to 5 GETs following the portal's own redirect chain (`RedirectLoopProbe`)
 - one GET re-running the connectivity check, and — only if that one validates — a second
