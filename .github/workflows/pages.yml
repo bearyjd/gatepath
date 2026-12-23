@@ -12,21 +12,24 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   deploy:
     name: Deploy site/ to GitHub Pages
-    # workflow_dispatch can be started from any branch.
+    # workflow_dispatch can be started from any branch. This line is not the
+    # protection: a branch can edit it. The github-pages environment must allow
+    # only main (repository settings).
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Longer than deploy-pages' own 10 minutes, so that it can cancel cleanly.
+    timeout-minutes: 15
+    # On the job, so that a run skipped above can't replace a waiting deploy.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: write # create the deployment
+      id-token: write # deploy-pages proves to Pages which workflow is deploying
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -34,6 +37,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Refuse symlinks
+        # The upload follows them, so one could publish a file from the runner.
+        run: |
+          links=$(find site -type l)
+          if [ -n "$links" ]; then
+            echo "::error::symlinks in site/: $links"
+            exit 1
+          fi
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
