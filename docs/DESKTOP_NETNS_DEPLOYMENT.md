@@ -401,9 +401,9 @@ systemctl reload dbus         # load the system-bus policy
 
 Persist the merge across reboots with `systemctl enable systemd-sysext`.
 
-When you close an isolated sign-in page, answer the second administrator prompt within
-30 seconds. A late or cancelled answer can leave the computer without Wi-Fi until you
-restart it ([known bug](BLOCKERS.md#open)).
+With version 1.2.2 and earlier, answer the second administrator prompt within 30 seconds
+of closing an isolated sign-in page. A late or cancelled answer can leave the computer
+without Wi-Fi until you restart it.
 
 Remove it, as root:
 
