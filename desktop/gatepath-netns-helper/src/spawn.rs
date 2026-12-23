@@ -268,6 +268,9 @@ fn netns_mount_path(name: &str) -> PathBuf {
     Path::new(crate::netns::NETNS_DIR).join(name)
 }
 
+/// What systemd logs and shows for the portal unit.
+const UNIT_DESCRIPTION: &str = "Gatepath portal sign-in";
+
 /// Build the `systemd-run` argument vector (excluding the binary itself) that
 /// launches the portal WebView as a transient `.service`.
 ///
@@ -276,6 +279,9 @@ fn netns_mount_path(name: &str) -> PathBuf {
 ///   status (so the wait-thread can deliver a [`SpawnExit`]); garbage-collect
 ///   the unit even on failure so repeated launches don't accumulate dead units;
 ///   suppress systemd-run's own chatter.
+/// - `--description=…`: a fixed text. The default is the whole command line,
+///   which systemd logs at every start, so the portal URL and any session token
+///   in it would end up in the system journal.
 /// - `--property=Type=exec`: the unit counts as started only once `execve()`
 ///   succeeds, so exec-time failures (missing runner, denied W^X, netns-join
 ///   failure) surface as a clean non-zero `--wait` result instead of a
@@ -305,6 +311,7 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
         "--wait".to_string(),
         "--collect".to_string(),
         "--quiet".to_string(),
+        format!("--description={UNIT_DESCRIPTION}"),
         "--property=Type=exec".to_string(),
         "--property=MemoryDenyWriteExecute=no".to_string(),
         format!("--property=NetworkNamespacePath={}", netns_path.display()),
@@ -870,6 +877,19 @@ mod tests {
     // ── systemd-run argv (C4): pin the privileged command shape ──────────
 
     #[test]
+    fn unit_description_does_not_carry_the_portal_url() {
+        let runner = Path::new(PORTAL_RUNNER_PATH);
+        let args = systemd_run_args(runner, &req("http://captive.example/?token=secret"));
+        let options = args.iter().take_while(|a| *a != "--");
+        assert!(
+            options
+                .clone()
+                .any(|a| a == "--description=Gatepath portal sign-in")
+        );
+        assert!(options.into_iter().all(|a| !a.contains("captive.example")));
+    }
+
+    #[test]
     fn portal_url_cannot_name_environment_variables() {
         let runner = Path::new(PORTAL_RUNNER_PATH);
         let args = systemd_run_args(runner, &req("http://captive.example/?u=${USER}&p=$5"));
@@ -889,6 +909,7 @@ mod tests {
                 "--wait".to_string(),
                 "--collect".to_string(),
                 "--quiet".to_string(),
+                "--description=Gatepath portal sign-in".to_string(),
                 "--property=Type=exec".to_string(),
                 "--property=MemoryDenyWriteExecute=no".to_string(),
                 "--property=NetworkNamespacePath=/var/run/netns/gatepath".to_string(),

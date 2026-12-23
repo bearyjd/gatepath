@@ -18,8 +18,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   user's home directory, including Gatepath's own settings and state. Its caches
   go to a private, size-capped area that disappears when the window closes.
 - **Desktop:** a sign-in page address can no longer make the host helper add
-  your username or home folder path to it, which would have sent them to the
+  your username or home directory path to it, which would have sent them to the
   portal.
+- **Desktop:** the host helper no longer writes the full sign-in page address,
+  which can contain a session token, to the system journal at each launch.
 
 ## [1.2.2] - 2026-12-07
 

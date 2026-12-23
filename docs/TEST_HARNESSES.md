@@ -24,7 +24,8 @@ root, and are `#[ignore]`d so a plain `cargo test` works without them:
 the helper against the mock's property names and types, not against a real
 NetworkManager.
 
-What the portal WebView's systemd unit may write is checked by
+What the portal WebView's systemd unit may write, that the portal URL reaches it
+unchanged, and that the URL stays out of the journal are checked by
 `tests/portal_unit_confinement.rs`, against a real systemd. It needs root,
 systemd as PID 1 and two throwaway accounts, so it is `#[ignore]`d; run it in a
 disposable container or VM (see the file's header), or let `desktop.yml`'s
