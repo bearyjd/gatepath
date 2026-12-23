@@ -111,7 +111,7 @@ fun GatepathWebView(
     // SignInTimeline.record.
     timeline: SignInTimeline? = null,
     // Whether the portal session is still active; loads stop once it is not,
-    // before the screen is removed. Default true: the system-launched screen has no session.
+    // before the screen is removed. Default true: no session to end.
     sessionActive: () -> Boolean = { true },
     modifier: Modifier = Modifier,
 ) {
