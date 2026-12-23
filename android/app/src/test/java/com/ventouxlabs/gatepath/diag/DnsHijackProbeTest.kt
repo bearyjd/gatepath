@@ -34,7 +34,7 @@ class DnsHijackProbeTest {
             else HttpFetchResult(null, null, null, null, "wrong accept: $accept")
         },
         resolveHost = { systemAnswers },
-        boundProbeFindsPortal = { false },
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

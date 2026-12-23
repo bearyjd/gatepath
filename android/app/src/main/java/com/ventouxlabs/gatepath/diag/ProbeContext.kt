@@ -66,12 +66,12 @@ data class ProbeContext(
     val nowEpochMillis: () -> Long = System::currentTimeMillis,
 
     /**
-     * Fresh probe bound to the captive Wi-Fi: `true` if it finds the portal, so
-     * Gatepath's own traffic gets past any VPN. Must return within the
-     * per-probe budget. No default: a caller that forgot it would silently
-     * bring back "exclude Gatepath" advice for people who already have.
+     * Fresh connectivity probe bound to the captive Wi-Fi, null if it is slower
+     * than the per-probe budget allows. Unlike [activeProbe] it does not use the
+     * default route, so its answer says whether a VPN stops Gatepath's own
+     * traffic. No default, so a caller cannot forget it.
      */
-    val boundProbeFindsPortal: suspend () -> Boolean,
+    val boundProbe: suspend () -> ProbeResult?,
 
     val activeProbe: suspend () -> ProbeResult,
 ) {

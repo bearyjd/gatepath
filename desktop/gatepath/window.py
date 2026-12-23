@@ -82,7 +82,7 @@ def vpn_fallback_text(vpn_labels: list[str]) -> str:
     """
     vpn = vpn_labels[0] if vpn_labels else "unknown interface"
     if len(vpn_labels) > 1:
-        vpn += f" +{len(vpn_labels) - 1}"
+        vpn += f" and {len(vpn_labels) - 1} more"
     return (
         f"Sign-in is not isolated, so your VPN ({vpn}) may block it. Isolation "
         "needs the host helper and an open network. Last resort: pause the VPN, "

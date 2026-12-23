@@ -9,7 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * A plain `withTimeoutOrNull` cannot do this for a blocking socket call: it
  * cancels the coroutine, then still waits for the call to return. Here [block]
- * is left to finish in [scope] and its result is dropped.
+ * is cancelled in [scope] without waiting for it, and its result is dropped.
  */
 internal suspend fun <T : Any> awaitAtMost(
     scope: CoroutineScope,
@@ -17,5 +17,9 @@ internal suspend fun <T : Any> awaitAtMost(
     block: suspend () -> T,
 ): T? {
     val running = scope.async { runCatching { block() } }
-    return withTimeoutOrNull(timeoutMs) { running.await() }?.getOrNull()
+    return try {
+        withTimeoutOrNull(timeoutMs) { running.await() }?.getOrNull()
+    } finally {
+        running.cancel()
+    }
 }

@@ -15,7 +15,7 @@ class NoDnsProbeTest {
         vpnInterfaces = emptyList(),
         isTailscaleFullTunnel = false,
         dnsServerCount = dnsServerCount,
-        boundProbeFindsPortal = { false },
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

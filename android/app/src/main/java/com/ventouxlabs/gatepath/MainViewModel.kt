@@ -43,7 +43,7 @@ import javax.inject.Inject
 
 private const val TAG = "GatepathVM"
 
-/** Below the engine's 2 s per-probe budget, so a slow Wi-Fi still reports the VPN. */
+/** Below the engine's 2 s per-probe budget, so VpnProbe reports its own verdict. */
 private const val BOUND_RECHECK_TIMEOUT_MS = 1_500L
 private const val SESSION_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes — see SECURITY_MODEL.md
 
@@ -331,9 +331,8 @@ class MainViewModel @Inject constructor(
      * collected there, the only addition is the active-probe callable.
      *
      * The active-probe closure deliberately invokes `portalProbe.probe(null)`
-     * (no bind) — the monitor has just run the bound probe for this incident,
-     * so repeating it would only restate what the incident's classification
-     * inputs already carry. The default-route probe instead exercises whether the userspace
+     * (no bind) — `boundProbe` covers the captive path, and only `VpnProbe` needs
+     * it. The default-route probe instead exercises whether the userspace
      * fallback is working (e.g. the VPN was just paused). It probes
      * `monitor.probeUrl` — the same URL the monitor itself uses, which in
      * debug builds may be overridden to point at a mock portal — rather than
@@ -383,10 +382,10 @@ class MainViewModel @Inject constructor(
                         incidents.updateEvidence(id) { it.copy(resolverWifi = answers) }
                     }
                 },
-                boundProbeFindsPortal = {
+                boundProbe = {
                     awaitAtMost(viewModelScope, BOUND_RECHECK_TIMEOUT_MS) {
                         portalProbe.probe(network = network, testUrl = monitor.probeUrl)
-                    } is ProbeResult.Portal
+                    }
                 },
                 // Keep whatever this probe intercepts, but only when the
                 // incident has no capture yet: this one travelled the default

@@ -25,7 +25,7 @@ class HttpsOnlyProbeTest {
             fetchedUrl = url
             httpsResult
         },
-        boundProbeFindsPortal = { false },
+        boundProbe = { null },
         activeProbe = { http },
     )
 

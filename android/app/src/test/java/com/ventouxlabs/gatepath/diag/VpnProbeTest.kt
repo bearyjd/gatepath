@@ -1,5 +1,6 @@
 package com.ventouxlabs.gatepath.diag
 
+import com.ventouxlabs.gatepath.network.ProbeErrorReason
 import com.ventouxlabs.gatepath.network.ProbeResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -16,7 +17,7 @@ class VpnProbeTest {
         vpnInterfaces = vpnInterfaces,
         isTailscaleFullTunnel = tailscaleFullTunnel,
         dnsServerCount = 1,
-        boundProbeFindsPortal = { false },
+        boundProbe = { ProbeResult.Error("EPERM", ProbeErrorReason.PERMISSION_DENIED) },
         activeProbe = { ProbeResult.Validated },
     )
 
@@ -47,25 +48,50 @@ class VpnProbeTest {
     }
 
     @Test
-    fun `a vpn Gatepath already gets past is not blamed`() = runBlocking {
-        val ctx = ctx(vpnInterfaces = listOf("tun0"), tailscaleFullTunnel = true)
-        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx.copy(boundProbeFindsPortal = { true })))
+    fun `lockdown is reported too`() = runBlocking {
+        assertTrue(verdict(refused(ProbeErrorReason.ACCESS_BLOCKED)) is DiagnosticReport.VpnBlocking)
+    }
+
+    @Test
+    fun `any answer over the wifi clears the vpn`() = runBlocking {
+        assertEquals(DiagnosticReport.Healthy, verdict(ProbeResult.Portal("http://portal.test/login")))
+        assertEquals(DiagnosticReport.Healthy, verdict(ProbeResult.Validated))
+    }
+
+    @Test
+    fun `failures that are not the vpn are inconclusive`() = runBlocking {
+        val vpnReasons = setOf(ProbeErrorReason.PERMISSION_DENIED, ProbeErrorReason.ACCESS_BLOCKED)
+        (ProbeErrorReason.entries - vpnReasons).forEach { reason ->
+            assertTrue("$reason", verdict(refused(reason)) is DiagnosticReport.Inconclusive)
+        }
+        assertTrue("too slow", verdict(null) is DiagnosticReport.Inconclusive)
+    }
+
+    @Test
+    fun `an inconclusive report does not repeat the raw error`() = runBlocking {
+        val leaky = ProbeResult.Error("http://gw.example/x?token=abc failed", ProbeErrorReason.OTHER)
+        assertTrue("token" !in verdict(leaky).toString())
     }
 
     @Test
     fun `each run asks again, so a vpn that starts covering Gatepath is reported`() = runBlocking {
-        var reachable = true
-        val ctx = ctx(vpnInterfaces = listOf("tun0")).copy(boundProbeFindsPortal = { reachable })
+        var result: ProbeResult = ProbeResult.Portal("http://portal.test/login")
+        val ctx = ctx(vpnInterfaces = listOf("tun0")).copy(boundProbe = { result })
         assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx))
-        reachable = false
+        result = refused(ProbeErrorReason.PERMISSION_DENIED)
         assertTrue(VpnProbe().run(ctx) is DiagnosticReport.VpnBlocking)
     }
 
     @Test
     fun `without a vpn no extra probe is sent`() = runBlocking {
-        val ctx = ctx(vpnInterfaces = emptyList()).copy(boundProbeFindsPortal = { error("must not probe") })
+        val ctx = ctx(vpnInterfaces = emptyList()).copy(boundProbe = { error("must not probe") })
         assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx))
     }
+
+    private fun refused(reason: ProbeErrorReason) = ProbeResult.Error("refused", reason)
+
+    private suspend fun verdict(result: ProbeResult?) =
+        VpnProbe().run(ctx(vpnInterfaces = listOf("tun0")).copy(boundProbe = { result }))
 
     @Test
     fun `no vpn emits Healthy`() = runBlocking {

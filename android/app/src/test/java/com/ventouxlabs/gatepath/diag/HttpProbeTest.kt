@@ -16,7 +16,7 @@ class HttpProbeTest {
         vpnInterfaces = emptyList(),
         isTailscaleFullTunnel = false,
         dnsServerCount = 1,
-        boundProbeFindsPortal = { false },
+        boundProbe = { null },
         activeProbe = { probeResult },
     )
 
