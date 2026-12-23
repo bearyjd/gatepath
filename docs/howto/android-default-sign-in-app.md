@@ -26,8 +26,9 @@ handler off, so Gatepath is the only app that can handle sign-in.
   handler is disabled**. By their on-screen text:
   1. "Your VPN is carrying Gatepath's traffic. Exclude Gatepath in ... to sign in
      here, or use the system notification." (button: **Open VPN app**)
-  2. "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in ... or use
-     the system notification."
+  2. "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in ... and turn
+     off "Block connections without VPN" while you sign in, or use the system
+     notification."
   3. "Private DNS is strict, so ... cannot be resolved on this Wi-Fi. Set Private
      DNS to Automatic for this sign-in, or use the system notification."
      (button: **Open network settings**, which opens Android's network settings,

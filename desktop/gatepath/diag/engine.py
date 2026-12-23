@@ -76,9 +76,8 @@ def _recommended_action_for(report: DiagnosticReport) -> RecommendedAction:
             action_id=ActionId.PAUSE_VPN,
             instruction=(
                 f"Your VPN ({report.interface_name}) is blocking captive sign-in. "
-                "If Gatepath offers an isolated window, select Open. If not, install "
-                "the Gatepath host helper. As a last resort, pause the VPN only "
-                "while you sign in."
+                "If Gatepath offers an isolated window, select Open (needs the host "
+                "helper). Last resort: pause the VPN and reconnect."
             ),
         )
     if report.cause is Cause.PRIVATE_DNS_BLOCKING:

@@ -29,6 +29,11 @@ data class ProbeContext(
     val isTailscaleFullTunnel: Boolean,
     val dnsServerCount: Int,
     /**
+     * `true` when Gatepath's own traffic already reaches the captive Wi-Fi past
+     * any VPN, so a VPN that is up cannot be what blocks sign-in.
+     */
+    val reachesCaptiveWifi: Boolean = false,
+    /**
      * `true` if some *other* network is cellular AND validated right now —
      * i.e. mobile data is silently carrying traffic while the user thinks
      * they're on the captive WiFi.

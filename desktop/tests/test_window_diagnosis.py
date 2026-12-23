@@ -190,6 +190,17 @@ def test_on_diagnosis_result_drives_banner_and_panel() -> None:
     assert window._vpn_banner.get_revealed() is False
 
 
+def test_fallback_text_holds_whether_or_not_the_helper_is_installed() -> None:
+    from gatepath.window import vpn_fallback_text  # noqa: PLC0415
+
+    text = vpn_fallback_text(["wg0", "tun0"])
+    assert "wg0, tun0" in text
+    assert "install" not in text
+    assert "this" not in text.lower().split()
+    assert text.index("host helper") < text.index("pause")
+    assert "unknown interface" in vpn_fallback_text([])
+
+
 def test_monitoring_text_does_not_suggest_pausing_the_vpn() -> None:
     from gatepath.window import MONITORING_TEXT  # noqa: PLC0415
 

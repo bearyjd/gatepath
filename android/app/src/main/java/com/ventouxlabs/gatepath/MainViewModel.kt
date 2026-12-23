@@ -353,6 +353,7 @@ class MainViewModel @Inject constructor(
                 vpnInterfaces = diagnostics.vpnInterfaces,
                 isTailscaleFullTunnel = diagnostics.isTailscaleFullTunnel,
                 dnsServerCount = diagnostics.dnsServerCount,
+                reachesCaptiveWifi = incidents.confinement.value?.reachesCaptiveWifi == true,
                 hasValidatedCellular = diagnostics.hasValidatedCellular,
                 defaultRouteBypassesCaptive = diagnostics.defaultRouteBypassesCaptive,
                 probeUrl = monitor.probeUrl,

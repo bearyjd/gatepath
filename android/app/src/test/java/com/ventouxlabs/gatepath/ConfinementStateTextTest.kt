@@ -164,4 +164,18 @@ class ConfinementStateTextTest {
             assertTrue(ConfinementStateText.actionLabel(a).isNotBlank())
         }
     }
+
+    @Test
+    fun `kill switch copy names the Android setting that excluding does not get past`() {
+        val sentence = ConfinementStateText.sentence(ConfinementState.Blocked(VpnKind.OTHER), "ExampleVPN")
+        assertTrue(sentence.contains("Exclude Gatepath in ExampleVPN"))
+        assertTrue(sentence.contains("Block connections without VPN"))
+    }
+
+    @Test
+    fun `only states whose bound probe reached the wifi rule the vpn out`() {
+        val reaching = all.filter { it.reachesCaptiveWifi }
+        assertEquals(listOf("confined", "dns_strict"), reaching.map { it.schemaName })
+        assertTrue(ConfinementState.Unknown("204", null, UnknownReason.BOUND_VALIDATED).reachesCaptiveWifi)
+    }
 }

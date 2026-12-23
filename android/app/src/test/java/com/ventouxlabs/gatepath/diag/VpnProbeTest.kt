@@ -46,6 +46,12 @@ class VpnProbeTest {
     }
 
     @Test
+    fun `a vpn Gatepath already gets past is not blamed`() = runBlocking {
+        val ctx = ctx(vpnInterfaces = listOf("tun0"), tailscaleFullTunnel = true)
+        assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx.copy(reachesCaptiveWifi = true)))
+    }
+
+    @Test
     fun `no vpn emits Healthy`() = runBlocking {
         assertEquals(DiagnosticReport.Healthy, VpnProbe().run(ctx(vpnInterfaces = emptyList())))
     }

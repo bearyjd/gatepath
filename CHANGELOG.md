@@ -14,10 +14,13 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Changed
 
-- **Android:** when a VPN blocks sign-in, the diagnostics panel now tells you to
-  exclude Gatepath in your VPN app instead of pausing the VPN.
-- **Desktop:** the main window no longer suggests pausing your VPN. VPN warnings
-  point to isolated sign-in and the host helper first.
+- **Android:** when a VPN blocks sign-in, Gatepath now tells you to exclude it in
+  your VPN app instead of pausing the VPN, and names the "Block connections
+  without VPN" setting. Diagnostics no longer blame a VPN that Gatepath already
+  gets past.
+- **Desktop:** the main window no longer suggests pausing your VPN. Diagnostics
+  and the VPN warning mention pausing only as a last resort. The message after
+  the helper refuses a VPN sign-in offer is unchanged.
 
 ### Security
 

@@ -68,10 +68,24 @@ _DEFAULT_ROUTE_LABEL = "(default route)"
 #: that is what Gatepath is for.
 MONITORING_TEXT = (
     "Gatepath opens a sign-in window when it detects a captive portal.\n\n"
-    "If you use a VPN, the page may not load unless the Gatepath host helper "
-    "is installed."
+    "If you use a VPN, the page may not load without the Gatepath host helper."
 )
 
+
+def vpn_fallback_text(vpn_labels: list[str]) -> str:
+    """Banner text for a portal opened without isolation while a VPN is up.
+
+    The helper may be missing, unreachable or have refused, so the text must
+    hold for all three. The banner is on the monitoring view, which the user
+    sees again after the page closes, so it must not say "this page" either.
+    Adw.Banner cuts text off after three lines, so keep it short.
+    """
+    joined = ", ".join(vpn_labels) if vpn_labels else "unknown interface"
+    return (
+        f"VPN ({joined}) may block sign-in: Gatepath could not isolate the page. "
+        "That needs the host helper and an open network. "
+        "Last resort: pause the VPN and reconnect."
+    )
 
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
@@ -378,12 +392,7 @@ try:
             if instruction:
                 message = instruction
             else:
-                joined = ", ".join(vpn_labels) if vpn_labels else "unknown interface"
-                message = (
-                    f"A VPN ({joined}) may block this sign-in page, because the "
-                    "page is not isolated. The Gatepath host helper avoids this. "
-                    "As a last resort, pause the VPN only while you sign in."
-                )
+                message = vpn_fallback_text(vpn_labels)
             self._vpn_banner.set_title(GLib.markup_escape_text(message))
             self._vpn_banner.set_revealed(True)
 

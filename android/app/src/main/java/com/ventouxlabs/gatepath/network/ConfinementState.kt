@@ -24,6 +24,10 @@ import java.net.URI
 sealed interface ConfinementState {
     val schemaName: String
 
+    /** Gatepath's bound probe reached the captive Wi-Fi, so no VPN is in its way. */
+    val reachesCaptiveWifi: Boolean get() = this is Confined || this is DnsStrict ||
+        (this is Unknown && reason == UnknownReason.BOUND_VALIDATED)
+
     data class Confined(val portalUrl: String, val capture: PortalProbeCapture?) : ConfinementState {
         override val schemaName get() = "confined"
     }

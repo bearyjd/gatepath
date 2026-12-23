@@ -75,6 +75,7 @@ class DiagnosticEngineTest {
         )
         val action = engine.run(noopCtx).recommended as RecommendedAction.UserAction
         assertTrue(action.instruction.contains("Exclude Gatepath"))
+        assertTrue(action.instruction.contains("Block connections without VPN"))
         assertTrue(!action.instruction.contains("pause", ignoreCase = true))
     }
 
