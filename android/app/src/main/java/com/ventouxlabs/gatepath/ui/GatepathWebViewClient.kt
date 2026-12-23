@@ -71,6 +71,19 @@ internal fun pinNotHeldResponse(): WebResourceResponse = WebResourceResponse(
 )
 
 /**
+ * Replaces the sign-in client once the screen is gone: refuses every request
+ * the closing page still makes, and reports when the blank page has committed.
+ */
+internal fun closingWebViewClient(onBlank: () -> Unit): WebViewClient = object : WebViewClient() {
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+        if (BlankUrl.isBlank(request.url.toString())) null else pinNotHeldResponse()
+
+    override fun onPageFinished(view: WebView, url: String) {
+        if (BlankUrl.isBlank(url)) onBlank()
+    }
+}
+
+/**
  * The sign-in WebView's client. Every pin decision goes through [pin]
  * ([PinLifecycle]); this only translates WebView callbacks.
  */

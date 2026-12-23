@@ -274,13 +274,22 @@ fun GatepathWebView(
         WipeBeforeLoad { webView.loadUrl(it) }.also { clearPortalSessionState(webView, handler, it) }
     }
     // First effect, so disposed last: after the page is blanked and its lease
-    // closed below. Destroying it ends a page whose blank has not committed
-    // yet, and the second wipe takes whatever it wrote after the first.
+    // closed below. PageCloser has the rest of the order, on its own Handler
+    // because the one above is emptied when the screen goes.
     DisposableEffect(webView) {
+        openSignInPages++
         onDispose {
+            openSignInPages--
             (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.destroy()
-            clearPortalStores()
+            val closing = Handler(Looper.getMainLooper())
+            val closer = PageCloser(
+                schedule = { delayMs, action -> closing.postDelayed(Runnable(action), delayMs) },
+                destroy = webView::destroy,
+                wipe = { clearPortalStores() },
+                anotherOpen = { openSignInPages > 0 },
+            )
+            webView.webViewClient = closingWebViewClient(closer::blankCommitted)
+            closer.start()
         }
     }
     val pin = remember(webView, handler) {
@@ -530,6 +539,7 @@ private fun flushConsoleCapture(context: Context, buffer: ConsoleCaptureBuffer) 
  *
  * Loads wait in [gate] until the cookies are gone, for [WIPE_DEADLINE_MS] at
  * most: a callback that never comes must not leave the user on a blank page.
+ * DOM storage has no such callback and is not waited for.
  */
 private fun clearPortalSessionState(webView: WebView, handler: Handler, gate: WipeBeforeLoad) {
     webView.clearCache(true)
@@ -542,10 +552,14 @@ private fun clearPortalSessionState(webView: WebView, handler: Handler, gate: Wi
 
 /** The stores every WebView in the process shares. [onCookiesGone] runs on the main thread. */
 private fun clearPortalStores(onCookiesGone: () -> Unit = {}) {
+    // First: it reports nothing, so give it the head start.
+    WebStorage.getInstance().deleteAllData()
     val cookies = CookieManager.getInstance()
     cookies.removeAllCookies { onCookiesGone() }
     cookies.flush()
-    WebStorage.getInstance().deleteAllData()
 }
+
+/** Sign-in screens in this process that still show a WebView. Main thread only. */
+private var openSignInPages = 0
 
 private const val WIPE_DEADLINE_MS = 2_000L

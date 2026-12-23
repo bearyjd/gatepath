@@ -30,7 +30,9 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   sign-in page with "Sign-in page blocked for safety".
 - **Android:** cookies left by a sign-in page that Android killed in the background are
   now wiped before the next page loads.
-- **Android:** closing the app with a sign-in page open is now recorded in the audit log.
+- **Android:** closing the app with a sign-in page open is now normally recorded in the
+  audit log. An entry can still be missing if Android kills the app, which swiping it
+  away can cause.
 - **Android:** sign-ins opened from the system's "Sign in to network"
   notification now close after 10 minutes and are recorded in the audit log, like
   sign-ins started inside the app. A page still in use at 10 minutes closes too,

@@ -24,12 +24,21 @@ class MainFrameTrackerTest {
     }
 
     @Test
-    fun `a redirect hop nobody reported still counts as the page`() {
-        tracker.started("http://portal.example/")
-        tracker.requested("http://portal.example/continue")
+    fun `a redirect hop nobody reported counts as the page while nothing is showing`() {
+        tracker.requested("http://portal.example/")
         assertTrue(tracker.isMainFrame("https://unreported.example/"))
         tracker.started("http://portal.example/done")
         assertFalse(tracker.isMainFrame("https://unreported.example/"))
+        tracker.started("about:blank#gatepath-1")
+        assertTrue("nothing is showing again", tracker.isMainFrame("https://unreported.example/"))
+    }
+
+    @Test
+    fun `a page still showing during a navigation, or after one that opened nothing, keeps its embeds its own`() {
+        tracker.started("http://portal.example/login")
+        tracker.requested("http://files.example/terms.pdf")
+        assertFalse(tracker.isMainFrame("https://www.google-analytics.com/collect"))
+        assertTrue("the navigation itself still counts", tracker.isMainFrame("http://files.example/terms.pdf"))
     }
 
     @Test
@@ -41,8 +50,8 @@ class MainFrameTrackerTest {
     }
 
     @Test
-    fun `an unreadable or missing url matches nothing once a page has started`() {
-        tracker.started(null)
+    fun `an unreadable or missing url matches nothing once a page is showing`() {
+        tracker.started("http://portal.example/")
         assertFalse(tracker.isMainFrame(null))
         assertFalse(tracker.isMainFrame("not a url"))
     }
