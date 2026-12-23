@@ -38,13 +38,13 @@ in to network" notification, has neither. It also passes empty callbacks for
 off-domain navigations, trackers and certificate bypasses, so nothing is counted.
 Its 10-minute limit stops only the watcher that notices a successful sign-in.
 
-### Open — Desktop VPN offers can appear before helper reachability is verified
+### Open — closing an isolated desktop session needs a second administrator check
 
-The desktop app can create a lazy D-Bus proxy and enable NetworkManager-assisted
-offers even when the system bus is unreachable. This was reproduced using a
-nonexistent bus socket. If the helper is unreachable when the user selects
-**Open**, Gatepath stops and shows a warning. Successful isolated sign-in
-requires the host helper. [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
+`TeardownCaptive` has its own polkit action with `auth_admin_keep`, separate from
+`SetupCaptive`. At the 10-minute limit the app asks the helper to tear down. If
+nobody answers the prompt, or it is refused, the page stays open and the computer
+stays without Wi-Fi until someone authenticates or closes the window. Found by
+reading the code and with a stub helper; the real prompt has not been observed.
 
 ### Open — desktop MAC privacy Stage 2 (in-memory NM MAC pin) is built but unwired
 
@@ -210,6 +210,11 @@ future, in-sandbox angle unrelated to DoH: the NetworkMonitor portal's
 ---
 
 ## Resolved
+
+### Resolved 2026-12-23 — Desktop VPN offers appeared before helper reachability was verified
+
+The offer now appears only if the bus daemon says the helper is running or can be
+started. Covered by unit tests, not by a run against a real VPN client. (#250)
 
 ### Resolved — Desktop diagnostics did not redact desktop app audit fields
 

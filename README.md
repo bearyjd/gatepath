@@ -95,11 +95,19 @@ Every release file is signed with cosign:
 - **On Android, Gatepath stays outside your VPN until you undo the exclusion.** Its
   own connectivity checks then never use the VPN. Only Gatepath is excluded, not
   your local network.
-- **Diagnosing a problem sends one DNS query to Cloudflare,** on both platforms. On
-  desktop that happens when you press "Run diagnostics", over your normal route.
+- **Diagnostics can send one DNS query to Cloudflare.** On Android they run each time
+  the app detects a sign-in page. On desktop they run only when you press "Run
+  diagnostics". The query uses your normal route.
 - **Strict Private DNS can block portals** that are reached by hostname.
+- **On desktop, having the helper does not guarantee isolation.** If it refuses, for
+  example on a password-protected network or if you cancel the password prompt,
+  Gatepath can still open the page on your normal route. It warns you only if it
+  detects a VPN. The exception is the offer to sign in behind a VPN, which stops
+  instead.
 - **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
-  radio belongs to the compartment until you finish.
+  radio belongs to the compartment until you finish. The helper asks for an
+  administrator password to start, and may ask again to give the Wi-Fi back. The
+  10-minute limit may not take effect until you answer.
 - **On desktop without the helper,** the page uses the normal route. An active
   VPN can stop it loading or hide the portal from Gatepath. With the helper,
   Gatepath can still offer to sign in behind a VPN, but we have not confirmed that

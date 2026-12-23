@@ -246,8 +246,9 @@ never triggers it.
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
 Most probes read cached/context state and send nothing at all; a few issue network requests.
 
-*Android* (ten probes; five read cached state and send nothing). Runs only when a network is
-flagged captive-suspected and sign-in is stuck — never on a healthy network. The other five
+*Android* (ten probes; five read cached state and send nothing). Runs each time the
+app flags a network as captive-suspected, even if sign-in then opens normally, and never on
+a healthy network. The other five
 issue, at most:
 
 - one GET re-running the connectivity check (`HttpProbe`)

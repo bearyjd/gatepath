@@ -9,7 +9,7 @@ Good to know:
 - Strict Private DNS can block some sign-in pages.
 - Gatepath can't tell a real sign-in page from a fake one. It doesn't block trackers or links to other sites.
 - It accepts invalid certificates from the sign-in page's own host and subdomains, because many networks use them.
-- When it diagnoses a problem, it sends one DNS query to Cloudflare.
+- Each time the app detects a sign-in page it runs diagnostics, which can send one DNS query to Cloudflare.
 - Gatepath does not protect against a browser exploit.
 
 Sessions started inside the app end after 10 minutes and are recorded in an audit log on your device. Sign-ins opened from Android's own notification have neither yet. The log never holds page contents or credentials.

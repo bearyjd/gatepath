@@ -375,7 +375,8 @@ version match); it is x86-64-only.
 
 ### What the host must already have
 
-The image holds only the helper. Without these on the host, isolated sign-in fails:
+The image holds only the helper. Without these on the host, isolated sign-in fails,
+and Gatepath can open the page on the normal route without isolation:
 
 - `iw`, `wpa_supplicant`, `iproute` and the ISC `dhclient` (`dhcp-client` on Fedora,
   which does not install it by default)

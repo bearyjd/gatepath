@@ -8,8 +8,8 @@ Operator- and user-facing guide for diagnosing the **desktop helper**
 [`BLOCKERS.md`](BLOCKERS.md) (known limitations).
 
 Two intentional limitations up front, because they explain most "it won't work"
-reports: Gatepath supports **open captive networks only** (WPA/WPA2/WPA3/EAP are
-refused), and the desktop helper needs **root / `CAP_NET_ADMIN`** (there is no
+reports: the desktop helper supports **open captive networks only** (WPA/WPA2/WPA3/EAP
+are refused), and it needs **root / `CAP_NET_ADMIN`** (there is no
 unprivileged path — see DESKTOP_NETNS_DEPLOYMENT.md §2).
 
 ---

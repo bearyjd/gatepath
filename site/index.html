@@ -123,7 +123,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
     <li><b>Insist on a valid certificate</b>Many gateways don't have one, so Gatepath accepts a bad certificate from the portal's own host and its subdomains. Other sites are checked as usual.</li>
     <li><b>Work without setup on Android</b>You must exclude Gatepath in your VPN app. It then stays outside the VPN until you undo that.</li>
     <li><b>Get past Android's “Block connections without VPN”</b>Expect to turn that setting off to sign in. <a href="https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app">Mullvad says</a> it blocks excluded apps too. We haven't tested it. With it off, only your VPN app's own kill switch protects other apps until the VPN reconnects, so turn it back on afterwards.</li>
-    <li><b>Isolate anything on Linux without the helper</b>The app alone uses your normal network route.</li>
+    <li><b>Guarantee isolation on Linux</b>Without the helper there is none. If the helper refuses, for example on a password-protected network, the page can still open on your normal route. Gatepath warns you only if it detects a VPN.</li>
     <li><b>Time out every Android sign-in</b>Pages opened from Android's own notification can stay open until you close them, and aren't in the audit log yet.</li>
     <li><b>Help if you don't use a VPN all the time</b>Your system's own sign-in window is probably fine.</li>
   </ul>
@@ -145,9 +145,9 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
 
 <section class="band" id="questions"><div class="in">
   <h2>Questions</h2>
-  <details open><summary>Why does the Linux version need a root helper?</summary><p>Moving a Wi-Fi radio between network namespaces needs that privilege. The helper starts on demand, handles only the captive Wi-Fi radio, and gives the radio back when the session ends. It is still extra privileged code, and the <a href="https://github.com/bearyjd/gatepath/blob/main/docs/RATIONALE.md">rationale</a> argues both sides.</p></details>
+  <details open><summary>Why does the Linux version need a root helper?</summary><p>Moving a Wi-Fi radio between network namespaces needs that privilege. The helper starts on demand, asks for an administrator password, handles only the captive Wi-Fi radio, and gives the radio back when the session ends. It is still extra privileged code, and the <a href="https://github.com/bearyjd/gatepath/blob/main/docs/RATIONALE.md">rationale</a> argues both sides.</p></details>
   <details><summary>How is this different from captive-browser?</summary><p>captive-browser opens a clean browser that uses the Wi-Fi network's own DNS server. Gatepath also ties the page's traffic to the Wi-Fi itself. On Linux that needs the host helper.</p></details>
-  <details><summary>What does Gatepath send on its own?</summary><p>A connectivity check to a Google address on Android or an Ubuntu address on Linux, and a few extra checks when it diagnoses a problem, including one DNS query to Cloudflare. The <a href="https://github.com/bearyjd/gatepath/blob/main/docs/SECURITY_MODEL.md#what-gatepath-itself-sends">security model lists each one</a>.</p></details>
+  <details><summary>What does Gatepath send on its own?</summary><p>A connectivity check to a Google address on Android or an Ubuntu address on Linux, and a few extra diagnostic checks, which can include one DNS query to Cloudflare. On Android those run each time the app detects a sign-in page; on Linux, only when you ask. The <a href="https://github.com/bearyjd/gatepath/blob/main/docs/SECURITY_MODEL.md#what-gatepath-itself-sends">security model lists each one</a>.</p></details>
   <details><summary>Does it work on GrapheneOS?</summary><p>It worked on the one phone we tested, a Pixel running GrapheneOS.</p></details>
   <details><summary>Does this website track me?</summary><p>The page has no scripts, cookies or outside fonts. It is hosted on GitHub, which handles your request like any web host.</p></details>
 </div></section>
