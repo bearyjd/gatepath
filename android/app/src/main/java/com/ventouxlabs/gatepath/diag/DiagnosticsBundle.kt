@@ -149,7 +149,7 @@ object DiagnosticsBundle {
         appendLine()
 
         appendLine("--- Latest diagnosis ---")
-        val diagText = renderDiagnosis(diagnosis)
+        val diagText = renderDiagnosis(diagnosis, redact)
         appendLine(if (redact) redactDiagnosisText(diagText, entries, evidence) else diagText)
         appendLine()
 
@@ -273,7 +273,10 @@ object DiagnosticsBundle {
         for (value in known) {
             out = out.replace(value, REDACTED)
         }
+        // Last, line by line: MAC addresses, and whatever URL a message quotes,
+        // cut to its origin.
         return out.replace(IPV4, REDACTED).replace(IPV6, REDACTED)
+            .split('\n').joinToString("\n") { LogRedaction.redact(it) }
     }
 
     /**
@@ -314,14 +317,14 @@ object DiagnosticsBundle {
             else -> null
         }
 
-    private fun renderDiagnosis(diagnosis: DiagnosisResult?): String {
+    private fun renderDiagnosis(diagnosis: DiagnosisResult?, redact: Boolean): String {
         if (diagnosis == null) return "(no diagnosis captured)"
         return buildString {
-            appendLine("top_finding: ${renderReport(diagnosis.top)}")
+            appendLine("top_finding: ${renderReport(diagnosis.top, redact)}")
             appendLine("recommended_action: ${renderAction(diagnosis.recommended)}")
             append("all_findings:")
             for (check in diagnosis.checks) {
-                append("\n  - ${check.probeName}: ${renderReport(check.report)}")
+                append("\n  - ${check.probeName}: ${renderReport(check.report, redact)}")
             }
         }
     }
@@ -410,7 +413,7 @@ object DiagnosticsBundle {
         else -> fingerprint
     }
 
-    private fun renderReport(r: DiagnosticReport): String = when (r) {
+    private fun renderReport(r: DiagnosticReport, redact: Boolean): String = when (r) {
         is DiagnosticReport.Healthy ->
             "Healthy"
         is DiagnosticReport.VpnBlocking ->
@@ -430,11 +433,26 @@ object DiagnosticsBundle {
         is DiagnosticReport.NoDnsServers ->
             "NoDnsServers"
         is DiagnosticReport.PortalRedirectLoop ->
-            "PortalRedirectLoop(chain=${r.chain.joinToString(" -> ")})"
+            "PortalRedirectLoop(chain=${renderChain(r.chain, redact)})"
         is DiagnosticReport.ClockSkew ->
             "ClockSkew(skewSeconds=${r.skewSeconds})"
         is DiagnosticReport.Inconclusive ->
             "Inconclusive(errors=${r.probeErrors.joinToString("; ")})"
+    }
+
+    /**
+     * Never the URLs: a portal's carry the MAC address and session token in
+     * their path and query. Origins are enough to follow the loop; with
+     * [redact] each host becomes `hostN`, the same number for the same host.
+     */
+    private fun renderChain(chain: List<String>, redact: Boolean): String {
+        val origins = chain.map { LogRedaction.origin(it) }
+        val hops = if (!redact) origins else {
+            val seen = origins.distinct()
+            origins.map { "${it.substringBefore(':')}://host${seen.indexOf(it) + 1}" }
+        }
+        val repeats = chain.indexOf(chain.lastOrNull())
+        return hops.joinToString(" -> ") + if (repeats in 0 until chain.lastIndex) " (back to hop ${repeats + 1})" else ""
     }
 
     private fun renderAction(a: RecommendedAction): String = when (a) {

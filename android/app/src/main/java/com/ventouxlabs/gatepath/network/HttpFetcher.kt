@@ -56,6 +56,7 @@ class HttpFetcher {
                 connectTimeout = FETCH_CONNECT_TIMEOUT_MS
                 readTimeout = FETCH_READ_TIMEOUT_MS
                 requestMethod = "GET"
+                useGenericUserAgent()
                 if (accept != null) setRequestProperty("Accept", accept)
             }
             try {

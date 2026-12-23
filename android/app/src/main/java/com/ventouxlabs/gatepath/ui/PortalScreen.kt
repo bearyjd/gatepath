@@ -59,6 +59,8 @@ fun PortalScreen(
     // its own "Share evidence".
     timeline: SignInTimeline? = null,
     onExportLog: (() -> Unit)? = null,
+    // The page failed to load and the error panel is up (in-app sign-in only).
+    onLoadFailed: () -> Unit = {},
     // Forwarded to GatepathWebView; see there. Default true: no session to end.
     sessionActive: () -> Boolean = { true },
     modifier: Modifier = Modifier,
@@ -111,7 +113,10 @@ fun PortalScreen(
                 onTlsCertErrorBypassed = onTlsCertErrorBypassed,
                 onCertSummary = onCertSummary,
                 onLoadStarted = { loadError = null },
-                onLoadError = { loadError = it },
+                onLoadError = {
+                    loadError = it
+                    onLoadFailed()
+                },
                 reloadToken = reloadToken,
                 incidentId = incidentId,
                 timeline = timeline,

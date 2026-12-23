@@ -75,6 +75,7 @@ object VpnDetector {
             conn.connectTimeout = TAILSCALE_CONNECT_TIMEOUT_MS
             conn.readTimeout = TAILSCALE_READ_TIMEOUT_MS
             conn.requestMethod = "GET"
+            conn.useGenericUserAgent()
             try {
                 conn.connect()
                 val body = conn.inputStream.use {

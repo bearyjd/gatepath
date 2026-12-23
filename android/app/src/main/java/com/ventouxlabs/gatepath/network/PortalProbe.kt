@@ -91,6 +91,7 @@ class PortalProbe {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
+                useGenericUserAgent()
             }
 
             try {

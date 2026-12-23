@@ -126,6 +126,63 @@ class DiagnosticsBundleTest {
         assertFalse("portal domain must not leak via the diagnosis text", out.contains("portal.example.com"))
     }
 
+    private val portalUrl = "http://login.vendor.example/guest/sid-7f3a?mac=AA-BB-CC-11-22-33&token=s3cr3t"
+
+    /** One of every report type, each text field holding a portal URL and both MAC shapes. */
+    private fun reportsQuotingAPortal(): List<DiagnosticReport> {
+        val text = "failed at $portalUrl for aa:bb:cc:11:22:33"
+        return listOf(
+            DiagnosticReport.Healthy,
+            DiagnosticReport.VpnBlocking(text, isFullTunnel = true, confirmed = true),
+            DiagnosticReport.DnsHijack(text, text, text),
+            DiagnosticReport.PrivateDnsBlocking(text),
+            DiagnosticReport.HttpProxyBlocking(text),
+            DiagnosticReport.SandboxedWebView(1, text),
+            DiagnosticReport.HttpsOnlyCaptive(text),
+            DiagnosticReport.CellularFallback(true),
+            DiagnosticReport.NoDnsServers,
+            DiagnosticReport.PortalRedirectLoop(listOf(portalUrl, "https://other.example/x?token=s3cr3t", portalUrl)),
+            DiagnosticReport.ClockSkew(5),
+            DiagnosticReport.Inconclusive(listOf(text, text)),
+        )
+    }
+
+    @Test
+    fun `no report type leaks a portal url or mac address into a redacted bundle`() {
+        // A type added later must be added above.
+        assertEquals(DiagnosticReport::class.java.permittedOrNestedNames(), reportsQuotingAPortal().map { it.javaClass.simpleName }.toSet())
+        for (report in reportsQuotingAPortal()) {
+            val diagnosis = DiagnosisResult(report, listOf(ProbeCheck("p", report)), RecommendedAction.NoActionAvailable)
+            val out = DiagnosticsBundle.build(meta, listOf(entry()), diagnosis, redact = true).lowercase()
+            for (secret in listOf("aa:bb:cc", "aa-bb-cc", "s3cr3t", "sid-7f3a")) {
+                assertFalse("$secret leaked by ${report.javaClass.simpleName}: $out", secret in out)
+            }
+        }
+    }
+
+    private fun Class<*>.permittedOrNestedNames(): Set<String> =
+        declaredClasses.filter { isAssignableFrom(it) }.map { it.simpleName }.toSet()
+
+    @Test
+    fun `a redirect loop keeps its shape without its urls in both modes`() {
+        val loop = DiagnosticReport.PortalRedirectLoop(listOf(portalUrl, "https://other.example/x?token=s3cr3t", portalUrl))
+        val diagnosis = DiagnosisResult(loop, emptyList(), RecommendedAction.NoActionAvailable)
+        val redacted = DiagnosticsBundle.build(meta, emptyList(), diagnosis, redact = true)
+        assertTrue(redacted, "http://host1 -> https://host2 -> http://host1 (back to hop 1)" in redacted)
+        assertFalse(redacted, "vendor.example" in redacted || "other.example" in redacted)
+        val full = DiagnosticsBundle.build(meta, emptyList(), diagnosis, redact = false)
+        assertTrue(full, "http://login.vendor.example -> https://other.example -> http://login.vendor.example" in full)
+        assertFalse(full, "s3cr3t" in full || "AA-BB" in full)
+    }
+
+    @Test
+    fun `redact masks a mac address and cuts a url in a console message`() {
+        val message = "client AA-BB-CC-11-22-33 aa:bb:cc:11:22:33 at $portalUrl"
+        val out = DiagnosticsBundle.build(meta, emptyList(), diagnosis = null, consoleEntries = listOf(consoleEntry(message)), redact = true)
+        assertTrue(out, "client [mac] [mac] at" in out)
+        assertFalse(out, "s3cr3t" in out || "sid-7f3a" in out)
+    }
+
     @Test
     fun `an unknown portal domain does not scrub that word elsewhere`() {
         val diagnosis = DiagnosisResult(

@@ -107,7 +107,7 @@ fun MainScreen(
                 DiagnosisPanel(diagnosis = diagnosis)
             }
             Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onRunDiagnostics) { Text("Run diagnostics again") }
+            TextButton(onClick = onRunDiagnostics) { Text(if (diagnosis == null) "Run diagnostics" else "Run diagnostics again") }
         }
 
         if (session is PortalSession.Monitoring || session is PortalSession.Detected) {

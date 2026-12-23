@@ -123,10 +123,11 @@ failure `DiagnosisResult` would catch) leaves a trail that can be debugged
 off-device — the file never leaves the device on its own; it is only read
 when the user explicitly shares a diagnostics bundle.
 
-Redaction (default on, same toggle as the rest of the bundle) applies two
+Redaction (default on, same toggle as the rest of the bundle) applies three
 passes to console text: the same known-identifier substitution (SSID,
 gateway IP, portal domain) and IPv4 masking already applied to the diagnosis
-text, plus a generic heuristic that masks long alphanumeric/base64/hex runs
+text, then the sign-in log's own pass (`LogRedaction.redact`), which masks MAC addresses
+and cuts any URL to its scheme and host, plus a generic heuristic that masks long alphanumeric/base64/hex runs
 (≥20 characters) and JWT-shaped strings. The patterns use explicit classes
 (ASCII token characters, `\p{Nd}` digits) rather than `\b`/`\d`, so
 Android's regex engine (ICU, where those are Unicode-aware) masks the same
@@ -160,6 +161,10 @@ bind/fallback error text) is scrubbed by substitution as well, instead of
 depending on that pass. A session-less incident's portal host also reaches
 this set via `IncidentEvidence.portalHost` (from `DnsStrict`, or a `Confined`
 state's portal URL), scrubbed under `--redact` like the rest of it.
+
+A redirect loop in the diagnosis is written as origins only, never full URLs, and with
+redaction on as `host1`, `host2` and so on. In version 1.2.2 and earlier a redacted bundle
+could contain those full URLs, including a MAC address or session token.
 
 The incident-evidence section of the bundle carries one more identifier class
 the passes above don't cover by substitution: a captured TLS certificate's
@@ -246,6 +251,14 @@ requests Gatepath originates on your behalf. Neither kind is the portal page.
 to decide whether a network is captive. Debug builds may retarget it so the e2e harness
 can aim at a mock (`AppModule.resolveProbeUrl`); release builds never do.
 
+On Android a second GET to the same address goes out on the default route when the one over
+the Wi-Fi neither found a portal nor validated, to record whether another path has
+internet. If a portal was found, its host name is also looked up over the Wi-Fi. While a
+network keeps looking captive with no portal found, the check repeats when Android reports
+the network again, but only if something relevant changed (Android's own captive verdict,
+your default network, Private DNS) or after a wait that doubles from 5 s to 5 minutes
+(`ReprobePolicy`). Version 1.2.2 and earlier had no such limit.
+
 On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated
 while the screen is STARTED and its sign-in watcher is armed, which happens only when the
 login page is shown for a network that was classified Confined because the initial probe
@@ -268,9 +281,10 @@ range can trigger it. See
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
 Some probes only read cached or context state; the rest issue network requests.
 
-*Android* (ten probes; four read cached state and send nothing). Runs each time the
-app flags a network as captive-suspected, even if sign-in then opens normally, and never on
-a healthy network. The other six
+*Android* (ten probes; four read cached state and send nothing). Runs when
+the app flags a network as captive but cannot open its sign-in page, when a page opened
+inside the app fails to load, or when you press "Run diagnostics"; never on a healthy
+network. Version 1.2.2 and earlier also ran it each time a sign-in page opened normally. The other six
 issue, at most:
 
 - one GET re-running the connectivity check over the captive Wi-Fi, only when a VPN is up,
@@ -310,6 +324,9 @@ without re-fetching. Beyond that connectivity GET, the four network probes issue
 > already require.** Cloudflare learns your current IP and that you resolved the
 > connectivity-check hostname: in practice, that a device at that address is behind a
 > captive portal right now. No device, user, SSID, or portal identifier is attached.
+> On Android that holds only after version 1.2.2: until then every request Gatepath made
+> itself carried Android's default `User-Agent`, which names the phone model and OS build.
+> They now send the fixed one AOSP's own captive check uses (`GENERIC_USER_AGENT`).
 >
 > It is not Gatepath's only third-party contact — the connectivity probe in §1 above
 > reaches Google's `connectivitycheck.gstatic.com`, as the operating system's own captive

@@ -318,7 +318,22 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
-        runDiagnosticEngine(begun.id, event.network, event.diagnostics)
+        // Not while the sign-in page is about to open: most sign-ins just work,
+        // and the battery tells Cloudflare that this device is behind a portal.
+        // It then waits for a page that fails to load, or for the user to ask.
+        if (state is ConfinementState.Confined) {
+            engineJob?.cancel()
+        } else {
+            runDiagnosticEngine(begun.id, event.network, event.diagnostics)
+        }
+    }
+
+    /** The sign-in page did not load: find out why, once per incident. */
+    fun onPortalLoadFailed() {
+        val id = _sessionIncidentId.value
+        if (id == 0L || id != incidents.currentId) return
+        if (diagnosis.value != null || engineJob?.isActive == true) return
+        rerunDiagnostics()
     }
 
     /**

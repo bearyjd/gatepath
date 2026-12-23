@@ -14,6 +14,11 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Changed
 
+- **Android:** diagnostics, which can send one DNS query to Cloudflare, no longer run
+  on every sign-in. They run when a page can't be opened or fails to load, or when
+  you ask.
+- **Android:** a network that looks captive but shows no sign-in page is checked less and
+  less often instead of on every signal change.
 - **Android:** when a VPN blocks sign-in, Gatepath now tells you to exclude it in
   your VPN app instead of pausing the VPN, and names the "Block connections
   without VPN" setting. Diagnostics now recheck the Wi-Fi when a VPN is up, and
@@ -24,6 +29,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Fixed
 
+- **Android:** a redacted diagnostics file could contain full sign-in page addresses,
+  including your MAC address or a session token, after a redirect loop. MAC addresses
+  and page addresses in error and console messages are now hidden too.
+- **Android:** Gatepath's own requests no longer name your phone model and Android build.
 - **Android:** sign-ins opened from the system's "Sign in to network"
   notification now close after 10 minutes and are recorded in the audit log, like
   sign-ins started inside the app. A page still in use at 10 minutes closes too,
