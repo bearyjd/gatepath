@@ -86,9 +86,12 @@ internal fun buildWebViewClient(
     timeline: () -> SignInTimeline?,
 ): WebViewClient = object : WebViewClient() {
 
+    private val mainFrame = MainFrameTracker()
+
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         Log.d(TAG, "Page started: ${url.urlForLog()}")
         timeline()?.record("Page started: ${LogRedaction.origin(url)}")
+        mainFrame.started(url)
         // A non-blank page on a stopped screen, or without a held pin, is
         // stopped and blanked here (PinLifecycle.onPageStarted) and must not
         // clear the BIND_REFUSED panel. Otherwise a new main-frame load is
@@ -181,14 +184,18 @@ internal fun buildWebViewClient(
             timeline()?.record("Certificate refused for $errorHost (primaryError=${error.primaryError})")
             // cancel() fires no onReceivedError, so without this the refusal
             // is exactly the silent white screen this whole flow exists to
-            // stop — just with a different cause.
-            onLoadError(
-                PortalLoadError(
-                    kind = PortalLoadErrorKind.CERT_REJECTED,
-                    host = errorHost,
-                    technicalDetail = "primaryError=${error.primaryError}",
-                ),
-            )
+            // stop — just with a different cause. Only for the page itself:
+            // over an embedded image or script the panel would cover a page
+            // that works.
+            if (mainFrame.isMainFrame(error.url)) {
+                onLoadError(
+                    PortalLoadError(
+                        kind = PortalLoadErrorKind.CERT_REJECTED,
+                        host = errorHost,
+                        technicalDetail = "primaryError=${error.primaryError}",
+                    ),
+                )
+            }
         }
     }
 
@@ -196,6 +203,7 @@ internal fun buildWebViewClient(
         view: WebView,
         request: WebResourceRequest,
     ): Boolean {
+        if (request.isForMainFrame) mainFrame.requested(request.url.toString())
         val requestHost = runCatching { request.url.host ?: "" }.getOrDefault("")
         val isSameOrigin = WebViewHostMatching.isSameOriginHost(requestHost, portalHost)
         // Cisco Meraki, UniFi, Cisco ISE, and several other captive
@@ -234,6 +242,7 @@ internal fun buildWebViewClient(
         // queues a re-check on the main thread; a refused main-frame load is
         // remembered so that re-check blanks its synthetic 503.
         val requestUrl = runCatching { request.url.toString() }.getOrNull()
+        if (request.isForMainFrame) mainFrame.requested(requestUrl)
         if (!pin.requestAllowed(requestUrl)) {
             Log.d(TAG, "Refusing ${request.url.forLog()}: Wi-Fi pin not held (fails closed)")
             pin.requestRefused(mainFrame = request.isForMainFrame)

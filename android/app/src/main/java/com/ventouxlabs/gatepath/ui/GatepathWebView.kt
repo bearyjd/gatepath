@@ -8,8 +8,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.ContextThemeWrapper
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebStorage
@@ -218,6 +220,15 @@ fun GatepathWebView(
             // only the level + line number, which is enough to know "the page
             // logged an error at line 42" without revealing what it said.
             webChromeClient = object : WebChromeClient() {
+                // "Leave this page?" is always answered yes, with no dialog.
+                // Blanking is a navigation like any other, so a page could
+                // otherwise veto it and stay alive after the Wi-Fi pin is
+                // released, on whatever route the phone uses next.
+                override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                    result.confirm()
+                    return true
+                }
+
                 override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                     val level = when (msg.messageLevel()) {
                         ConsoleMessage.MessageLevel.ERROR -> Log.ERROR
@@ -258,6 +269,20 @@ fun GatepathWebView(
     // unit-tested. This only adapts the WebView, the main Handler and the
     // reporting to it.
     val handler = remember(webView) { Handler(Looper.getMainLooper()) }
+    // Started here, before anything can load: see WipeBeforeLoad.
+    val wipeBeforeLoad = remember(webView) {
+        WipeBeforeLoad { webView.loadUrl(it) }.also { clearPortalSessionState(webView, handler, it) }
+    }
+    // First effect, so disposed last: after the page is blanked and its lease
+    // closed below. Destroying it ends a page whose blank has not committed
+    // yet, and the second wipe takes whatever it wrote after the first.
+    DisposableEffect(webView) {
+        onDispose {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+            clearPortalStores()
+        }
+    }
     val pin = remember(webView, handler) {
         fun bindRefused(detail: String) = loadError(
             PortalLoadError(kind = PortalLoadErrorKind.BIND_REFUSED, host = currentPortalHost, technicalDetail = detail),
@@ -269,15 +294,20 @@ fun GatepathWebView(
                 // runs with the pin held, so the page may run.
                 override fun load(url: String) {
                     webView.resumeTimers()
-                    webView.loadUrl(url)
+                    wipeBeforeLoad.load(url)
                 }
 
                 override fun loadBlank(blankUrl: String) {
+                    wipeBeforeLoad.cancel()
                     webView.stopLoading()
                     webView.loadUrl(blankUrl)
                 }
 
-                override fun stopLoading() = webView.stopLoading()
+                override fun stopLoading() {
+                    wipeBeforeLoad.cancel()
+                    webView.stopLoading()
+                }
+
                 override fun pauseTimers() = webView.pauseTimers()
                 override fun resumeTimers() = webView.resumeTimers()
             },
@@ -376,7 +406,7 @@ fun GatepathWebView(
             try {
                 pin.detachNetwork()
             } finally {
-                clearPortalSessionState(webView)
+                clearPortalSessionState(webView, handler, wipeBeforeLoad)
                 flushConsoleCapture(context, consoleCapture)
             }
         }
@@ -433,7 +463,7 @@ fun GatepathWebView(
         // DOM storage first — same as the network-change path — rather than
         // letting the old portal's session state bleed into the new one.
         if (url != pin.lastLoadedUrl) {
-            clearPortalSessionState(webView)
+            clearPortalSessionState(webView, handler, wipeBeforeLoad)
             // Flush the outgoing page's messages before clearing the buffer for
             // the new one, and reset offsetMs's baseline — otherwise the next
             // flush would mix two pages' messages, and the new page's offsets
@@ -495,13 +525,27 @@ private fun flushConsoleCapture(context: Context, buffer: ConsoleCaptureBuffer) 
  * by the captive page), DOM storage (sessionStorage / localStorage), cache,
  * history, and saved form data. Shared by the network-dispose path and the
  * same-network URL-change path — either one means "this portal session is
- * over," so neither should let the previous page's state bleed forward.
+ * over," so neither should let the previous page's state bleed forward. Also
+ * run before the first load, for a process killed before it could dispose.
+ *
+ * Loads wait in [gate] until the cookies are gone, for [WIPE_DEADLINE_MS] at
+ * most: a callback that never comes must not leave the user on a blank page.
  */
-private fun clearPortalSessionState(webView: WebView) {
+private fun clearPortalSessionState(webView: WebView, handler: Handler, gate: WipeBeforeLoad) {
     webView.clearCache(true)
     webView.clearHistory()
-    CookieManager.getInstance().removeAllCookies(null)
-    CookieManager.getInstance().flush()
     webView.clearFormData()
+    val wiped = gate.wipeStarted()
+    handler.postDelayed(wiped, WIPE_DEADLINE_MS)
+    clearPortalStores(wiped)
+}
+
+/** The stores every WebView in the process shares. [onCookiesGone] runs on the main thread. */
+private fun clearPortalStores(onCookiesGone: () -> Unit = {}) {
+    val cookies = CookieManager.getInstance()
+    cookies.removeAllCookies { onCookiesGone() }
+    cookies.flush()
     WebStorage.getInstance().deleteAllData()
 }
+
+private const val WIPE_DEADLINE_MS = 2_000L

@@ -619,15 +619,19 @@ class MainViewModel @Inject constructor(
         // validated or lost network is conditional on that network still being
         // the suspected one, so reading incidents.confinement.value here would
         // not reliably report "unconfined" for precisely the confined sessions.
-        val entry = sessionAuditEntry(
-            session = finalState,
-            vpn = VpnDetector.detect(),
-            confined = sessionIncidentState.value.wasConfined,
-        )
-
-        viewModelScope.launch {
-            AuditLog.append(entry)
+        val confined = sessionIncidentState.value.wasConfined
+        // Not tied to viewModelScope, which is already cancelled when this runs
+        // from onCleared. No Tailscale request: it is slow enough to lose the
+        // entry if the process dies, and it never worked here (it was made on
+        // the main thread, which Android refuses).
+        AuditLog.appendDetached {
+            sessionAuditEntry(finalState, VpnDetector.detect(askTailscale = false), confined)
         }
+    }
+
+    /** The app was closed with the sign-in page open: end the session, so it is logged. */
+    override fun onCleared() {
+        if (_session.value is PortalSession.Active) onDismiss()
     }
 
     /** Keeps the Compose-visible id in lockstep with the pure lifecycle state. */
