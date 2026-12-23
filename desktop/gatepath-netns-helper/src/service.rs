@@ -135,9 +135,10 @@ pub struct GatepathHelperService<N: NetnsOps, A: Authorizer, C: CaptiveStateChec
     /// Lock order: this before `active`. Never taken by setup, and never held
     /// across the polkit check, which can wait on a person for minutes.
     teardown_lock: Mutex<()>,
-    /// Number of the current session, bumped under `active` when setup
-    /// succeeds. Callbacks carry the number of the session they belong to, so
-    /// a late one cannot tear down the next session.
+    /// Number of the latest session, bumped under `active` before setup
+    /// installs its watch, so a refused setup uses one up too. Callbacks and
+    /// teardown calls carry the number of the session they belong to, so a
+    /// late one cannot tear down the next session.
     generation: AtomicU64,
     /// Phase 5b.7: bus name of the sender that opened the active session.
     /// `LaunchPortal` refuses callers whose sender doesn't match this —
@@ -417,7 +418,7 @@ impl<
         //    netns past UI crashes, which 5b.6 exists to prevent.
         //    That includes a UI that died during the slow steps above. The
         //    callback needs `active`, held here, so it waits for setup to end.
-        let generation = self.generation.load(Ordering::SeqCst) + 1;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let weak: Weak<Self> = Arc::downgrade(self);
         let sender_for_cb = sender.to_string();
         let cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
@@ -438,7 +439,6 @@ impl<
             }
         };
 
-        self.generation.store(generation, Ordering::SeqCst);
         *active = Some(request.interface_name.clone());
         *self
             .active_sender
@@ -463,6 +463,15 @@ impl<
     }
 
     fn teardown_captive_inner(&self, sender: &str) -> TeardownCaptiveResponse {
+        // The session this call is about. The prompt below can stay open while
+        // that one ends and another starts, which an old answer must not end.
+        let requested = {
+            let active = self.active.lock().expect("active mutex poisoned");
+            active
+                .is_some()
+                .then(|| self.generation.load(Ordering::SeqCst))
+        };
+
         if let Err(err) = self.auth.check(ACTION_TEARDOWN_CAPTIVE, sender) {
             tracing::error!(error = %err, "teardown auth check failed");
             // Same policy as setup: a denial is reported as such; only a
@@ -486,7 +495,7 @@ impl<
         // so a failed teardown still has them to fall back on.
         let session = {
             let active = self.active.lock().expect("active mutex poisoned");
-            if active.is_none() {
+            if active.is_none() || !requested.is_some_and(|g| self.is_current(g)) {
                 return TeardownCaptiveResponse::NotActive;
             }
             // Only the session owner may tear it down (same rule as
@@ -543,10 +552,11 @@ impl<
             .expect("backstop mutex poisoned") = None;
     }
 
-    /// Teardown without a caller: no PolicyKit check, and state is cleared
-    /// even if the kernel refuses, because nobody is left to retry. A no-op if
-    /// the session is already gone or, with `generation` given, if another
-    /// session has started since. Audited as `audit_sender`.
+    /// Teardown without a caller: no PolicyKit check. A no-op if the session
+    /// is already gone or, with `generation` given, if another session has
+    /// started since. If the kernel refuses, the session is kept, so the
+    /// owner, the owner leaving the bus or a helper restart can try again.
+    /// Audited as `audit_sender`.
     fn force_teardown(&self, generation: Option<u64>, audit_sender: &str) {
         let _one_at_a_time = self.teardown_lock.lock().expect("teardown lock poisoned");
         let session = {
@@ -562,7 +572,9 @@ impl<
         // Stop wpa_supplicant/DHCP without holding `active` (DESK-002).
         drop(session);
         let result = self.ops.destroy_netns(NETNS_NAME);
-        self.clear_session();
+        if result.is_ok() {
+            self.clear_session();
+        }
 
         let decision = match &result {
             Ok(()) => AuditDecision::Success,

@@ -27,7 +27,9 @@ use crate::backstop::{BackstopTimer, FakeBackstop, StdThreadBackstop};
 use crate::caller_uid::FakeCallerUidLookup;
 use crate::connectivity::FakeNetnsConnectivity;
 use crate::mac::MacAddr;
-use crate::name_watch::{FakeNameWatcher, LinuxNameWatcher, NameWatcher};
+use crate::name_watch::{
+    DisconnectCallback, FakeNameWatcher, LinuxNameWatcher, NameWatcher, WatchError, WatchGuard,
+};
 use crate::netns::{FakeNetnsOps, NetnsError, NetnsOps};
 use crate::network_manager::FakeCaptiveCheck;
 use crate::service::{BackstopConfig, Deps, GatepathHelperService};
@@ -280,6 +282,75 @@ fn a_prompt_answered_after_the_backstop_neither_hangs_nor_blocks_it() {
 }
 
 #[test]
+fn a_prompt_answered_late_does_not_end_the_next_session() {
+    let (tx, rx) = mpsc::channel();
+    let f = real_timer(Prompt {
+        teardown_answer: Mutex::new(Some(rx)),
+    });
+    f.must_set_up(OWNER);
+    f.window_exits(f.launch(OWNER));
+    let svc = Arc::clone(&f.svc);
+    let (done_tx, done) = mpsc::channel();
+    thread::spawn(move || done_tx.send(svc.teardown_captive(OWNER)));
+    eventually("the backstop teardown", || !f.auto_teardowns().is_empty());
+
+    f.must_set_up(OWNER);
+    tx.send(true).unwrap();
+    assert_eq!(
+        done.recv_timeout(DEADLINE),
+        Ok(TeardownCaptiveResponse::NotActive)
+    );
+    assert!(!f.wifi_is_back(), "the new session must stay up");
+}
+
+/// Keeps every callback for the test to run whenever it likes, even after its
+/// guard is gone, like a watch thread that had already taken it.
+#[derive(Default)]
+struct LateWatcher {
+    callbacks: Mutex<Vec<DisconnectCallback>>,
+    refuse_next: AtomicBool,
+}
+
+impl NameWatcher for LateWatcher {
+    fn watch(&self, _: &str, callback: DisconnectCallback) -> Result<WatchGuard, WatchError> {
+        self.callbacks.lock().unwrap().push(callback);
+        if self.refuse_next.swap(false, Ordering::SeqCst) {
+            return Err(WatchError::AlreadyGone);
+        }
+        Ok(WatchGuard::new(Box::new(|| {})))
+    }
+}
+
+#[test]
+fn a_late_disconnect_does_not_end_the_next_session() {
+    // The first setup either ran and ended, or was refused by the watch.
+    for refused in [false, true] {
+        let watcher = Arc::new(LateWatcher::default());
+        let f = Fixture::new(
+            Arc::clone(&watcher),
+            Box::new(StdThreadBackstop::new()),
+            Prompt::default(),
+            OWNER,
+        );
+        watcher.refuse_next.store(refused, Ordering::SeqCst);
+        if refused {
+            assert!(matches!(
+                f.setup(OWNER),
+                SetupCaptiveResponse::Refused { .. }
+            ));
+        } else {
+            f.must_set_up(OWNER);
+            assert_eq!(f.teardown(OWNER), TeardownCaptiveResponse::Success);
+        }
+        f.must_set_up(OWNER);
+        let late = watcher.callbacks.lock().unwrap().remove(0);
+        within("the late disconnect", late);
+        assert!(!f.wifi_is_back(), "refused: {refused}");
+        assert!(f.auto_teardowns().is_empty());
+    }
+}
+
+#[test]
 fn overlapping_teardowns_destroy_the_namespace_once() {
     let watcher = Arc::new(FakeNameWatcher::new());
     let f = Fixture::new(
@@ -318,6 +389,27 @@ fn a_failed_teardown_keeps_the_watch_as_a_fallback() {
         watcher.fire_disconnect(OWNER);
     });
     assert!(f.wifi_is_back());
+}
+
+#[test]
+fn a_failed_backstop_can_be_retried_by_the_app_or_by_a_restart() {
+    for restart in [false, true] {
+        let f = real_timer(Prompt::default());
+        f.must_set_up(OWNER);
+        f.ops.0.fail_destroy.store(true, Ordering::SeqCst);
+        f.window_exits(f.launch(OWNER));
+        eventually("the failed backstop", || !f.auto_teardowns().is_empty());
+        assert!(!f.wifi_is_back());
+
+        f.ops.0.fail_destroy.store(false, Ordering::SeqCst);
+        if restart {
+            let svc = Arc::clone(&f.svc);
+            within("the shutdown teardown", move || svc.shutdown_teardown());
+        } else {
+            assert_eq!(f.teardown(OWNER), TeardownCaptiveResponse::Success);
+        }
+        assert!(f.wifi_is_back(), "restart: {restart}");
+    }
 }
 
 #[test]
