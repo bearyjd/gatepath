@@ -5,6 +5,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BoundCaptiveProbeTest {
@@ -21,7 +22,11 @@ class BoundCaptiveProbeTest {
     }
 
     @Test
-    fun `a probe that never answers gives null within the engine's budget`() = runBlocking {
+    fun `gives up before the engine does, so the vpn verdict is kept`() =
+        assertTrue(BOUND_RECHECK_TIMEOUT_MS < PER_PROBE_BUDGET_MS)
+
+    @Test
+    fun `a probe that never answers gives null`() = runBlocking {
         assertNull(boundCaptiveProbe(this, "wifi", "http://check.test") { _, _ -> awaitCancellation() }())
     }
 }

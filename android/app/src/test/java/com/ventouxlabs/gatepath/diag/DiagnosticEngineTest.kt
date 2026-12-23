@@ -209,9 +209,12 @@ class DiagnosticEngineTest {
         assertEquals(maybe, alone.top)
         val text = (alone.recommended as RecommendedAction.UserAction).instruction
         assertTrue(text, text.contains("may be blocking") && text.contains("exclude", ignoreCase = true))
-        assertTrue(text, !text.contains("Block connections without VPN"))
+        assertTrue(text, text.contains("If it already is, turn off \"Block connections without VPN\""))
 
-        val dns = DiagnosticReport.NoDnsServers
-        assertEquals(dns, DiagnosticEngine(listOf(probe("vpn", maybe), probe("dns", dns))).run(noopCtx).top)
+        // The nearest neighbours in the ranking, one on each side.
+        val clock = DiagnosticReport.ClockSkew(skewSeconds = 7_200)
+        assertEquals(clock, DiagnosticEngine(listOf(probe("vpn", maybe), probe("clock", clock))).run(noopCtx).top)
+        val cellular = DiagnosticReport.CellularFallback(cellularValidated = true)
+        assertEquals(maybe, DiagnosticEngine(listOf(probe("cell", cellular), probe("vpn", maybe))).run(noopCtx).top)
     }
 }

@@ -1,11 +1,15 @@
 package com.ventouxlabs.gatepath.diag
 
+import com.ventouxlabs.gatepath.network.PortalProbe
 import com.ventouxlabs.gatepath.network.ProbeErrorReason
 import com.ventouxlabs.gatepath.network.ProbeResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 class VpnProbeTest {
 
@@ -65,6 +69,24 @@ class VpnProbeTest {
         (unclear.map(::refused) + null).forEach { result ->
             val report = verdict(result)
             assertTrue("$result", report is DiagnosticReport.VpnBlocking && !report.confirmed)
+        }
+    }
+
+    @Test
+    fun `an unusable http answer got past the vpn, through the real probe`() = runBlocking {
+        listOf("511 Network Authentication Required", "403 Forbidden", "302 Found").forEach { status ->
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+                val answering = thread {
+                    server.accept().use { socket ->
+                        val request = socket.getInputStream().bufferedReader()
+                        while (!request.readLine().isNullOrEmpty()) Unit
+                        socket.getOutputStream().write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                }
+                val result = PortalProbe().probe(testUrl = "http://127.0.0.1:${server.localPort}/generate_204")
+                answering.join()
+                assertTrue("$status: $result", verdict(result) is DiagnosticReport.Inconclusive)
+            }
         }
     }
 

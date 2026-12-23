@@ -296,7 +296,8 @@ without re-fetching. Beyond that connectivity GET, the four network probes issue
 
 **Routing — diagnostic requests are not bound to the captive network, with one
 exception.** `VpnProbe`'s GET is bound to the captive Wi-Fi, so it travels outside the VPN
-when Gatepath is excluded from it, and Android refuses it when it is not. Unlike the portal
+when Gatepath is excluded from it. When it is not, Android normally refuses the connection,
+though the name lookup before it can go to the VPN's DNS servers instead. Unlike the portal
 WebView and the connectivity probe, the rest of the battery issues its requests on the
 device's **default route**. This is causal, not incidental: the battery only runs after the
 bound path has already failed, and part of its job is to test whether the *unbound* path

@@ -15,9 +15,10 @@ import com.ventouxlabs.gatepath.network.ProbeResult
  * changed, after the incident was classified. The verdict uses the same typed
  * reasons as [com.ventouxlabs.gatepath.network.classify]:
  *
- *  - any answer over the Wi-Fi: Healthy
+ *  - a portal or a validated check over the Wi-Fi: Healthy
  *  - EPERM (VPN covers Gatepath) or EACCES (lockdown): VpnBlocking, confirmed
- *  - connection refused by the other end: Inconclusive, since it reached the Wi-Fi
+ *  - connection refused by the other end, or an unusable HTTP answer:
+ *    Inconclusive, since the check reached the Wi-Fi
  *  - anything else, or no answer in time: VpnBlocking, unconfirmed. A VPN can
  *    cause this without a refusal: netd sends a covered app's lookups to the
  *    VPN's DNS servers, which are unreachable while the tunnel is down.
@@ -40,8 +41,8 @@ class VpnProbe : DiagnosticProbe {
             is ProbeResult.Error -> when (result.reason) {
                 ProbeErrorReason.PERMISSION_DENIED, ProbeErrorReason.ACCESS_BLOCKED ->
                     blocking(ctx, interfaceName, confirmed = true)
-                ProbeErrorReason.CONNECTION_REFUSED -> DiagnosticReport.Inconclusive(
-                    listOf("vpn: $interfaceName is up, but the Wi-Fi check got past it and was refused by the network"),
+                ProbeErrorReason.CONNECTION_REFUSED, ProbeErrorReason.UNUSABLE_RESPONSE -> DiagnosticReport.Inconclusive(
+                    listOf("vpn: $interfaceName is up, but the Wi-Fi check got past it (${result.reason})"),
                 )
                 ProbeErrorReason.UNREACHABLE, ProbeErrorReason.TIMEOUT, ProbeErrorReason.OTHER ->
                     blocking(ctx, interfaceName, confirmed = false)

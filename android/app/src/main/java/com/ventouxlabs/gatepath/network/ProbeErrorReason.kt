@@ -31,6 +31,12 @@ enum class ProbeErrorReason {
     /** Connect or read timed out (errno ETIMEDOUT, or [java.net.SocketTimeoutException]). */
     TIMEOUT,
 
+    /**
+     * The other end answered with HTTP the probe cannot use (an error status, or
+     * a redirect to nowhere). The request did get out over the probed network.
+     */
+    UNUSABLE_RESPONSE,
+
     /** Anything else, including a failure this device's platform cannot classify further. */
     OTHER,
 }

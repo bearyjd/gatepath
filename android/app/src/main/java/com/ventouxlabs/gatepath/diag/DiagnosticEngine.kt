@@ -21,6 +21,9 @@ data class DiagnosisResult(
     val recommended: RecommendedAction,
 )
 
+/** How long the engine waits for one probe before calling it inconclusive. */
+internal const val PER_PROBE_BUDGET_MS = 2_000L
+
 /**
  * Orchestrator. Runs a battery of [DiagnosticProbe]s in parallel under a
  * total wall-clock budget (D3, confirmed 2026-05-08: 5s total, 2s per probe),
@@ -38,7 +41,7 @@ data class DiagnosisResult(
 class DiagnosticEngine(
     private val probes: List<DiagnosticProbe>,
     private val totalBudgetMs: Long = 5_000,
-    private val perProbeBudgetMs: Long = 2_000,
+    private val perProbeBudgetMs: Long = PER_PROBE_BUDGET_MS,
 ) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -103,7 +106,8 @@ class DiagnosticEngine(
                     "If it is still blocked, turn off \"Block connections without VPN\", sign in, then turn it back on."
             } else {
                 "Your VPN (${report.interfaceName}) may be blocking captive sign-in. " +
-                    "If Gatepath is not excluded in your VPN app yet, exclude it and run diagnostics again."
+                    "If Gatepath is not excluded in your VPN app yet, exclude it and reconnect to this Wi-Fi. " +
+                    "If it already is, turn off \"Block connections without VPN\", sign in, then turn it back on."
             },
         )
         is DiagnosticReport.PrivateDnsBlocking -> RecommendedAction.UserAction(

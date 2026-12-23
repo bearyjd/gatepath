@@ -175,6 +175,7 @@ class DiagnosticsBundleTest {
         val out = DiagnosticsBundle.build(meta, entries = emptyList(), diagnosis = diagnosis, redact = false)
 
         assertTrue(out.contains("VpnBlocking"))
+        assertTrue(out.contains("confirmed=true"))
         assertTrue(out.contains("tun0"))
         assertTrue(out.contains("Pause your VPN"))
     }
