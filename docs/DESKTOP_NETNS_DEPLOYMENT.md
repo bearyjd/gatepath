@@ -385,15 +385,35 @@ systemctl reload dbus         # load the system-bus policy
 #   systemctl start gatepath-netns-helper.service
 ```
 
-Persist the merge across reboots with `systemctl enable systemd-sysext`. Remove
-with `rm /var/lib/extensions/gatepath-netns-helper.raw && systemd-sysext refresh`.
+Persist the merge across reboots with `systemctl enable systemd-sysext`.
+
+Remove it, as root:
+
+```bash
+systemctl stop gatepath-netns-helper.service   # a running helper would outlive the unmerge
+rm /var/lib/extensions/gatepath-netns-helper.raw
+systemd-sysext refresh       # unmerge the files from /usr
+systemctl daemon-reload      # forget the unit
+systemctl reload dbus        # forget the bus policy and activation entry
+```
+
+`/var/lib/gatepath` (the audit log) and `/etc/logrotate.d/gatepath-netns-helper`
+were created outside the image, so they stay after removal.
 
 If install or sign-in misbehaves, see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)
 — the preconditions checklist, the refusal-reason table, and
 `packaging/collect-diagnostics.sh` for a support bundle.
 
-> **Not yet wired:** a real `systemd-sysext merge` + helper-start smoke test on a
-> privileged host (the self-hosted hwsim runner is the natural place). CI today
-> builds and structurally validates the image but does not merge it. Published
-> images carry detached cosign provenance. Signing for verified-sysext remains
-> future work. [Release artifact verification](RELEASING.md#4-verify-release-provenance-cosign)
+> **What CI checks:** the `build-sysext` job runs `packaging/smoke-sysext.sh` on
+> a GitHub-hosted Ubuntu runner: the install commands above, a D-Bus-activated
+> helper start, a comparison of the live interface with
+> `docs/netns_helper_dbus_contract.json`, then the removal commands.
+> `packaging/prove-sysext-smoke-fails.sh` checks that broken images fail it.
+>
+> **Not covered:** an immutable/atomic distro (Bazzite, Fedora Atomic), SELinux
+> enforcement, PolicyKit authorisation, any `SetupCaptive` call, and persistence
+> across a reboot.
+>
+> Published images carry detached cosign provenance. Signing for verified-sysext
+> remains future work.
+> [Release artifact verification](RELEASING.md#4-verify-release-provenance-cosign)

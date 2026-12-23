@@ -6,11 +6,15 @@ on:
     paths:
       - 'desktop/**'
       - 'mockportal/**'
+      - 'docs/netns_helper_dbus_contract.json'
+      - 'docs/DESKTOP_NETNS_DEPLOYMENT.md'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
       - 'mockportal/**'
+      - 'docs/netns_helper_dbus_contract.json'
+      - 'docs/DESKTOP_NETNS_DEPLOYMENT.md'
       - '.github/workflows/desktop.yml'
 
 jobs:
@@ -255,9 +259,9 @@ jobs:
     # Assembles the helper into a systemd-sysext image (squashfs .raw) — the
     # primary deployment path for immutable/atomic distros (Bazzite, Fedora
     # Atomic), where the helper's /usr-only files overlay a read-only /usr.
-    # Builds + structurally validates the image and uploads it as an artifact.
-    # (A real `systemd-sysext merge` smoke-test needs a privileged host; see
-    # docs/DESKTOP_NETNS_DEPLOYMENT.md.)
+    # Builds + structurally validates the image, uploads it as an artifact, then
+    # really merges it into the runner's /usr and starts the helper (the runner
+    # is a throwaway VM with systemd and passwordless sudo).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -278,6 +282,10 @@ jobs:
           name: gatepath-netns-helper-sysext
           path: desktop/gatepath-netns-helper/dist/gatepath-netns-helper.raw
           if-no-files-found: error
+      - name: Merge the sysext, start the helper, remove it
+        run: sudo --preserve-env=GITHUB_ACTIONS desktop/gatepath-netns-helper/packaging/smoke-sysext.sh desktop/gatepath-netns-helper/dist/gatepath-netns-helper.raw
+      - name: Negative control — the smoke test must fail on broken images
+        run: sudo --preserve-env=GITHUB_ACTIONS desktop/gatepath-netns-helper/packaging/prove-sysext-smoke-fails.sh desktop/gatepath-netns-helper/dist/gatepath-netns-helper.raw
 
   build-rpm:
     name: build RPM (gatepath-netns-helper)
@@ -306,6 +314,8 @@ jobs:
           echo "built: $rpm"
           files=$(rpm -qlp "$rpm")
           echo "$files"
+          # Not `echo "$files" | grep -q`: grep exits at the first match, echo can
+          # then die of SIGPIPE, and pipefail reports a present file as missing.
           for want in \
             /usr/bin/gatepath \
             /usr/share/applications/com.ventouxlabs.Gatepath.desktop \
@@ -318,10 +328,10 @@ jobs:
             /usr/share/dbus-1/system-services/com.ventouxlabs.Gatepath.NetNsHelper.service \
             /usr/share/polkit-1/actions/com.ventouxlabs.Gatepath.NetNsHelper.policy \
             /etc/logrotate.d/gatepath-netns-helper ; do
-            echo "$files" | grep -qx "$want" || { echo "::error::RPM missing $want"; exit 1; }
+            grep -qx "$want" <<<"$files" || { echo "::error::RPM missing $want"; exit 1; }
           done
           for module in gatepath/__main__.py gatepath/portal_webview_runner.py gatepath/ui/diagnosis_panel.py; do
-            echo "$files" | grep -q "/site-packages/$module$" || { echo "::error::RPM missing $module"; exit 1; }
+            grep -q "/site-packages/$module$" <<<"$files" || { echo "::error::RPM missing $module"; exit 1; }
           done
       - name: Install RPM and smoke-test host runtime
         # Resolve strong dependencies only: the installed app and runner must

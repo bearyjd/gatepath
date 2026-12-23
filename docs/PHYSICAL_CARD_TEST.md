@@ -167,7 +167,8 @@ command -v iw wpa_supplicant ip systemd-run dhclient   # DHCP client: dhclient i
 ```
 
 Record which install option you used. The RPM and sysext are not equivalent
-(sysext is unsigned and was never merge-tested in CI; see DEPLOYMENT section 6).
+(the sysext is unsigned; CI merge-tests it only on a GitHub-hosted Ubuntu runner,
+not on an atomic distro; see DEPLOYMENT section 6).
 
 ---
 

@@ -84,6 +84,8 @@ supported — open SSIDs only.
 - `build-sysext.sh` / `validate-sysext.sh`: helper, runner wrapper, D-Bus/PolicyKit
   config and tmpfiles.d in a `.raw` extension; host Python app/runtime required
   separately.
+- `smoke-sysext.sh` / `check-introspection.py` / `prove-sysext-smoke-fails.sh`:
+  CI-only real merge, D-Bus activation, contract check and removal of that image.
 - `release.yml` publishes cosign-signed sysext and Flatpak bundles on `v*` tags;
   RPM build/install coverage is CI validation, not an RPM release-publishing job.
 Physical-card/open captive AP validation is still pending (#45).
