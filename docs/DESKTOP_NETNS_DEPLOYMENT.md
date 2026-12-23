@@ -379,7 +379,7 @@ The image holds only the helper. Without these on the host, isolated sign-in fai
 and Gatepath can open the page on the normal route without isolation:
 
 - `iw`, `wpa_supplicant`, `iproute` and the ISC `dhclient` (`dhcp-client` on Fedora,
-  which does not install it by default)
+  which may not install it by default)
 - The `gatepath` Python package, visible to `/usr/bin/python3`
 - PyGObject, `dasbus` 1.7 or later, GTK 4, libadwaita and WebKitGTK 6.0
 - NetworkManager, systemd and polkit

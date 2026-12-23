@@ -74,7 +74,9 @@ session**.
   was opened, not that Android asked for it, and such an app can add entries.
 - **Known gaps:** on desktop, closing an isolated session can wait for an
   administrator prompt, and some sessions are missed by the audit log or logged
-  with zero counts. See [BLOCKERS.md](BLOCKERS.md).
+  with zero counts. On Android, a sign-in started inside the app has no entry if the app
+  is closed while the page is open. In version 1.2.2 and earlier, sign-ins opened from
+  the notification have no time limit and no entry. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
 
@@ -782,8 +784,8 @@ only in debug builds and is stripped from release, like every other
     (for example the offer is dropped before the window sees it) does it fall back
     to its 5-minute safety expiry.
 - **Audit field `vpn_warning_shown`:** `AUDIT_LOG_SCHEMA.md` defines it on desktop as
-  `true` only if the VPN warning banner was actually shown, and not on the
-  netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
+  `true` if the VPN warning was set on the main window, which the user sees after the
+  page closes, and not on the netns-helper path. The NM consent prompt mentions the VPN but is not that warning,
   so a session opened from an accepted NM prompt on the helper path records
   `vpn_warning_shown=false`, consistent with every other helper-path session. The
   fact that the session was NM-triggered is not recorded in the audit entry.

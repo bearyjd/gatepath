@@ -72,6 +72,9 @@ and then.
 - **Helper only, for hosts that already have the rest:** `gatepath-netns-helper.raw` is
   the helper as a systemd sysext for x86-64. The host itself must already have
   [everything it needs](docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have).
+  The version 1.2.2 image has a known bug: a sign-in page address can make it send your
+  username or home folder path to the portal. An RPM built from the current source has
+  the fix.
 - **Without isolation:** `gatepath.flatpak` (x86-64) is the app alone, on your normal
   network route. Install it with `flatpak install --user ./gatepath.flatpak` and start it
   with `flatpak run com.ventouxlabs.Gatepath`. It is allowed to use the helper if the host has it and its
@@ -114,8 +117,11 @@ Every release file is signed with cosign:
   instead.
 - **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
   radio belongs to the compartment until you finish. The helper is a small
-  system service that runs as root. It asks for an administrator password to start, and may ask again to give the Wi-Fi back. The
-  10-minute limit may not take effect until you answer.
+  system service that runs as root. It asks for an administrator
+  password to start, and usually again to give the Wi-Fi back. **Answer that second
+  prompt within 30 seconds of closing the page.** If you cancel it or answer late, a
+  [known bug](docs/BLOCKERS.md#open) can leave the computer without Wi-Fi until you
+  restart it. At the 10-minute limit the page stays open until you answer.
 - **On desktop without the helper,** the page uses the normal route. An active
   VPN can stop it loading or hide the portal from Gatepath. With the helper,
   Gatepath can still offer to sign in behind a VPN, but we have not confirmed that
