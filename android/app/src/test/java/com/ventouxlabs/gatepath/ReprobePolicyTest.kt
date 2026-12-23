@@ -45,6 +45,30 @@ class ReprobePolicyTest {
     }
 
     @Test
+    fun `a report refused by the wait gets one retry, when the wait is over`() {
+        val run = policy.begin("wifi", "a")!!
+        assertNull("running", policy.retryIn("wifi"))
+        policy.finished(run, settled = false)
+        now += 2_000
+        assertFalse(probe("a"))
+        assertEquals(3_000L, policy.retryIn("wifi"))
+        assertNull("already planned", policy.retryIn("wifi"))
+        now += 3_000
+        policy.retryDue("wifi")
+        assertTrue(probe("a"))
+        assertEquals("the next wait is longer", 10_000L, policy.retryIn("wifi"))
+    }
+
+    @Test
+    fun `nothing is retried once settled or forgotten`() {
+        assertTrue(probe(settled = true))
+        assertNull(policy.retryIn("wifi"))
+        policy.forget("wifi")
+        assertNull(policy.retryIn("wifi"))
+        policy.retryDue("wifi")
+    }
+
+    @Test
     fun `a settled network is left alone until it is forgotten`() {
         assertTrue(probe(settled = true))
         now += ReprobePolicy.MAX_WAIT_MS * 10

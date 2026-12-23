@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val TAG = "GatepathMonitor"
@@ -126,7 +127,22 @@ class CaptivePortalMonitor(
         val lastCaps = java.util.concurrent.ConcurrentHashMap<Network, Pair<Boolean, Boolean>>()
 
         fun probeAndEmit(network: Network, caps: NetworkCapabilities) {
-            val run = reprobe.begin(network, reprobeState(network, caps)) ?: return
+            val run = reprobe.begin(network, reprobeState(network, caps))
+            if (run == null) {
+                val waitMs = reprobe.retryIn(network) ?: return
+                ioScope.launch {
+                    delay(waitMs)
+                    reprobe.retryDue(network)
+                    // Null once the network is gone.
+                    val now = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: return@launch
+                    if (now.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !now.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    ) {
+                        probeAndEmit(network, now)
+                    }
+                }
+                return
+            }
             ioScope.launch {
                 Log.d(TAG, "Probing network $network (bind path)")
                 val bindResult = processBinding.borrow(network) {

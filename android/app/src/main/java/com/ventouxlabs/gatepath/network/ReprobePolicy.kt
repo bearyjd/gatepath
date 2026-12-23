@@ -3,13 +3,13 @@ package com.ventouxlabs.gatepath.network
 /**
  * Decides when a network that looks captive may be probed again.
  *
- * Android reports a Wi-Fi's capabilities again whenever its signal changes, and
- * a probe that finds no portal leaves the question open. Probing on every
+ * Android can report a Wi-Fi's capabilities again many times, for example as its
+ * signal level changes, and a probe that finds no portal leaves the question open. Probing on every
  * report would send requests to Google for as long as such a network stays
  * connected. So a repeat needs a reason: a different [state] (what the caller
  * thinks could change the answer), or a wait that doubles from [FIRST_WAIT_MS]
- * to [MAX_WAIT_MS]. A wait only allows a probe at the next report; it does not
- * schedule one.
+ * to [MAX_WAIT_MS]. A report refused only because of the wait is not lost, since
+ * a phone lying still may send no other: [retryIn] says when to try again.
  *
  * Any thread.
  */
@@ -21,6 +21,7 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
         internal var settled = false
         internal var waitMs = 0L
         internal var finishedAt = 0L
+        internal var retryPlanned = false
     }
 
     private val entries = HashMap<N, Entry>()
@@ -39,6 +40,24 @@ class ReprobePolicy<N : Any>(private val clock: () -> Long) {
         entry.state = state
         entry.running = true
         return entry
+    }
+
+    /**
+     * After [begin] refused: how long until it would allow a probe, or null if
+     * there is nothing to wait for or a retry is already planned. The caller
+     * must call [retryDue] when that time is up, and then [begin].
+     */
+    @Synchronized
+    fun retryIn(network: N): Long? {
+        val entry = entries[network] ?: return null
+        if (entry.running || entry.settled || entry.retryPlanned) return null
+        entry.retryPlanned = true
+        return (entry.finishedAt + entry.waitMs - clock()).coerceAtLeast(1)
+    }
+
+    @Synchronized
+    fun retryDue(network: N) {
+        entries[network]?.retryPlanned = false
     }
 
     /** [settled]: the probe answered the question, so nothing is left to repeat it for. */

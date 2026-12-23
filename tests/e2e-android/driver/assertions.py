@@ -50,6 +50,11 @@ Buckets, all hard-fail. Which run depends on `--vpn-mode`:
                          checks (covering never validates anything, and its
                          audit log — see B above — is always empty, so there
                          is no PII in the picture to prove was scrubbed).
+  H.  Diagnostics on request — a sign-in page that opens starts no
+                         diagnostics (excluding), because they can send a DNS
+                         query to Cloudflare and the README, store text and
+                         website say they don't. In covering mode, where the
+                         page can't open, the bundle must hold a diagnosis.
 
 Exit 0 only if every check passes. Mirrors tests/e2e-docker/driver/assertions.py
 in tone, layout, and exit semantics.
@@ -767,6 +772,36 @@ def check_diagnostics_bundle(
         ok("bundle.no_body_evidence", "no body-derived fields")
 
 
+# MainViewModel's log lines. test_assertions.py checks that the source still has them.
+LOG_CONFINEMENT = "Confinement on "
+LOG_DIAGNOSTICS_STARTED = "Running diagnostics on "
+
+
+def check_diagnostics_on_request(
+    logcat: str, bundle: str, mode: str, failures: list[str]
+) -> None:
+    """H. See the module docstring.
+
+    Excluding mode looks for the line logged when a run STARTS: this sign-in
+    finishes in about 3 s and cancels a run before its result is logged. It
+    also requires the line logged just before, or an empty log would pass.
+    Covering mode uses the bundle, because that log can lose its beginning.
+    """
+    if mode == "covering":
+        if "top_finding: " in bundle:
+            ok("diagnostics.ran", "a page that can't open was diagnosed")
+        else:
+            fail("diagnostics.ran", "no diagnosis in the bundle", failures)
+        return
+    lines = [line for line in logcat.splitlines() if "GatepathVM" in line]
+    if not any(LOG_CONFINEMENT in line and "confined" in line for line in lines):
+        fail("diagnostics.log", "no 'Confinement on … confined' line in logcat", failures)
+    elif any(LOG_DIAGNOSTICS_STARTED in line for line in lines):
+        fail("diagnostics.on_request", "diagnostics ran during a normal sign-in", failures)
+    else:
+        ok("diagnostics.on_request", "none ran during a normal sign-in")
+
+
 def _summarise(data: dict[str, Any]) -> str:
     parts = []
     for k, v in data.items():
@@ -913,6 +948,7 @@ def main(argv: list[str]) -> int:
     uri_path = root / "bundle-uri.txt"
     uri_text = uri_path.read_text(errors="replace") if uri_path.exists() else ""
     check_diagnostics_bundle(bundle_text, audit_entries, uri_text, mode, failures)
+    check_diagnostics_on_request(logcat_text, bundle_text, mode, failures)
 
     if failures:
         print(f"\n{len(failures)} failure(s):", file=sys.stderr)

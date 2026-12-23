@@ -212,11 +212,24 @@ class DiagnosticsBundleTest {
     fun `redact masks a mac address without separators, in json, or after an escape`() {
         for (message in listOf(
             "{\"mac\":\"aabbccddeeff\",\"x\":1}", "client_mac=aabbccddeeff", "clientMac: AABBCCDDEEFF",
-            "joined aabbccddeeff", "/login/aabbccddeeff?t=1", "client%20aa:bb:cc:dd:ee:ff", "client%20aabbccddeeff",
+            "joined aabbccddeeff", "client aabb-ccdd-eeff x", "/guest/aabb-ccdd-eeff", "aabbcc-ddeeff", "aa_bb_cc_dd_ee_ff",
+            "/login/aabbccddeeff?t=1", "client%20aa:bb:cc:dd:ee:ff", "client%20aabbccddeeff",
         )) {
             val out = redactedConsole(message).lowercase()
-            assertFalse("$message: $out", "aabbccddeeff" in out || "bb:cc" in out)
+            assertFalse("$message: $out", "aabbccddeeff" in out.filter { it.isLetterOrDigit() })
         }
+    }
+
+    @Test
+    fun `redact cuts a whole url, whatever it contains`() {
+        for (message in listOf(
+            "Location: http://p.example/g?x=(tok-9)&t=s3cr3t", "http://p.example/g/John's/s3cr3t",
+            "{\"u\":\"http:\\/\\/p.example\\/g\\/s3cr3t\"}", "/g?x=(a)&t=s3cr3t", "http://p.example#(a)s3cr3t",
+        )) {
+            assertFalse(message, "s3cr3t" in redactedConsole(message))
+        }
+        val kept = redactedConsole("loading http://p.example/a then \"http://q.example:8080/b\" failed")
+        assertTrue(kept, "loading http://p.example then \"http://q.example:8080\" failed" in kept)
     }
 
     @Test

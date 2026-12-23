@@ -225,13 +225,15 @@ object DiagnosticsBundle {
 
     /**
      * MAC addresses [LogRedaction] leaves alone: any run of exactly 12 hex
-     * digits (in JSON, or after a key such as `client_mac=`), and one right
+     * digits (in JSON, or after a key such as `client_mac=`), groups of four or
+     * six (`aabb-ccdd-eeff`, `aabbcc-ddeeff`), underscores, and one right
      * after an escape such as `%20`. It can hide an ordinary 12-digit id, which
      * a file the user is told is redacted can afford.
      */
     private val MAC_LOOSE = Regex(
         """(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{2}))""" +
-            """(?:[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{12})(?![0-9A-Za-z])""",
+            """(?:[0-9A-Fa-f]{2}(?:[:_-][0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{4}(?:[._-][0-9A-Fa-f]{4}){2}|""" +
+            """[0-9A-Fa-f]{6}[_-][0-9A-Fa-f]{6}|[0-9A-Fa-f]{12})(?![0-9A-Za-z])""",
     )
 
     /**
@@ -278,7 +280,42 @@ object DiagnosticsBundle {
 
     /** Line by line: MAC addresses, and whatever URL a message quotes, cut to its origin. */
     private fun maskAddresses(text: String): String =
-        text.split('\n').joinToString("\n") { LogRedaction.redact(it).replace(MAC_LOOSE, "[mac]") }
+        text.split('\n').joinToString("\n") { LogRedaction.redact(cutUrls(it)).replace(MAC_LOOSE, "[mac]") }
+
+    /**
+     * Drops everything after the host of each URL, and every other query or
+     * fragment, up to a space, a double quote or an angle bracket.
+     * [LogRedaction] also stops at quotes and parentheses, which a URL may
+     * contain, and does not know the `http:\/\/` that JSON encoders write.
+     */
+    private fun cutUrls(line: String): String {
+        val text = line.replace("\\/", "/")
+        val out = StringBuilder(text.length)
+        var inHost = false
+        var cutting = false
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isWhitespace() || c == '"' || c == '<' || c == '>') {
+                inHost = false
+                cutting = false
+            } else if (cutting) {
+                i++
+                continue
+            } else if (!inHost && text.startsWith("://", i)) {
+                out.append("://")
+                inHost = true
+                i += 3
+                continue
+            } else if (c == '?' || c == '#' || (inHost && c in "/'()")) {
+                cutting = true
+                continue
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString()
+    }
 
     /** The named identifiers and bare IP literals of [redactDiagnosisText]. */
     private fun maskKnown(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence?): String {

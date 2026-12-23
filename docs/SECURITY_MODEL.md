@@ -230,8 +230,7 @@ Like the console capture, this is best-effort: the redaction is pattern-
 and parser-based, and the timeline lives in memory only (one per network,
 continued while active within 30 minutes, lost if the process dies). Known gaps in the backstop, which in this log only the probe's error text reaches unreduced
 (every URL at a call site goes through `origin` first). In a redacted diagnostics bundle the
-console, diagnosis and evidence text reaches it unreduced too, but there any separate run of
-12 hex digits is masked, and so is a MAC after an escape: a MAC or
+console, diagnosis and evidence text reaches it unreduced too, but there `cutUrls` first drops the rest of a URL up to a space or double quote, and `MAC_LOOSE` also masks a MAC in groups of four or six, with underscores, without separators or after an escape. A MAC written with spaces is not masked in either: a MAC or
 IP whose own characters are percent-encoded, or that directly follows an
 escape left encoded (`%20`); a bare 12-hex MAC after other key names
 (`client_mac=`); lookalike separators (fullwidth colons, `%u003A`); an
@@ -255,10 +254,7 @@ can aim at a mock (`AppModule.resolveProbeUrl`); release builds never do.
 
 On Android a second GET to the same address goes out on the default route when the one over
 the Wi-Fi neither found a portal nor validated, to record whether another path has
-internet. If a portal was found, its host name is also looked up over the Wi-Fi. While a
-network keeps looking captive with no portal found, the check repeats when Android reports
-the network again, but only if something relevant changed (Android's own captive verdict,
-your default network, Private DNS) or after a wait that doubles from 5 s to 1 minute
+internet. If a portal was found, its host name is also looked up over the Wi-Fi. While a network keeps looking captive with no portal found, the check repeats when Android reports the network again: at once if something relevant changed (Android's own captive verdict, your default network, Private DNS), otherwise after a wait that doubles from 5 s to 1 minute
 (`ReprobePolicy`). Version 1.2.2 and earlier had no such limit.
 
 On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated

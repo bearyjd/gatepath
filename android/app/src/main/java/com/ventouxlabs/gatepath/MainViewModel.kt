@@ -363,6 +363,8 @@ class MainViewModel @Inject constructor(
      */
     private fun runDiagnosticEngine(id: Long, network: Network, diagnostics: NetworkDiagnostics) {
         engineJob?.cancel()
+        // The emulator test fails if this appears during a normal sign-in.
+        Log.i(TAG, "Running diagnostics on $network")
         engineJob = viewModelScope.launch {
             val ctx = ProbeContext(
                 networkId = diagnostics.networkId,

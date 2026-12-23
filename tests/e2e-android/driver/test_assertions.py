@@ -8,6 +8,7 @@ out with "import file mismatch" before running anything.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import assertions
 
@@ -409,6 +410,39 @@ def test_vpn_silent_while_tunnelled_fails_on_leak():
     assert any("LEAK" in f for f in failures)
 
 
+# ── Diagnostics on request ────────────────────────────────────────────────
+
+VM_CONFINED = "\nI GatepathVM: Confinement on 102: confined\n"
+VM_RUNNING = "I GatepathVM: Running diagnostics on 102\n"
+
+
+def _on_request(logcat="", bundle="", mode="excluding"):
+    failures: list[str] = []
+    assertions.check_diagnostics_on_request(logcat, bundle, mode, failures)
+    return failures
+
+
+def test_a_normal_sign_in_must_not_start_diagnostics():
+    assert _on_request(VM_CONFINED) == []
+    assert any("on_request" in f for f in _on_request(VM_CONFINED + VM_RUNNING))
+    assert any("diagnostics.log" in f for f in _on_request(""))
+
+
+def test_a_page_that_cannot_open_must_be_diagnosed():
+    assert _on_request(bundle="top_finding: X\n", mode="covering") == []
+    assert _on_request(bundle="(no diagnosis captured)\n", mode="covering")
+
+
+def test_the_app_still_logs_the_lines_this_check_reads():
+    source = Path(__file__).resolve().parents[3] / (
+        "android/app/src/main/java/com/ventouxlabs/gatepath/MainViewModel.kt"
+    )
+    text = source.read_text()
+    assert 'TAG = "GatepathVM"' in text
+    for line in (assertions.LOG_CONFINEMENT, assertions.LOG_DIAGNOSTICS_STARTED):
+        assert f'Log.i(TAG, "{line}$' in text
+
+
 # ── main() routing, end to end (fix round 1) ──────────────────────────────
 #
 # Every check above is unit-tested in isolation, but nothing exercised
@@ -462,7 +496,7 @@ def test_main_routes_excluding_mode_end_to_end(tmp_path):
     (tmp_path / "vpn-sink.jsonl").write_text(
         json.dumps({"dst": "10.0.2.2", "port": 18080, "proto": "TCP", "t": 1.0}) + "\n"
     )
-    (tmp_path / "logcat.txt").write_text(LOGCAT_ALLOWED_DNS_FAILED)
+    (tmp_path / "logcat.txt").write_text(LOGCAT_ALLOWED_DNS_FAILED + VM_CONFINED)
     (tmp_path / "diagnostics-bundle.txt").write_text(GOOD_BUNDLE)
     (tmp_path / "bundle-uri.txt").write_text(GOOD_URI)
 
@@ -489,6 +523,7 @@ def test_main_routes_covering_mode_end_to_end(tmp_path):
     (tmp_path / "logcat.txt").write_text("")
     (tmp_path / "diagnostics-bundle.txt").write_text(
         "=== Gatepath diagnostics ===\n"
+        "top_finding: VpnBlocking(interface=tun0)\n"
         "confinement: tunnelled\n"
         "(no incident evidence captured)\n"
     )
@@ -518,6 +553,7 @@ def test_main_covering_mode_fails_on_sentinel_leak(tmp_path):
     (tmp_path / "logcat.txt").write_text("")
     (tmp_path / "diagnostics-bundle.txt").write_text(
         "=== Gatepath diagnostics ===\n"
+        "top_finding: VpnBlocking(interface=tun0)\n"
         "confinement: tunnelled\n"
         "(no incident evidence captured)\n"
     )
