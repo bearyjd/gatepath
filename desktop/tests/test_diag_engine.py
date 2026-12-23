@@ -67,6 +67,12 @@ def test_top_finding_is_the_highest_ranked_report() -> None:
     assert result.recommended.action_id == ActionId.PAUSE_VPN
 
 
+def test_vpn_advice_offers_isolation_before_pausing_the_vpn() -> None:
+    probe = StubProbe("vpn", VpnBlocking(interface_name="tun0", is_full_tunnel=True))
+    text = DiagnosticEngine([probe]).run(NOOP_CTX).recommended.instruction
+    assert text.index("select Open") < text.index("host helper") < text.index("pause")
+
+
 def test_no_dns_outranks_http_proxy() -> None:
     engine = DiagnosticEngine(
         [

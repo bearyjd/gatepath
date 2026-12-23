@@ -4,12 +4,12 @@ import com.ventouxlabs.gatepath.network.ProbeResult
 
 /**
  * Re-runs the active HTTP connectivity probe via [ProbeContext.activeProbe]
- * (which is bound to the captive [android.net.Network]) and reports whether
+ * (which uses the default route, not the captive Wi-Fi) and reports whether
  * the path is now usable.
  *
  * Engine is invoked from a `CaptiveIncident` event — meaning the monitoring
  * layer already ran its bind and userspace probes on this network. This
- * probe runs a fresh bind probe inside the diagnostic battery so:
+ * probe runs a fresh default-route probe inside the diagnostic battery so:
  *   - if state has cleared (transient race), we surface Healthy
  *   - if the probe still errors, we carry the raw message into [DiagnosticReport.Inconclusive]
  *     so the user (or developer reading audit logs) can see what's failing

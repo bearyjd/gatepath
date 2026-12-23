@@ -139,10 +139,13 @@ class PortalProbe {
                                 ),
                             )
                         } else {
-                            ProbeResult.Error("Redirect with no usable http(s) Location header (code=$code)")
+                            ProbeResult.Error(
+                                "Redirect with no usable http(s) Location header (code=$code)",
+                                ProbeErrorReason.UNUSABLE_RESPONSE,
+                            )
                         }
                     }
-                    else -> ProbeResult.Error("Unexpected HTTP status: $code")
+                    else -> ProbeResult.Error("Unexpected HTTP status: $code", ProbeErrorReason.UNUSABLE_RESPONSE)
                 }
             } finally {
                 conn.disconnect()

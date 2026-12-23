@@ -25,6 +25,7 @@ class ClockSkewProbeTest {
             else HttpFetchResult(302, "http://portal.test/portal", dateHeaderMs, null, null)
         },
         nowEpochMillis = { nowMs },
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

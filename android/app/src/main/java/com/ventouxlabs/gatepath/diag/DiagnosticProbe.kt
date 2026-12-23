@@ -9,11 +9,10 @@ package com.ventouxlabs.gatepath.diag
  * (confirmed 2026-05-08) the engine enforces the per-probe deadline via
  * `withTimeout`; probes that genuinely need longer should be split.
  *
- * Active probes (those that touch the network) MUST go through
- * [ProbeContext.activeProbe] rather than calling out directly — that callable
- * carries the bound captive [android.net.Network], and routing through it is
- * what keeps Gatepath's traffic on the captive interface instead of leaking
- * via the default route.
+ * Active probes (those that touch the network) MUST go through a callable on
+ * [ProbeContext] rather than calling out directly, because each one has a
+ * documented route: [ProbeContext.activeProbe] and [ProbeContext.httpFetch] use
+ * the default route, [ProbeContext.boundProbe] is bound to the captive Wi-Fi.
  */
 interface DiagnosticProbe {
 

@@ -64,6 +64,30 @@ logger = logging.getLogger(__name__)
 # never a bind target — so a stable placeholder is correct here.
 _DEFAULT_ROUTE_LABEL = "(default route)"
 
+#: Shown while no portal is open. It must not suggest pausing the VPN: avoiding
+#: that is what Gatepath is for.
+MONITORING_TEXT = (
+    "Gatepath opens a sign-in window when it detects a captive portal.\n\n"
+    "If you use a VPN, the page may not load without the Gatepath host helper."
+)
+
+
+def vpn_fallback_text(vpn_labels: list[str]) -> str:
+    """Banner text for a portal opened without isolation while a VPN is up.
+
+    The helper may be missing, unreachable or have refused, so the text must
+    hold for all three. The banner is on the monitoring view, which the user
+    sees again after the page closes, so it must not say "this page" either.
+    Adw.Banner cuts text off after three lines, so keep it short.
+    """
+    vpn = vpn_labels[0] if vpn_labels else "unknown interface"
+    if len(vpn_labels) > 1:
+        vpn += f" and {len(vpn_labels) - 1} more"
+    return (
+        f"Sign-in is not isolated, so your VPN ({vpn}) may block it. Isolation "
+        "needs the host helper and an open network. Last resort: pause the VPN, "
+        "rejoin the Wi-Fi, sign in, resume the VPN."
+    )
 
 
 def resolve_interface_name(lookup: Optional[CaptiveInterfaceLookup]) -> str:
@@ -279,11 +303,7 @@ try:
 
             status_page = Adw.StatusPage()
             status_page.set_title("Monitoring for Captive Portal")
-            status_page.set_description(
-                "Gatepath will open a secure window when a captive portal is detected.\n\n"
-                "Note: If a full-tunnel VPN is active, the portal page may not load.\n"
-                "Consider pausing your VPN before connecting to this network."
-            )
+            status_page.set_description(MONITORING_TEXT)
             status_page.set_icon_name("network-wireless-symbolic")
             # Let the panel below claim vertical space once it appears.
             status_page.set_vexpand(False)
@@ -374,11 +394,7 @@ try:
             if instruction:
                 message = instruction
             else:
-                joined = ", ".join(vpn_labels) if vpn_labels else "unknown interface"
-                message = (
-                    f"A VPN ({joined}) may block captive sign-in. "
-                    "Pause it, sign in, then re-enable."
-                )
+                message = vpn_fallback_text(vpn_labels)
             self._vpn_banner.set_title(GLib.markup_escape_text(message))
             self._vpn_banner.set_revealed(True)
 

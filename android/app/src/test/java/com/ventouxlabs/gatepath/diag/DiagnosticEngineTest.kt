@@ -22,6 +22,7 @@ class DiagnosticEngineTest {
         vpnInterfaces = emptyList(),
         isTailscaleFullTunnel = false,
         dnsServerCount = 1,
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 
@@ -53,7 +54,7 @@ class DiagnosticEngineTest {
         val engine = DiagnosticEngine(
             probes = listOf(
                 probe("dns", DiagnosticReport.PrivateDnsBlocking("dns.example")),
-                probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true)),
+                probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true, confirmed = true)),
                 probe("proxy", DiagnosticReport.HttpProxyBlocking("proxy:3128")),
                 probe("ok", DiagnosticReport.Healthy),
             ),
@@ -66,6 +67,17 @@ class DiagnosticEngineTest {
             (result.recommended as RecommendedAction.UserAction).id,
         )
         assertEquals(4, result.checks.size)
+    }
+
+    @Test
+    fun `vpn advice is to exclude Gatepath, not to pause the vpn`() = runBlocking {
+        val engine = DiagnosticEngine(
+            probes = listOf(probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true, confirmed = true))),
+        )
+        val action = engine.run(noopCtx).recommended as RecommendedAction.UserAction
+        assertTrue(action.instruction.contains("Exclude Gatepath"))
+        assertTrue(action.instruction.contains("Block connections without VPN"))
+        assertTrue(!action.instruction.contains("pause", ignoreCase = true))
     }
 
     @Test
@@ -124,7 +136,7 @@ class DiagnosticEngineTest {
     fun `checks carry the emitting probe's name in probe-list order`() = runBlocking {
         val engine = DiagnosticEngine(
             probes = listOf(
-                probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true)),
+                probe("vpn", DiagnosticReport.VpnBlocking("tun0", isFullTunnel = true, confirmed = true)),
                 probe("ok", DiagnosticReport.Healthy),
             ),
         )
@@ -188,5 +200,21 @@ class DiagnosticEngineTest {
             RecommendedAction.Ids.OPEN_DATE_TIME_SETTINGS,
             (result.recommended as RecommendedAction.UserAction).id,
         )
+    }
+
+    @Test
+    fun `an unconfirmed vpn is hedged and yields to a specific cause`() = runBlocking {
+        val maybe = DiagnosticReport.VpnBlocking("tun0", isFullTunnel = false, confirmed = false)
+        val alone = DiagnosticEngine(listOf(probe("vpn", maybe), probe("http", DiagnosticReport.Inconclusive(listOf("x"))))).run(noopCtx)
+        assertEquals(maybe, alone.top)
+        val text = (alone.recommended as RecommendedAction.UserAction).instruction
+        assertTrue(text, text.contains("may be blocking") && text.contains("exclude", ignoreCase = true))
+        assertTrue(text, text.contains("If it already is, turn off \"Block connections without VPN\""))
+
+        // The nearest neighbours in the ranking, one on each side.
+        val clock = DiagnosticReport.ClockSkew(skewSeconds = 7_200)
+        assertEquals(clock, DiagnosticEngine(listOf(probe("vpn", maybe), probe("clock", clock))).run(noopCtx).top)
+        val cellular = DiagnosticReport.CellularFallback(cellularValidated = true)
+        assertEquals(maybe, DiagnosticEngine(listOf(probe("cell", cellular), probe("vpn", maybe))).run(noopCtx).top)
     }
 }
