@@ -163,8 +163,9 @@ ships). Because the transient unit inherits no session environment, the helper
 forwards the user's display identifiers (`WAYLAND_DISPLAY`/`DISPLAY`/`XAUTHORITY`,
 plus UID-derived `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`) to it via
 `--setenv` (DESK-004). The unit's filesystem is read-only except `/tmp`,
-`/run/user/<uid>`, `/dev` and its own `/run/gatepath-portal-<uuid>`, which holds caches
-and is deleted when the unit stops; a custom runner can write nowhere else.
+`/run/user/<uid>`, `/dev`, anything mounted later, and `/run/gatepath-portal-cache`: a
+private tmpfs for caches, capped at 64 MiB and gone when the unit stops. A custom
+runner must not expect to write anywhere else.
 The `gatepath` Python package **and** host
 GTK4/libadwaita/WebKitGTK + PyGObject must therefore be present on the host (they
 are not reachable from inside the Flatpak sandbox), and the host graphical
