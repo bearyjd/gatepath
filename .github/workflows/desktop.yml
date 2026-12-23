@@ -179,6 +179,38 @@ jobs:
           GATEPATH_DBUSMOCK_PYTHON: /usr/bin/python3
         run: cargo test --test nm_wire -- --include-ignored
 
+  portal-confinement:
+    name: portal WebView unit confinement (real systemd)
+    # Runs the helper's real spawner as root under this VM's systemd and checks
+    # from outside what the portal unit managed to write. The unit tests only pin
+    # the systemd-run arguments. The accounts and the VM are thrown away.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop/gatepath-netns-helper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Build the test (not as root)
+        run: cargo test --test portal_unit_confinement --no-run
+      - name: Create one account in /home and one outside it
+        # Each kind of home catches the loss of a property the other misses.
+        run: |
+          sudo useradd --create-home gp-home
+          sudo useradd --create-home --home-dir /srv/gp-srv gp-srv
+          sudo loginctl enable-linger gp-home gp-srv
+          # enable-linger returns early; this waits until /run/user/<uid> is up.
+          sudo systemctl start "user@$(id -u gp-home)" "user@$(id -u gp-srv)"
+      - name: Run it as root
+        # cargo stays unprivileged and runs only the test binary through sudo.
+        # --include-ignored, not --ignored, so dropping the attribute can't leave
+        # this step running nothing. There is no skip path.
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env GATEPATH_CONFINEMENT_TEST_USERS=gp-home,gp-srv
+        run: |
+          systemctl --version
+          cargo test --test portal_unit_confinement -- --include-ignored --nocapture
+
   cargo-audit:
     name: cargo audit (gatepath-netns-helper)
     runs-on: ubuntu-latest

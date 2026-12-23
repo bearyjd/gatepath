@@ -51,6 +51,7 @@ Runs as root; PolicyKit-authorized on every D-Bus method.
 |------|------|
 | `service.rs` | Core orchestration — `GatepathHelperService` |
 | `spawn.rs` | Privileged exec into the netns (webview, wpa_supplicant, DHCP); portal-URL + display-env validators |
+| `portal_confinement.rs` | Read-only filesystem for the portal WebView's unit, with a fixed list of writable exceptions |
 | `connectivity.rs` | In-netns re-association + DHCP reacquire (was BLOCKER-DESK-002) |
 | `netns.rs` | Named-netns create/teardown, PHY move via `iw` (was BLOCKER-DESK-001) |
 | `network_manager.rs` | NM D-Bus integration — captive re-checks |
