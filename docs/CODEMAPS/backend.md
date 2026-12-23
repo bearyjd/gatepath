@@ -28,6 +28,7 @@ with `dbus_service.rs` via a separate source-parsing guard (`test_netns_client.p
 | `portal_launcher.py` | `PortalLauncher` — detection → `window.open_portal`, GTK-loop marshalled, re-entrancy guarded |
 | `portal_probe.py` | HTTP captive-check probe |
 | `netns_client.py` | D-Bus proxy to the Rust helper; `SetupResult`/`TeardownResult`/`LaunchPortalResult` + `RefusalReason` |
+| `helper_reachability.py` | `HelperReachability` — is the helper's bus name owned or activatable; gates each NM-triggered offer |
 | `portal_webview.py` / `portal_webview_runner.py` | WebKitGTK view, run inside the isolated netns |
 | `vpn_detector.py` | `detect_vpn_interfaces()` — VPN-vs-full-tunnel classification |
 | `desktop_isolation.py` | Isolation backend abstraction (`docs/ISOLATION_BACKENDS.md`) |
@@ -51,6 +52,7 @@ Runs as root; PolicyKit-authorized on every D-Bus method.
 |------|------|
 | `service.rs` | Core orchestration — `GatepathHelperService` |
 | `spawn.rs` | Privileged exec into the netns (webview, wpa_supplicant, DHCP); portal-URL + display-env validators |
+| `portal_confinement.rs` | Read-only filesystem for the portal WebView's unit, with a fixed list of writable exceptions |
 | `connectivity.rs` | In-netns re-association + DHCP reacquire (was BLOCKER-DESK-002) |
 | `netns.rs` | Named-netns create/teardown, PHY move via `iw` (was BLOCKER-DESK-001) |
 | `network_manager.rs` | NM D-Bus integration — captive re-checks |

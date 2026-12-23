@@ -334,6 +334,7 @@ def with_nm_portal_fallback(
     fallback_url: str,
     gate: Optional[NMRetriggerGate] = None,
     *,
+    helper_reachable: Callable[[], bool],
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
 ) -> Callable[[], "Optional[str | NMTriggered]"]:
@@ -349,7 +350,9 @@ def with_nm_portal_fallback(
     Checks run cheapest first so nothing touches D-Bus needlessly: a live
     session (noted on the gate for its cooldown), then a VPN (*vpn_active*,
     default ``detect_vpn_interfaces``; without one the probe is trustworthy
-    and the NM trigger must not widen detection), then the NM lookup. A probe
+    and the NM trigger must not widen detection), then the NM lookup, then, for
+    a captive reading, *helper_reachable* (blocking; an offer without a helper
+    could only be refused, so none is made). A probe
     URL always wins and suppresses the interface so NM's stale PORTAL does not
     offer a second window afterwards.
     """
@@ -372,7 +375,8 @@ def with_nm_portal_fallback(
             if reading.state is CaptiveState.CAPTIVE and reading.interface:
                 gate.suppress(reading.interface)
             return url
-        offer = gate.observe_offer(reading)
+        may_offer = reading.state is CaptiveState.CAPTIVE and helper_reachable()
+        offer = gate.observe_offer(reading, may_offer=may_offer)
         if offer is None:
             return None
         logger.info("NM flags %s captive while the probe found no portal", offer[0])
@@ -575,6 +579,7 @@ def start_nm_monitor(
     is_session_active: Callable[[], bool] = lambda: False,
     vpn_active: Optional[Callable[[], bool]] = None,
     on_nm_triggered: Optional[Callable[[NMTriggered], None]] = None,
+    helper_reachable: Optional[Callable[[], bool]] = None,
 ) -> "Monitor | NMSignalMonitor":
     """Start a captive-portal monitor, preferring the event-driven NM path.
 
@@ -608,6 +613,8 @@ def start_nm_monitor(
     """
     if captive_lookup is not None and on_nm_triggered is None:
         raise ValueError("captive_lookup requires an on_nm_triggered callback")
+    if captive_lookup is not None and helper_reachable is None:
+        raise ValueError("captive_lookup requires a helper_reachable check")
     factory = signals_factory or DbusNMConnectivitySignals
 
     def route(item: "str | NMTriggered") -> None:
@@ -623,7 +630,7 @@ def start_nm_monitor(
     from gatepath.portal_probe import CONNECTIVITY_CHECK_URL  # noqa: PLC0415
 
     probe_fn = _make_probe_fn(probe_url)
-    if captive_lookup is not None:
+    if captive_lookup is not None and helper_reachable is not None:
         probe_fn = with_nm_portal_fallback(
             probe_fn,
             captive_lookup,
@@ -631,6 +638,7 @@ def start_nm_monitor(
             gate,
             is_session_active=is_session_active,
             vpn_active=vpn_active,
+            helper_reachable=helper_reachable,
         )
 
     try:

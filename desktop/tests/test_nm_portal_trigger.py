@@ -52,26 +52,36 @@ class _Lookup(CaptiveInterfaceLookup):
 
 def test_probe_url_wins_over_the_nm_fallback() -> None:
     fn = with_nm_portal_fallback(
-        lambda: "http://portal.example/login", _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN
+        lambda: "http://portal.example/login", _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN,
+        helper_reachable=lambda: True,
     )
 
     assert fn() == "http://portal.example/login"
 
 
 def test_probe_none_and_nm_portal_returns_check_url() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN,
+        helper_reachable=lambda: True,
+    )
 
     assert _url(fn()) == CHECK_URL
 
 
 def test_probe_none_and_nm_not_captive_returns_none() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup(None), CHECK_URL, vpn_active=_VPN)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup(None), CHECK_URL, vpn_active=_VPN,
+        helper_reachable=lambda: True,
+    )
 
     assert fn() is None
 
 
 def test_lookup_failure_is_swallowed() -> None:
-    fn = with_nm_portal_fallback(lambda: None, _Lookup(raises=True), CHECK_URL, vpn_active=_VPN)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup(raises=True), CHECK_URL, vpn_active=_VPN,
+        helper_reachable=lambda: True,
+    )
 
     assert fn() is None
 
@@ -80,7 +90,10 @@ def test_probe_exception_still_propagates_to_monitor() -> None:
     def boom() -> Optional[str]:
         raise RuntimeError("probe blew up")
 
-    fn = with_nm_portal_fallback(boom, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN)
+    fn = with_nm_portal_fallback(
+        boom, _Lookup("wlan0"), CHECK_URL, vpn_active=_VPN,
+        helper_reachable=lambda: True,
+    )
 
     with pytest.raises(RuntimeError):
         fn()
@@ -118,6 +131,7 @@ def test_start_nm_monitor_detects_when_probe_errors_but_nm_says_portal() -> None
         captive_lookup=_Lookup("wlan0"),
         vpn_active=_VPN,
         on_nm_triggered=on_nm,
+        helper_reachable=lambda: True,
     )
     try:
         assert isinstance(monitor, NMSignalMonitor)
@@ -151,7 +165,10 @@ def test_start_nm_monitor_without_lookup_has_no_nm_trigger() -> None:
 def test_no_vpn_means_no_nm_lookup_at_all(monkeypatch) -> None:
     monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: [])
     lookup = _Lookup("wlan0")
-    fn = with_nm_portal_fallback(lambda: None, lookup, CHECK_URL)
+    fn = with_nm_portal_fallback(
+        lambda: None, lookup, CHECK_URL,
+        helper_reachable=lambda: True,
+    )
 
     assert fn() is None
     assert lookup.calls == 0
@@ -161,14 +178,20 @@ def test_nm_trigger_requires_an_active_vpn_by_default(monkeypatch) -> None:
     """Without a VPN the probe is trustworthy; the NM trigger must not widen
     detection to non-VPN users."""
     monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: [])
-    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup("wlan0"), CHECK_URL,
+        helper_reachable=lambda: True,
+    )
 
     assert fn() is None
 
 
 def test_nm_trigger_fires_when_a_vpn_is_detected(monkeypatch) -> None:
     monkeypatch.setattr("gatepath.vpn_detector.detect_vpn_interfaces", lambda: ["tun0"])
-    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup("wlan0"), CHECK_URL,
+        helper_reachable=lambda: True,
+    )
 
     assert _url(fn()) == CHECK_URL
 
@@ -180,7 +203,10 @@ def test_no_vpn_does_not_spend_the_episode(monkeypatch) -> None:
         "gatepath.vpn_detector.detect_vpn_interfaces",
         lambda: ["tun0"] if vpn["up"] else [],
     )
-    fn = with_nm_portal_fallback(lambda: None, _Lookup("wlan0"), CHECK_URL)
+    fn = with_nm_portal_fallback(
+        lambda: None, _Lookup("wlan0"), CHECK_URL,
+        helper_reachable=lambda: True,
+    )
 
     assert fn() is None
     vpn["up"] = True
@@ -203,6 +229,7 @@ def test_start_nm_monitor_routes_probe_urls_to_the_plain_callback(monkeypatch) -
         captive_lookup=_Lookup(None),
         vpn_active=_VPN,
         on_nm_triggered=nm.append,
+        helper_reachable=lambda: True,
     )
     try:
         signals.callback()
@@ -217,4 +244,15 @@ def test_lookup_without_an_nm_callback_is_refused() -> None:
     with pytest.raises(ValueError):
         start_nm_monitor(
             print, signals_factory=lambda: _Signals(), captive_lookup=_Lookup("wlan0")
+        )
+
+
+def test_lookup_without_a_reachability_check_is_refused() -> None:
+    """A caller that forgets the check must fail loudly, not offer blindly."""
+    with pytest.raises(ValueError, match="helper_reachable"):
+        start_nm_monitor(
+            print,
+            signals_factory=lambda: _Signals(),
+            captive_lookup=_Lookup("wlan0"),
+            on_nm_triggered=print,
         )

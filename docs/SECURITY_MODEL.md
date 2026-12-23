@@ -666,16 +666,29 @@ only in debug builds and is stripped from release, like every other
   behind a full-tunnel VPN or kill switch it can find no portal. NetworkManager's
   per-device connectivity verdict (`Ip4Connectivity == PORTAL` on the Wi-Fi device) is
   therefore also used, but only to **offer** a window, and only when all of these
-  hold: the helper client was initialized, a VPN interface is detected (no widening for
+  hold: the netns helper is reachable, a VPN interface is detected (no widening for
   non-VPN users; with no VPN no NM lookup is made at all), no session is active, and
-  the gate allows it. Creating the D-Bus proxy can succeed before the helper is
-  reachable, so the offer can appear without a working helper. The offer is an
+  the gate allows it. The offer is an
   in-window banner with fixed text ("Sign-in page
   detected behind your VPN. Open it in the isolated window?") and an explicit "Open"
   button; **nothing engages the helper until the user clicks**. An unanswered prompt
   expires after 120 s and counts as a decline. An NM-triggered open never falls back
   to an in-process WebView: if the helper is unavailable or refuses it shows the VPN
   banner and stops.
+- **Helper reachability** (`helper_reachability.py`) is asked of the bus daemon, not
+  the helper: the name has an owner (`NameHasOwner`) or a service file
+  (`ListActivatableNames`). Neither call starts the helper or prompts. No bus, an error
+  or a call that times out means unreachable, so no offer (connecting to the bus has no
+  timeout of its own). It runs on the monitor's worker thread
+  before each offer and is never cached. A helper that appears after start-up is
+  therefore offered at the next check (an NM signal or a bounded re-read; installing it
+  does not itself wake a check), and the checks it missed spend no budget and start no
+  cooldown. If the helper goes away, no further offer is made; an offer already on
+  screen stays, and clicking it is refused with the VPN banner. "Activatable" does not
+  prove the helper will start: that failure also appears only after the click. A portal
+  found by the HTTP probe does not depend on this check. In the Flatpak, both calls pass
+  the bus proxy with the existing helper grant; without that grant (the draft Flathub
+  manifest) the helper is always unreachable and no NM offer is made.
 - **NM trigger bounds (exact):** one offer in flight at a time; every outcome is
   bound to its own offer id, so a late report cannot clear a newer offer. After a
   window opens the interface is spent. A spent interface is released when any of:
@@ -800,6 +813,23 @@ WebView there. Both the native app and Flatpak can use it. The kernel confines
 the WebView's network traffic to that namespace, including when the host
 has a full-tunnel VPN configured.
 
+The WebView's filesystem is read-only too, apart from `/tmp`,
+`/run/user/<uid>`, `/dev` (such as `/dev/shm`) and a private, size-capped cache
+that disappears when it exits (`src/portal_confinement.rs`). Page content that
+compromises the WebView therefore cannot directly write
+`~/.config/gatepath`, `~/.local/state/gatepath` or anything else in the home
+directory, wherever that is and whether or not the directories exist yet.
+This is **not** a full sandbox: the WebView runs under your UID with your
+session bus, so code running in it can still ask another of your processes to
+write a file (for example `systemd --user`), or go through that process's
+`/proc/<pid>/root`. Removing the session bus alone would not stop this: code in
+the WebView can also leave a unit drop-in in `/run/user/<uid>/systemd/user`,
+which your own systemd later runs outside the sandbox. Your own cgroups under
+`/sys/fs/cgroup` stay writable too. Two kinds of path stay directly writable: a filesystem
+mounted under your home while the window is open, and files other apps share
+through the document portal (`/run/user/<uid>/doc`, not tested). It can also
+still read what you can read, and hold a lock on any file it can read.
+
 **It is implemented and validated end-to-end on a `mac80211_hwsim` virtual
 radio** (the real kernel Wi-Fi stack: nl80211/cfg80211, `wpa_supplicant`, DHCP,
 `iw phy … set netns name`). The `tests/e2e-hwsim/` harness proves the full
@@ -909,8 +939,8 @@ can fall back to explicitly unconfined browsing. An attempt started from the
 NetworkManager consent offer ends when the helper fails. Desktop diagnostic
 fetches use the caller's normal route. The helper namespace confines the WebView.
 
-Before this, `NetnsClient.connect()` always raised `HelperUnavailable` inside
-the sandbox, so a user who had installed both components silently received the
+Before this, the sandbox's bus proxy hid the helper's name, so every helper call
+failed (`NetnsClient.connect()` itself contacts nothing and can still succeed), and a user who had installed both components silently received the
 *weakest* configuration Gatepath ships. The helper never excluded the Flatpak —
 its bus policy allows any caller, and authorisation is polkit, not bus policy —
 so the missing grant was the only thing in the way.

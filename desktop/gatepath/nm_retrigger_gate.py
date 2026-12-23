@@ -197,8 +197,14 @@ class NMRetriggerGate:
         offer = self.observe_offer(reading)
         return offer[0] if offer else None
 
-    def observe_offer(self, reading: CaptiveReading) -> Optional[tuple[str, int]]:
-        """Like :py:meth:`observe`, returning ``(interface, offer_id)``."""
+    def observe_offer(
+        self, reading: CaptiveReading, *, may_offer: bool = True
+    ) -> Optional[tuple[str, int]]:
+        """Like :py:meth:`observe`, returning ``(interface, offer_id)``.
+
+        With *may_offer* False (the helper is not reachable) the reading is
+        still recorded, but no offer is made: nothing is marked in flight, spent
+        or cooled down, so the next check can offer at once."""
         with self._lock:
             now = self._clock()
             self._apply_links(reading.links)
@@ -216,7 +222,8 @@ class NMRetriggerGate:
             iface = reading.interface
             key = (iface or "", _token_for(reading.links, iface))
             if (
-                reading.state is not CaptiveState.CAPTIVE
+                not may_offer
+                or reading.state is not CaptiveState.CAPTIVE
                 or iface is None
                 or iface in self._latched
                 or self._strike_count(key, now) >= self._max_declines

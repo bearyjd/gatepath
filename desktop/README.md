@@ -12,8 +12,9 @@ WebKitGTK window in a dedicated network namespace.
 
 - If a VPN is detected and the probe misses the portal, Gatepath can offer
   isolated sign-in when NetworkManager reports **Portal** for the Wi-Fi
-  device's IPv4 connectivity. Select **Open** to try the host helper.
-  If the helper is unreachable or refuses, Gatepath shows a VPN warning
+  device's IPv4 connectivity and the host helper is running or can be started
+  on demand. Select **Open** to use the helper.
+  If the helper fails or refuses, Gatepath shows a VPN warning
   and ends the attempt.
   [Desktop security model](../docs/SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 - If the HTTP probe finds the portal and the helper is unavailable or refuses,
