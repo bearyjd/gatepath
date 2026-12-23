@@ -17,6 +17,9 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Desktop:** the confined sign-in window can no longer write directly to the
   user's home directory, including Gatepath's own settings and state. Its caches
   go to a private, size-capped area that disappears when the window closes.
+- **Desktop:** a sign-in page address can no longer make the host helper add
+  your username or home folder path to it, which would have sent them to the
+  portal.
 
 ## [1.2.2] - 2026-12-07
 
