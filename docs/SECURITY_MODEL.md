@@ -257,10 +257,12 @@ never triggers it.
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
 Most probes read cached/context state and send nothing at all; a few issue network requests.
 
-*Android* (ten probes; five read cached state and send nothing). Runs only when a network is
-flagged captive-suspected and sign-in is stuck — never on a healthy network. The other five
+*Android* (ten probes; four read cached state and send nothing). Runs only when a network is
+flagged captive-suspected and sign-in is stuck — never on a healthy network. The other six
 issue, at most:
 
+- one GET re-running the connectivity check over the captive Wi-Fi, only when a VPN is up,
+  to tell whether the VPN is in Gatepath's way (`VpnProbe`)
 - one GET re-running the connectivity check (`HttpProbe`)
 - up to 5 GETs following the portal's own redirect chain (`RedirectLoopProbe`)
 - one GET re-running the connectivity check, and — only if that one validates — a second
@@ -305,8 +307,11 @@ without re-fetching. Beyond that connectivity GET, the four network probes issue
 > resolved by the very resolver under suspicion, and a fully-hijacking gateway would
 > answer it with itself, silently blinding the check.
 
-**Routing — diagnostic requests are not bound to the captive network.** Unlike the portal
-WebView and the connectivity probe, the diagnostic battery issues its requests on the
+**Routing — diagnostic requests are not bound to the captive network, with one
+exception.** `VpnProbe`'s GET is bound to the captive Wi-Fi, so it travels outside the VPN
+when Gatepath is excluded from it. When it is not, Android normally refuses the connection,
+though the name lookup before it can go to the VPN's DNS servers instead. Unlike the portal
+WebView and the connectivity probe, the rest of the battery issues its requests on the
 device's **default route**. This is causal, not incidental: the battery only runs after the
 bound path has already failed, and part of its job is to test whether the *unbound* path
 works now (for example, because you just paused your VPN). The consequence is that when

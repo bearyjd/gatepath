@@ -1,5 +1,6 @@
 //! Runs the real [`LinuxSpawner`] against a real systemd and checks, from
-//! outside the unit, what the portal process managed to write.
+//! outside the unit, what the portal process managed to write and which URL it
+//! was given.
 //!
 //! `#[ignore]`d: it needs root, systemd as PID 1, and accounts it may litter.
 //! No Wi-Fi hardware is needed, so a disposable systemd container is enough. CI
@@ -81,6 +82,12 @@ if [ "$name" = survivor ]; then
 fi
 ls "$XDG_CACHE_HOME" > "$out/$name-saw"
 echo ok > "$XDG_CACHE_HOME/late" && echo ok > "$out/$name"
+"#;
+
+/// Reports the URL it was given.
+const URL_PROBE: &str = r#"#!/bin/sh
+mkdir -p /tmp/gatepath-conftest-out
+printf '%s' "$1" > /tmp/gatepath-conftest-out/url
 "#;
 
 fn run(program: &str, args: &[&str]) -> String {
@@ -261,6 +268,22 @@ fn check_confinement(user: &str, present: bool) {
     assert_eq!(report("run"), "", "{case}: /run is writable");
     let host = host_cache();
     assert!(host.is_empty(), "{case}: on the host's /run: {host:?}");
+}
+
+/// The portal chooses this URL, so anything systemd fills in reaches the portal.
+#[test]
+#[ignore = "requires root, systemd as PID 1 and throwaway accounts; see module docs"]
+fn portal_url_reaches_the_runner_unchanged() {
+    let fixture = Fixture::new(&users()[0], URL_PROBE);
+    let url = "http://192.0.2.1/${USER}/$HOME/$$/$${HOME}/%h/%25?u=${HOME}&n=${NOPE}&p=$5$";
+
+    let exit = fixture
+        .spawn(url)
+        .recv_timeout(EXIT_TIMEOUT)
+        .expect("unit exit");
+
+    assert!(exit.is_clean(), "{exit:?}");
+    assert_eq!(report("url"), url);
 }
 
 #[test]

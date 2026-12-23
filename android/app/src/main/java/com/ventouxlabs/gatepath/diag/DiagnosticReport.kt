@@ -13,12 +13,17 @@ sealed interface DiagnosticReport {
     data object Healthy : DiagnosticReport
 
     /**
-     * The user is on a full-tunnel VPN that blocks captive-portal access.
-     * Pausing the VPN is the standard remedy.
+     * A VPN is up and in Gatepath's way. Excluding Gatepath in the VPN app is
+     * the remedy; the VPN stays on.
+     *
+     * [confirmed] is true when Android refused Gatepath's connection because of
+     * the VPN. False means the connection failed in a way a VPN can cause but so
+     * can a bad network, so every text must say "may be".
      */
     data class VpnBlocking(
         val interfaceName: String,
         val isFullTunnel: Boolean,
+        val confirmed: Boolean,
     ) : DiagnosticReport
 
     /**

@@ -26,6 +26,7 @@ class RedirectLoopProbeTest {
         httpFetch = { url, _ ->
             responses[url] ?: HttpFetchResult(null, null, null, null, "unexpected url: $url")
         },
+        boundProbe = { null },
         activeProbe = { ProbeResult.Validated },
     )
 

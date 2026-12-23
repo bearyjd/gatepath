@@ -26,8 +26,9 @@ handler off, so Gatepath is the only app that can handle sign-in.
   handler is disabled**. By their on-screen text:
   1. "Your VPN is carrying Gatepath's traffic. Exclude Gatepath in ... to sign in
      here, or use the system notification." (button: **Open VPN app**)
-  2. "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in ... or use
-     the system notification."
+  2. "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in .... If
+     that is not enough, turn off "Block connections without VPN", sign in, then turn
+     it back on. Or use the system notification."
   3. "Private DNS is strict, so ... cannot be resolved on this Wi-Fi. Set Private
      DNS to Automatic for this sign-in, or use the system notification."
      (button: **Open network settings**, which opens Android's network settings,
@@ -41,7 +42,8 @@ handler off, so Gatepath is the only app that can handle sign-in.
      no button.
 
   None of these can re-enable the stock handler. Fix what the message names
-  (exclude Gatepath in the VPN app, or set Private DNS to Automatic), or
+  (exclude Gatepath in the VPN app, turn off "Block connections without VPN"
+  while you sign in, or set Private DNS to Automatic), or
   re-enable Captive Portal Login (step 4) and sign in with the system handler
   for that network.
 - **You end up with no handler at all if** Gatepath is uninstalled, crashes on

@@ -22,7 +22,8 @@ object ConfinementStateText {
                 "or use the system notification."
         is ConfinementState.Blocked ->
             "Your VPN's kill switch is blocking Gatepath. Exclude Gatepath in " +
-                "${vpnAppLabel?.takeUnless { it.isBlank() } ?: vpnFallbackLabel(state.vpnKind)} or use the system notification."
+                "${vpnAppLabel?.takeUnless { it.isBlank() } ?: vpnFallbackLabel(state.vpnKind)}. If that is not enough, turn off " +
+                "\"Block connections without VPN\", sign in, then turn it back on. Or use the system notification."
         is ConfinementState.DnsStrict ->
             "Private DNS is strict, so ${state.portalHost} cannot be resolved on this Wi-Fi. " +
                 "Set Private DNS to Automatic for this sign-in, or use the system notification."

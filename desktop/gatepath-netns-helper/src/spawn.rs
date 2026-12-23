@@ -297,6 +297,8 @@ fn netns_mount_path(name: &str) -> PathBuf {
 ///   a value can never escape into a `systemd-run` option (no shell).
 /// - `--`: terminate option parsing so the runner path and the (validated)
 ///   portal URL can never be interpreted as `systemd-run` options.
+/// - The portal URL goes through [`escape_exec_arg`], or systemd would expand
+///   `${USER}` or `${HOME}` in it and the portal would receive the result.
 fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
     let netns_path = netns_mount_path(&request.netns_name);
     let mut args = vec![
@@ -326,8 +328,16 @@ fn systemd_run_args(runner_path: &Path, request: &SpawnRequest) -> Vec<String> {
     args.extend(setenv_args(request));
     args.push("--".to_string());
     args.push(runner_path.to_string_lossy().into_owned());
-    args.push(request.portal_url.clone());
+    args.push(escape_exec_arg(&request.portal_url));
     args
+}
+
+/// Escape an argument of the unit's command line so that systemd hands it over
+/// unchanged. systemd expands `${VAR}` in `ExecStart=` arguments and reads `$$`
+/// as a literal `$`. `systemd-run --expand-environment=no` would also do, but
+/// systemd 252 (Debian 12) does not have it.
+fn escape_exec_arg(arg: &str) -> String {
+    arg.replace('$', "$$")
 }
 
 /// Build the `--setenv=KEY=VAL` tokens for the WebView's graphical-session env.
@@ -531,6 +541,16 @@ mod validator_proptests {
     }
 
     proptest! {
+        // ── escape_exec_arg ──────────────────────────────────────────────
+        /// Every `$` is doubled, so systemd has nothing to expand and its
+        /// `$$` rule gives the original back.
+        #[test]
+        fn escaped_arg_round_trips(s in "[a-z${}/%]{0,40}") {
+            let escaped = escape_exec_arg(&s);
+            prop_assert!(!escaped.replace("$$", "").contains('$'));
+            prop_assert_eq!(escaped.replace("$$", "$"), s);
+        }
+
         // ── validate_portal_url ──────────────────────────────────────────
         #[test]
         fn url_never_panics(s in arb_url()) {
@@ -848,6 +868,16 @@ mod tests {
     }
 
     // ── systemd-run argv (C4): pin the privileged command shape ──────────
+
+    #[test]
+    fn portal_url_cannot_name_environment_variables() {
+        let runner = Path::new(PORTAL_RUNNER_PATH);
+        let args = systemd_run_args(runner, &req("http://captive.example/?u=${USER}&p=$5"));
+        assert_eq!(
+            args.last().unwrap(),
+            "http://captive.example/?u=$${USER}&p=$$5"
+        );
+    }
 
     #[test]
     fn systemd_run_args_pins_transient_service_shape() {

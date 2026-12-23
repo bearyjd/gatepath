@@ -414,7 +414,7 @@ object DiagnosticsBundle {
         is DiagnosticReport.Healthy ->
             "Healthy"
         is DiagnosticReport.VpnBlocking ->
-            "VpnBlocking(interface=${r.interfaceName}, fullTunnel=${r.isFullTunnel})"
+            "VpnBlocking(interface=${r.interfaceName}, fullTunnel=${r.isFullTunnel}, confirmed=${r.confirmed})"
         is DiagnosticReport.DnsHijack ->
             "DnsHijack(host=${r.hostProbed}, system=${r.systemAnswer}, doh=${r.doHAnswer})"
         is DiagnosticReport.PrivateDnsBlocking ->

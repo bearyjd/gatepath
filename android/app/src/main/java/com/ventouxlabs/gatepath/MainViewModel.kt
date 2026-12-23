@@ -12,6 +12,7 @@ import com.ventouxlabs.gatepath.diag.DiagnosticEngine
 import com.ventouxlabs.gatepath.diag.DiagnosticReport
 import com.ventouxlabs.gatepath.diag.IncidentEvidence
 import com.ventouxlabs.gatepath.diag.ProbeContext
+import com.ventouxlabs.gatepath.diag.boundCaptiveProbe
 import com.ventouxlabs.gatepath.network.CaptivePortalMonitor
 import com.ventouxlabs.gatepath.network.ConfinementState
 import com.ventouxlabs.gatepath.network.HttpFetcher
@@ -324,12 +325,11 @@ class MainViewModel @Inject constructor(
      * Run the [DiagnosticEngine] against the suspected captive [network] and
      * publish the result to [diagnosis]. Builds a [ProbeContext] from the
      * monitor's [NetworkDiagnostics] snapshot — most fields are already
-     * collected there, the only addition is the active-probe callable.
+     * collected there, the additions are the probe callables.
      *
      * The active-probe closure deliberately invokes `portalProbe.probe(null)`
-     * (no bind) — the monitor has just run the bound probe for this incident,
-     * so repeating it would only restate what the incident's classification
-     * inputs already carry. The default-route probe instead exercises whether the userspace
+     * (no bind) — `boundProbe` covers the captive path, and only `VpnProbe` needs
+     * it. The default-route probe instead exercises whether the userspace
      * fallback is working (e.g. the VPN was just paused). It probes
      * `monitor.probeUrl` — the same URL the monitor itself uses, which in
      * debug builds may be overridden to point at a mock portal — rather than
@@ -379,6 +379,7 @@ class MainViewModel @Inject constructor(
                         incidents.updateEvidence(id) { it.copy(resolverWifi = answers) }
                     }
                 },
+                boundProbe = boundCaptiveProbe(viewModelScope, network, monitor.probeUrl, portalProbe::probe),
                 // Keep whatever this probe intercepts, but only when the
                 // incident has no capture yet: this one travelled the default
                 // route, so letting it overwrite a bound-Wi-Fi capture would
