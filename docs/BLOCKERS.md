@@ -44,7 +44,7 @@ or 30 s after the window exits if the app never asks. Both paths (`name_watch.rs
 `backstop.rs`) run their cleanup while holding a lock that the cleanup also takes, so
 the helper hangs instead. Reproduced with the real timer and bus watcher but fake
 kernel operations, not on a real card; the existing tests use fakes that hide it. A
-teardown the app asks for does not use these paths. A restart of the computer gives
+teardown the app asks for does not use these paths. A restart of the computer should give
 the Wi-Fi back.
 
 ### Open — some desktop sessions are missing from the audit log or logged with zero counts
