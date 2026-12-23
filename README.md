@@ -53,7 +53,9 @@ network in its own isolated qube and opens untrusted content in disposable
 ones, so your trusted VMs never touch the hostile network or the untrusted content directly. Gatepath ports that idea down to
 one ordinary machine: where the platform allows it, the sign-in page is handled
 in a single-purpose compartment, and on Android and the native Linux helper your
-kill switch stays armed for everything else (on desktop the host has no Wi-Fi
+kill switch stays armed for everything else (on Android, turning off "Block
+connections without VPN" to sign in leaves other apps to your VPN app's own kill
+switch until you turn it back on; on desktop the host has no Wi-Fi
 meanwhile; a Flatpak without the helper is the exception, see below). The compartment is wiped when you close it (cookies, cache and
 storage), and a local audit log records what happened.
 
@@ -126,7 +128,7 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 |--------------------------------------------------------|----------------|-------------------|
 | Detect captive portal                                  | NetworkCallback| HTTP probe, with a NetworkManager-assisted offer behind a VPN when the host helper is reachable |
 | Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **Requires the host helper**, including with Flatpak. The netns helper was validated on open networks in a `mac80211_hwsim` virtual-radio harness. Physical-card confirmation is pending. [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
-| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | With the helper, the kill switch stays armed while the Wi-Fi radio is out of the host namespace. Without the helper, an active VPN can block sign-in. |
+| Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN. "Block connections without VPN" may also have to be off while you sign in | With the helper, the kill switch stays armed while the Wi-Fi radio is out of the host namespace. Without the helper, an active VPN can block sign-in. |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Block analytics / tracker resource requests            | Observed and counted (not blocked) | Observed and counted (not blocked) |
 | Wipe cookies / cache / storage on session close        | Yes            | Yes |

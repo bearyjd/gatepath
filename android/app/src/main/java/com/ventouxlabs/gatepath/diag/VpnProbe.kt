@@ -4,8 +4,8 @@ import com.ventouxlabs.gatepath.network.ProbeErrorReason
 import com.ventouxlabs.gatepath.network.ProbeResult
 
 /**
- * Returns [DiagnosticReport.VpnBlocking] when a VPN is up and Android refuses to
- * let Gatepath use the captive Wi-Fi because of it.
+ * Returns [DiagnosticReport.VpnBlocking] when a VPN is up and Gatepath cannot get
+ * past it to the captive Wi-Fi, or cannot tell.
  *
  * A VPN being up is not enough: once the user has excluded Gatepath it is still
  * up, and blaming it would hide the real cause and repeat advice they have
@@ -16,9 +16,14 @@ import com.ventouxlabs.gatepath.network.ProbeResult
  * reasons as [com.ventouxlabs.gatepath.network.classify]:
  *
  *  - any answer over the Wi-Fi: Healthy
- *  - EPERM (VPN covers Gatepath) or EACCES (lockdown): VpnBlocking
- *  - anything else, or no answer in time: Inconclusive. The confinement card
- *    already mentions the VPN in that state.
+ *  - EPERM (VPN covers Gatepath) or EACCES (lockdown): VpnBlocking, confirmed
+ *  - connection refused by the other end: Inconclusive, since it reached the Wi-Fi
+ *  - anything else, or no answer in time: VpnBlocking, unconfirmed. A VPN can
+ *    cause this without a refusal: netd sends a covered app's lookups to the
+ *    VPN's DNS servers, which are unreachable while the tunnel is down.
+ *
+ * Lockdown with no VPN interface up is not seen here; the confinement card
+ * reports it from the monitor's own probe.
  *
  * [DiagnosticReport.VpnBlocking.isFullTunnel] tells the UI how certain the VPN
  * advice is. A Tailscale exit node without a matched interface name (interface
@@ -34,21 +39,21 @@ class VpnProbe : DiagnosticProbe {
             is ProbeResult.Portal, is ProbeResult.Validated -> DiagnosticReport.Healthy
             is ProbeResult.Error -> when (result.reason) {
                 ProbeErrorReason.PERMISSION_DENIED, ProbeErrorReason.ACCESS_BLOCKED ->
-                    DiagnosticReport.VpnBlocking(
-                        interfaceName = interfaceName,
-                        isFullTunnel = ctx.isTailscaleFullTunnel,
-                    )
-                ProbeErrorReason.CONNECTION_REFUSED,
-                ProbeErrorReason.UNREACHABLE,
-                ProbeErrorReason.TIMEOUT,
-                ProbeErrorReason.OTHER,
-                -> inconclusive(interfaceName, result.reason.name)
+                    blocking(ctx, interfaceName, confirmed = true)
+                ProbeErrorReason.CONNECTION_REFUSED -> DiagnosticReport.Inconclusive(
+                    listOf("vpn: $interfaceName is up, but the Wi-Fi check got past it and was refused by the network"),
+                )
+                ProbeErrorReason.UNREACHABLE, ProbeErrorReason.TIMEOUT, ProbeErrorReason.OTHER ->
+                    blocking(ctx, interfaceName, confirmed = false)
             }
-            null -> inconclusive(interfaceName, ProbeErrorReason.TIMEOUT.name)
+            null -> blocking(ctx, interfaceName, confirmed = false)
         }
     }
 
-    private fun inconclusive(interfaceName: String, reason: String) = DiagnosticReport.Inconclusive(
-        listOf("vpn: $interfaceName is up, but the Wi-Fi check failed for another reason ($reason)"),
-    )
+    private fun blocking(ctx: ProbeContext, interfaceName: String, confirmed: Boolean) =
+        DiagnosticReport.VpnBlocking(
+            interfaceName = interfaceName,
+            isFullTunnel = ctx.isTailscaleFullTunnel,
+            confirmed = confirmed,
+        )
 }

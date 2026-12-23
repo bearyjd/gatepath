@@ -49,7 +49,8 @@ class VpnProbeTest {
 
     @Test
     fun `lockdown is reported too`() = runBlocking {
-        assertTrue(verdict(refused(ProbeErrorReason.ACCESS_BLOCKED)) is DiagnosticReport.VpnBlocking)
+        val report = verdict(refused(ProbeErrorReason.ACCESS_BLOCKED))
+        assertTrue(report is DiagnosticReport.VpnBlocking && report.confirmed)
     }
 
     @Test
@@ -59,18 +60,17 @@ class VpnProbeTest {
     }
 
     @Test
-    fun `failures that are not the vpn are inconclusive`() = runBlocking {
-        val vpnReasons = setOf(ProbeErrorReason.PERMISSION_DENIED, ProbeErrorReason.ACCESS_BLOCKED)
-        (ProbeErrorReason.entries - vpnReasons).forEach { reason ->
-            assertTrue("$reason", verdict(refused(reason)) is DiagnosticReport.Inconclusive)
+    fun `a failure a vpn could have caused is reported but not confirmed`() = runBlocking {
+        val unclear = listOf(ProbeErrorReason.UNREACHABLE, ProbeErrorReason.TIMEOUT, ProbeErrorReason.OTHER)
+        (unclear.map(::refused) + null).forEach { result ->
+            val report = verdict(result)
+            assertTrue("$result", report is DiagnosticReport.VpnBlocking && !report.confirmed)
         }
-        assertTrue("too slow", verdict(null) is DiagnosticReport.Inconclusive)
     }
 
     @Test
-    fun `an inconclusive report does not repeat the raw error`() = runBlocking {
-        val leaky = ProbeResult.Error("http://gw.example/x?token=abc failed", ProbeErrorReason.OTHER)
-        assertTrue("token" !in verdict(leaky).toString())
+    fun `a refusal from the other end got past the vpn`() = runBlocking {
+        assertTrue(verdict(refused(ProbeErrorReason.CONNECTION_REFUSED)) is DiagnosticReport.Inconclusive)
     }
 
     @Test

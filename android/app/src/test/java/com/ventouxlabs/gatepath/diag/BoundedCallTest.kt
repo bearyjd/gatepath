@@ -1,8 +1,11 @@
 package com.ventouxlabs.gatepath.diag
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,5 +32,20 @@ class BoundedCallTest {
     fun `a call that throws is null and does not cancel the scope`() = runBlocking {
         assertNull(awaitAtMost<String>(scope, 2_000) { error("boom") })
         assertEquals("ok", awaitAtMost(scope, 2_000) { "ok" })
+    }
+
+    @Test
+    fun `an abandoned call is cancelled`() = runBlocking {
+        val cancelled = CompletableDeferred<Unit>()
+        assertNull(
+            awaitAtMost<String>(scope, 50) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            },
+        )
+        withTimeout(2_000) { cancelled.await() }
     }
 }
