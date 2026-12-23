@@ -47,7 +47,8 @@ class _Rig:
         self.opened: List[float] = []  # plain probe URLs (auto-open path)
         self._on_offer = on_offer
         probe = with_nm_portal_fallback(
-            lambda: probe_url, self.lookup, CHECK_URL, self.gate, vpn_active=lambda: vpn
+            lambda: probe_url, self.lookup, CHECK_URL, self.gate, vpn_active=lambda: vpn,
+            helper_reachable=lambda: True,
         )
         signals = DbusNMConnectivitySignals(
             bus=self.bus,

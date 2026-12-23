@@ -84,9 +84,10 @@ a VPN.
 
 When the HTTP probe misses the portal, a detected VPN and NetworkManager's
 per-device IPv4 `PORTAL` verdict can produce a sign-in offer if the helper
-client was initialized. The D-Bus proxy resolves the helper on first use.
-The user must select **Open** before Gatepath calls the helper. An
-unreachable helper or a refusal ends that attempt and shows a warning.
+is reachable. Before each offer Gatepath asks the bus daemon whether the
+helper's name is owned or D-Bus-activatable, without starting the helper.
+The user must select **Open** before Gatepath calls the helper. A helper that
+has gone away or refuses ends that attempt and shows a warning.
 Both the native app and Flatpak can complete this flow with a reachable host helper.
 [Desktop security model](SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 

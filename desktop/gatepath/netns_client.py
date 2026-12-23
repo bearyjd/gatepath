@@ -247,9 +247,10 @@ class NetnsClient:
         backed by a private `dbus-daemon` so they can exercise the wire
         protocol without root.
 
-        Raises :py:class:`HelperUnavailable` if dasbus or the system bus
-        can't be reached, OR if the helper's bus name isn't registered.
-        Caller should catch and degrade.
+        Raises :py:class:`HelperUnavailable` if dasbus is missing or the
+        proxy can't be built; the caller should catch and degrade. The proxy
+        is lazy, so success does NOT show that the bus or the helper is
+        reachable (see :py:mod:`gatepath.helper_reachability`).
         """
         if bus is None:
             try:

@@ -28,6 +28,7 @@ with `dbus_service.rs` via a separate source-parsing guard (`test_netns_client.p
 | `portal_launcher.py` | `PortalLauncher` — detection → `window.open_portal`, GTK-loop marshalled, re-entrancy guarded |
 | `portal_probe.py` | HTTP captive-check probe |
 | `netns_client.py` | D-Bus proxy to the Rust helper; `SetupResult`/`TeardownResult`/`LaunchPortalResult` + `RefusalReason` |
+| `helper_reachability.py` | `HelperReachability` — is the helper's bus name owned or activatable; gates each NM-triggered offer |
 | `portal_webview.py` / `portal_webview_runner.py` | WebKitGTK view, run inside the isolated netns |
 | `vpn_detector.py` | `detect_vpn_interfaces()` — VPN-vs-full-tunnel classification |
 | `desktop_isolation.py` | Isolation backend abstraction (`docs/ISOLATION_BACKENDS.md`) |
