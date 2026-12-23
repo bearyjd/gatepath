@@ -24,8 +24,8 @@ because lines written before the field existed are still valid `v1` (with
   "schema_version": 2,
   "timestamp_utc": "2026-05-05T12:34:56.000Z",
   "platform": "android",
-  "ssid": "Airport-WiFi",
-  "gateway_ip": "192.168.0.1",
+  "ssid": null,
+  "gateway_ip": null,
   "portal_domain": "wifi.example-airport.com",
   "vpn_interfaces_detected": ["tailscale0 (full_tunnel)"],
   "vpn_warning_shown": true,
@@ -47,11 +47,11 @@ because lines written before the field existed are still valid `v1` (with
 | `schema_version` | `int` | Always `2` for this revision. |
 | `timestamp_utc` | `string` (ISO 8601, UTC, `Z` suffix) | When the entry was written. |
 | `platform` | `"android" \| "desktop"` | Which app produced the entry. |
-| `ssid` | `string \| null` | WiFi SSID if known and permitted. |
-| `gateway_ip` | `string \| null` | IPv4 of the gateway, if known. |
-| `portal_domain` | `string` | Host of the captive portal URL. Android writes `(unknown)` if the URL has no usable host, never the URL itself. |
+| `ssid` | `string \| null` | Reserved. Both platforms currently write `null`. |
+| `gateway_ip` | `string \| null` | Reserved. Both platforms currently write `null`. |
+| `portal_domain` | `string` | Host of the captive portal URL. Android writes `(unknown)` if the URL has no usable host (version 1.2.2 and earlier write the whole URL). Desktop writes the host with its port, and any user name or password embedded in the URL. |
 | `vpn_interfaces_detected` | `string[]` | Each entry: `"<iface> (<mode>)"`, mode is `full_tunnel`, `split_tunnel`, or `unknown`. |
-| `vpn_warning_shown` | `bool` | Per platform. Desktop: `true` only if the VPN warning banner was actually shown (not on the netns-helper path). Android: `true` when VPN interfaces were detected for the session. |
+| `vpn_warning_shown` | `bool` | Per platform. Desktop: `true` if the VPN warning was set on the main window, which the user sees after the page closes (not on the netns-helper path). Android: `true` when VPN interfaces were detected for the session. |
 | `session_opened_utc` | `string` (ISO 8601) | When the portal window was opened. |
 | `session_closed_utc` | `string \| null` (ISO 8601) | `null` only if the entry is for a session that never closed (should not happen for normal exit). |
 | `close_reason` | `"portal_completed" \| "user_dismissed" \| "timeout" \| "error" \| "aborted_pre_active"` | Non-null required. See enum below. |
@@ -65,8 +65,8 @@ because lines written before the field existed are still valid `v1` (with
 
 | Value | Meaning |
 |---|---|
-| `portal_completed` | Probe returned 204 / NM reported FULL connectivity — sign-in succeeded. |
-| `user_dismissed` | User closed the portal window before completion. |
+| `portal_completed` | **Android:** the network let the user through. **Desktop with the helper:** the sign-in window was closed normally, whether or not sign-in succeeded. **Desktop without the helper** never writes it. |
+| `user_dismissed` | The user closed the page. On desktop without the helper this includes successful sign-ins. |
 | `timeout` | 10-minute session limit reached. |
 | `error` | Unrecoverable error during an active session. |
 | `aborted_pre_active` | Session was terminated before the portal window opened — either by an involuntary event (network lost during `Detected` phase) or by the user dismissing the portal banner before opening the window. `duration_seconds` will be `0` and `session_closed_utc` will equal `session_opened_utc` (synthetic timestamps, both stamped at close time). `portal_domain` MAY be empty when the session never observed a portal URL (e.g., dismissal during `Monitoring`). For all other `close_reason` values, `portal_domain` is required and non-empty. |
@@ -94,14 +94,17 @@ Initial version. Renamed in v2 to "observed" (was "blocked").
 
 ## Reading
 
-Both platforms expose a `read_all()` helper that returns entries in chronological order
-(file order; entries are append-only and never edited). The audit viewer in the UI MUST
+Desktop has `read_all()`; Android has `readRecent()`, which returns at most the last
+5,000 entries. Both return entries in file order; entries are append-only and never edited. The audit viewer in the UI MUST
 treat the file as read-only.
 
 ## Privacy
 
-The log lives in app-private storage. No identifying user data (browser cookies, form
-inputs, exact URL paths beyond the domain) is recorded.
+On Android the log is in app-private storage. On desktop it is a normal file in your home
+directory that any program running as you can read. Cookies, form inputs and
+page contents are not recorded. On desktop, `portal_domain` can include a user name and
+password embedded in the portal's URL. Android 1.2.2 and earlier can record the full
+sign-in address when they cannot read a host name from it.
 
 ## Related, but separate: WebView console capture
 
