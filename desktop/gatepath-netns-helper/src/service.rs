@@ -432,7 +432,12 @@ impl<
                 tracing::error!(error = %err, "name watch install failed");
                 // Stop wpa_supplicant/DHCP before tearing the netns down.
                 drop(connectivity_session);
-                let _ = self.ops.destroy_netns(NETNS_NAME);
+                if let Err(err) = self.ops.destroy_netns(NETNS_NAME) {
+                    // The radio is still in there. Record a session, though
+                    // the caller gets none, so that shutdown tries again.
+                    tracing::error!(error = %err, "destroy_netns failed while undoing setup");
+                    *active = Some(request.interface_name.clone());
+                }
                 return SetupCaptiveResponse::Refused {
                     reason: RefusalReason::KernelError,
                 };

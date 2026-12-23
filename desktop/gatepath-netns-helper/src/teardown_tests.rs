@@ -23,7 +23,9 @@ use zbus::blocking::{Connection, connection::Builder, fdo::DBusProxy};
 
 use crate::audit_log::{AuditAction, AuditDecision, AuditEntry, AuditWriter, FakeAuditWriter};
 use crate::auth::{ACTION_TEARDOWN_CAPTIVE, AuthError, Authorizer};
-use crate::backstop::{BackstopTimer, FakeBackstop, StdThreadBackstop};
+use crate::backstop::{
+    BackstopCallback, BackstopGuard, BackstopTimer, FakeBackstop, StdThreadBackstop,
+};
 use crate::caller_uid::FakeCallerUidLookup;
 use crate::connectivity::FakeNetnsConnectivity;
 use crate::mac::MacAddr;
@@ -388,6 +390,58 @@ fn a_failed_teardown_keeps_the_watch_as_a_fallback() {
     within("the disconnect teardown", move || {
         watcher.fire_disconnect(OWNER);
     });
+    assert!(f.wifi_is_back());
+}
+
+/// Like [`LateWatcher`], for the backstop timer.
+#[derive(Clone, Default)]
+struct LateTimer(Arc<Mutex<Vec<BackstopCallback>>>);
+
+impl BackstopTimer for LateTimer {
+    fn schedule(&self, _: Duration, callback: BackstopCallback) -> BackstopGuard {
+        self.0.lock().unwrap().push(callback);
+        BackstopGuard::new(Box::new(|| {}))
+    }
+}
+
+#[test]
+fn a_late_backstop_does_not_end_the_next_session() {
+    let timer = LateTimer::default();
+    let f = Fixture::new(
+        Arc::new(FakeNameWatcher::new()),
+        Box::new(timer.clone()),
+        Prompt::default(),
+        OWNER,
+    );
+    f.must_set_up(OWNER);
+    f.window_exits(f.launch(OWNER));
+    assert_eq!(f.teardown(OWNER), TeardownCaptiveResponse::Success);
+    f.must_set_up(OWNER);
+    let late = timer.0.lock().unwrap().remove(0);
+    within("the late backstop", late);
+    assert!(!f.wifi_is_back(), "the new session must stay up");
+    assert!(f.auto_teardowns().is_empty());
+}
+
+#[test]
+fn a_restart_retries_a_setup_that_could_not_be_undone() {
+    let watcher = Arc::new(LateWatcher::default());
+    watcher.refuse_next.store(true, Ordering::SeqCst);
+    let f = Fixture::new(
+        watcher,
+        Box::new(StdThreadBackstop::new()),
+        Prompt::default(),
+        OWNER,
+    );
+    f.ops.0.fail_destroy.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        f.setup(OWNER),
+        SetupCaptiveResponse::Refused { .. }
+    ));
+    assert!(!f.wifi_is_back());
+    f.ops.0.fail_destroy.store(false, Ordering::SeqCst);
+    let svc = Arc::clone(&f.svc);
+    within("the shutdown teardown", move || svc.shutdown_teardown());
     assert!(f.wifi_is_back());
 }
 

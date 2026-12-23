@@ -38,12 +38,13 @@ If it is refused, the app does not ask again, and closing the window then gives 
 Wi-Fi back after 30 s. Found by
 reading the code and with a stub helper; the real prompt has not been observed.
 
-### Open — a failed automatic teardown is not retried
+### Open — a failed automatic teardown is retried at most once or twice
 
 If the kernel refuses to delete the namespace after the app has gone, or at the 30 s
-backstop, the helper logs the failure and does not try again by itself. The Wi-Fi then
-stays in the namespace, and a new session is refused with `already_active`. The helper
-keeps the session, so restarting it tries once more; if that fails too, follow
+backstop, the helper logs the failure and keeps the session. The Wi-Fi then
+stays in the namespace, and a new session is refused with `already_active`. What tries
+again: the 30 s backstop, if the sign-in window was still open when the app went; quitting
+the app, if it is still running; or restarting the helper. If that fails too, follow
 [If the session wedges](PHYSICAL_CARD_TEST.md#if-the-session-wedges). Found by reading
 the code; no such failure has been observed.
 
