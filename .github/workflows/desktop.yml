@@ -274,6 +274,8 @@ jobs:
           echo "built: $rpm"
           files=$(rpm -qlp "$rpm")
           echo "$files"
+          # Not `echo "$files" | grep -q`: grep exits at the first match, echo can
+          # then die of SIGPIPE, and pipefail reports a present file as missing.
           for want in \
             /usr/bin/gatepath \
             /usr/share/applications/com.ventouxlabs.Gatepath.desktop \
@@ -286,10 +288,10 @@ jobs:
             /usr/share/dbus-1/system-services/com.ventouxlabs.Gatepath.NetNsHelper.service \
             /usr/share/polkit-1/actions/com.ventouxlabs.Gatepath.NetNsHelper.policy \
             /etc/logrotate.d/gatepath-netns-helper ; do
-            echo "$files" | grep -qx "$want" || { echo "::error::RPM missing $want"; exit 1; }
+            grep -qx "$want" <<<"$files" || { echo "::error::RPM missing $want"; exit 1; }
           done
           for module in gatepath/__main__.py gatepath/portal_webview_runner.py gatepath/ui/diagnosis_panel.py; do
-            echo "$files" | grep -q "/site-packages/$module$" || { echo "::error::RPM missing $module"; exit 1; }
+            grep -q "/site-packages/$module$" <<<"$files" || { echo "::error::RPM missing $module"; exit 1; }
           done
       - name: Install RPM and smoke-test host runtime
         # Resolve strong dependencies only: the installed app and runner must
