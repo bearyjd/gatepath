@@ -82,7 +82,8 @@ How far each platform gets:
 - **Linux desktop behind a VPN:** if Gatepath's HTTP probe misses the portal,
   Gatepath can offer an isolated sign-in when it detects a VPN interface and
   NetworkManager reports **Portal** for the Wi-Fi device's IPv4 connectivity.
-  Select **Open** to try the host helper. An unreachable helper or a refusal
+  The offer appears only if the host helper is running or can be started on
+  demand. Select **Open** to use the helper. If the helper fails or refuses, that
   ends the attempt and shows a VPN warning. A portal found by the ordinary
   HTTP probe can still fall back to the unconfined WebView if the helper
   fails. The offer was tested with a simulated NetworkManager signal. Its
@@ -123,7 +124,7 @@ and the security model. They share **no code** — see [`docs/ARCHITECTURE.md`](
 
 | Capability                                             | Android        | Linux desktop |
 |--------------------------------------------------------|----------------|-------------------|
-| Detect captive portal                                  | NetworkCallback| HTTP probe, with a NetworkManager-assisted offer behind a VPN when the helper client is configured |
+| Detect captive portal                                  | NetworkCallback| HTTP probe, with a NetworkManager-assisted offer behind a VPN when the host helper is reachable |
 | Bind portal traffic to WiFi interface                  | Yes, when excluded from the VPN; verified per incident | **Requires the host helper**, including with Flatpak. The netns helper was validated on open networks in a `mac80211_hwsim` virtual-radio harness. Physical-card confirmation is pending. [`docs/BLOCKERS.md`](docs/BLOCKERS.md) |
 | Keep VPN tunnel active during portal session           | Yes, if Gatepath is excluded from the VPN | With the helper, the kill switch stays armed while the Wi-Fi radio is out of the host namespace. Without the helper, an active VPN can block sign-in. |
 | Block off-domain navigation in portal window           | Observed and counted (not blocked) | Observed and counted (not blocked) |
