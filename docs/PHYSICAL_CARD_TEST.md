@@ -35,13 +35,13 @@ Try these in order (see also [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md),
 "Worked once, now `already_active`").
 
 ```bash
-sudo systemctl restart gatepath-netns-helper   # SIGTERM -> unconditional teardown
+sudo systemctl restart gatepath-netns-helper   # normally tears down; if cleanup already hung, only stops the helper, after a delay
 ip netns list                                   # still lists gatepath? continue:
 sudo ip netns pids gatepath | xargs -r sudo kill
 sudo ip netns del gatepath
 ```
 
-The restart is the primary fix: the helper handles SIGTERM
+Try the restart first: unless its cleanup has already hung, the helper handles SIGTERM
 (`wait_for_shutdown` in `desktop/gatepath-netns-helper/src/bin/gatepath-netns-helper.rs`)
 and calls `shutdown_teardown` (`src/service.rs:766`). `ip netns del` alone is not
 enough while any process (wpa_supplicant, DHCP client, runner) is still inside the
@@ -57,10 +57,11 @@ ip -br link            # ... and appears here
 nmcli device status
 ```
 
-Also relevant: the helper tears down by itself if the app disappears from the
+Also relevant: the helper is meant to tear down by itself if the app disappears from the
 bus (name-watch), and 30 s after the portal process exits if no
-`TeardownCaptive` arrives (`src/backstop.rs`). A hung-but-alive session
-therefore has a bounded window; record how long it actually took.
+`TeardownCaptive` arrives (`src/backstop.rs`). Both paths
+can hang today ([BLOCKERS.md](BLOCKERS.md#open)), so expect these cases to fail until that
+is fixed. Until then a hung session has no time limit; record what happened.
 
 If the radio still does not return, reboot. The netns and its processes are not
 persistent, and the helper does not write NetworkManager state (`docs/SECURITY_MODEL.md` l.814), so your saved

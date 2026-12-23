@@ -85,8 +85,8 @@ Concretely, the privileged helper:
 Gatepath is **not** another resident daemon competing with your always-on
 stack. The helper is D-Bus-activated on demand, the compartment exists only
 during sign-in, and the whole thing is idle (or absent) the rest of the time.
-Its authority is deliberately tiny: move *the* captive interface, tear it down —
-it cannot touch the VPN, the routing table, other interfaces, or other apps.
+Its job is deliberately tiny: move *the* captive interface, tear it down. Its
+interface offers nothing that changes the VPN, other interfaces, or other apps.
 
 ---
 
@@ -105,9 +105,10 @@ namespace and the portal browser is the *only* process there:
 
 - **The browser cannot reach the VPN or your protected stack.** The `tun`/`wg`
   device and everything else live in the host namespace, which the browser has
-  no handle on. It physically has no route inward. A compromised portal page
-  cannot pivot from the browser into your real traffic, because there is no
-  path to pivot along.
+  no handle on. That covers ordinary page traffic. It does not contain a browser
+  exploit: the window runs as your user with your session bus, so code running in
+  it can ask your other processes to act on the host network (see
+  [`SECURITY_MODEL.md`](SECURITY_MODEL.md)).
 - **Your other programs cannot leak onto the captive network.** With the Wi-Fi
   interface removed from the host namespace, host programs have no
   hostile-network interface to use at all — and the kill switch is still armed
@@ -127,11 +128,16 @@ authenticated, and hands it straight back. You go from "no connectivity" to
 "authenticated, VPN coming up" without your protected programs ever being
 exposed in between. Nothing that was working stops working.
 
-This is also why Gatepath keeps your **kill switch armed the whole time**. The
-naive fix disarms it; Gatepath never does. Your resident programs remain blocked
-from the hostile network throughout — they don't get a chance to leak, because
-the protection is never lowered for them. Only the single browser, in its own
+This is also why, on desktop with the helper, your **kill switch stays armed the
+whole time**. The naive fix disarms it; the helper never does. Your resident
+programs remain blocked from the hostile network throughout, because the
+protection is never lowered for them. Only the single browser, in its own
 compartment, is allowed to talk to the portal.
+
+Android is weaker here. Its own lockdown, "Block connections without VPN", is
+expected to block Gatepath too (untested), so signing in means turning it off.
+Until the VPN reconnects, your other apps are then protected only by the VPN
+app's own kill switch, if it has one that works without that setting.
 
 ### Relationship to the Android model (and an honest design tradeoff)
 
@@ -184,8 +190,8 @@ criticism is wrong":
    attack-surface metric is not lines of code; it is *exposure-time × privilege
    × reachability*. A daemon that runs constantly is exposed constantly.
    Gatepath's helper is D-Bus-activated on demand and the compartment lives only
-   during sign-in — the exposure-time factor is near-zero outside a brief,
-   user-initiated window. Complexity that is **off by default and torn down**
+   during sign-in. The helper process itself then stays idle in the background
+   until you stop it or shut down, reachable only over D-Bus. Complexity that is **off by default and torn down**
    is categorically cheaper than complexity that **runs all the time** behind
    your always-on VPN.
 
@@ -197,13 +203,12 @@ criticism is wrong":
    *narrow and temporary* one. For a strict always-on posture that is a
    favorable trade, not an added one.
 
-3. **The blast radius is bounded by construction.** The helper's authority is
-   intentionally minimal: move the one captive Wi-Fi interface, tear it down.
-   It has no authorization to touch the VPN, the host routing table, other
-   interfaces, `/etc/resolv.conf`, or other apps' traffic. The worst case from a
-   fully compromised helper is **your captive sign-in stops working** — not
-   compromise of your protected stack. That bound is a design goal, validated by
-   the validation/polkit/throttle/fail-closed layers in the helper.
+3. **What it offers is narrow.** The helper's code only moves the one captive Wi-Fi
+   interface and tears it down. Its D-Bus interface offers nothing that changes the
+   VPN, other interfaces, the host's `/etc/resolv.conf`, or other apps' traffic. But it runs
+   as root, so **a full compromise of the helper would be a compromise of the
+   machine**. The validation, polkit, throttle and fail-closed layers exist to make
+   that hard.
 
 4. **The complexity is the price of *not* weakening the global posture.** This
    is the crux of the whole project. You can have "handle captive portals" *or*
@@ -227,19 +232,22 @@ Two Linux tools cover similar ground:
 Both launch a browser in a throwaway profile and point its DNS at the Wi-Fi
 network's DHCP resolver. Captive-browser makes the same core argument as this
 document: the OS portal window is an attack surface, so use a dedicated,
-stateless browser instead. Their own materials describe DNS redirection only;
-neither mentions interface binding or the VPN.
+stateless browser instead. Captive-browser can also bind its traffic to the Wi-Fi
+interface (`bind-device`), but that is off by default, and its documentation
+says it needs `CAP_NET_RAW` or root (Linux 5.7 and later no longer require that).
+Captive-firefox runs Firefox in a firejail sandbox with JIT off, which Gatepath does
+not do. Neither discusses the VPN.
 
 What Gatepath adds:
 
 - **Netns / interface binding on native installs.** Portal traffic is bound to
   the Wi-Fi interface inside a network namespace, so the VPN stays up and
   nothing else leaves through the portal path.
-- **An audit log** of each sign-in.
+- **An audit log** of each sign-in, with [known gaps](BLOCKERS.md#open) on desktop.
 
-In the Flatpak build, interface binding is "No" (see the README capability
-table), so the gap to these tools is smaller there: mostly the throwaway session
-and the audit log.
+The Flatpak alone does not bind to the interface; it needs the host helper for
+that. Without the helper, the gap to these tools is smaller: mostly the throwaway
+session and the audit log.
 
 Other notes: `captive-netns-helper`, the one project found that targets VPN
 routing, looks stale (last commit 2022-04-19). The maintenance status of

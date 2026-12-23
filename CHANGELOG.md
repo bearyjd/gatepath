@@ -40,6 +40,9 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Desktop:** a sign-in page address can no longer make the host helper add
   your username or home directory path to it, which would have sent them to the
   portal.
+- **Android:** the audit log no longer stores the full sign-in address when Gatepath
+  cannot read a host name from it. Entries written by earlier versions may still
+  contain one; check them before sharing diagnostics.
 
 ## [1.2.2] - 2026-12-07
 
