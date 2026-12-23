@@ -11,8 +11,8 @@ The two code-level blockers that gated the desktop **netns isolation** path
 are now **implemented** — see RESOLVED entries below. The privileged exec paths
 are now **validated end-to-end on a `mac80211_hwsim` virtual radio** by
 `tests/e2e-hwsim/` — see BLOCKER-DESK-003 (RESOLVED) below. Remaining:
-physical-card confirmation (#45), plus the documented open-networks-only
-limitation. See [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)
+physical-card confirmation (#45), the documented open-networks-only
+limitation, and the open items below. See [`DESKTOP_NETNS_DEPLOYMENT.md`](DESKTOP_NETNS_DEPLOYMENT.md)
 for the full findings and deployment analysis. The complete native RPM now
 includes the desktop app, helper, runner and required GUI dependencies; Fedora
 CI covers build/install/runtime smoke tests. The sysext still requires the
@@ -47,6 +47,20 @@ Found by reading the code:
   it is still running, so the entry is written with zeros.
 - With the Flatpak, the helper's window and the app probably use different
   `XDG_RUNTIME_DIR` paths, which would also give zeros. This is untested.
+- With the helper, closing the window normally is logged as `portal_completed` even if
+  sign-in did not succeed. Without the helper, `portal_completed` is never written.
+- `portal_domain` can include a user name and password embedded in the portal's URL.
+
+### Open — the desktop VPN warning appears only after the sign-in page closes
+
+When the page opens without isolation and a VPN is detected, `show_vpn_warning` reveals
+a banner on the main window, and the same call replaces that window's content with the
+page. The user sees the warning only afterwards. Found by reading `window.py`.
+
+### Open — Android sign-ins started inside the app are lost if the app is closed
+
+`MainViewModel` has no `onCleared`, so finishing the activity while a page is open
+writes no audit entry. Its 10-minute timer also pauses while the phone sleeps.
 
 ### Open — the desktop helper exposes the portal URL on the local machine
 
@@ -121,9 +135,9 @@ Gates before any code path may call it:
    bus (`systemd --user`), another process's `/proc/<pid>/root`, or a unit
    drop-in left in `/run/user/<uid>/systemd/user`. It can also hold the
    journal's locks (gate 6), since `flock` needs only a readable file.
-6. Before wiring, the journal needs an advisory lock (`fcntl.flock`) held for
-   every read-modify-write and for the pin's lifetime, and recovery must skip
-   entries whose lock is held. Without it two Gatepath instances of the same
+6. **Built, unwired (#249):** `flock`s guard every journal read-modify-write and
+   each pin's lifetime, and recovery skips entries whose lock is held. Tested
+   between processes, not in the running app. Without them two Gatepath instances of the same
    user (two logins on separate session buses) share the journal, and one
    instance's startup recovery would revert the other's live pin.
 7. The NM calls block (5 s timeout each, about ten per read); the wiring must
@@ -168,8 +182,7 @@ BEFORE-WIRING checklist (all required before any code path may call Stage 2):
   pin).
 - Never put an exception object itself in a log line: log its type and the
   D-Bus error name only (`log_nm_error`); messages can echo profile contents.
-- Hold an `flock` on the journal for every read-modify-write and the pin's
-  lifetime; run all NM work in one serial worker thread with an overall time
+- Run all NM work in one serial worker thread with an overall time
   limit, never on the GTK main loop.
 - Re-check the opt-in setting immediately before each pin, and revert live
   pins when the setting is turned off.
@@ -269,8 +282,8 @@ privilege:
   `.github/workflows/desktop.yml`'s `pytest` job now installs all three so
   it runs for real in CI.
 
-**Remaining Rust coverage gap:** the Rust `Ip4Connectivity` read is exercised
-by `tests/e2e-hwsim/` and still lacks a nonprivileged wire test. The manual
+The Rust helper's NetworkManager reads have a nonprivileged wire test too
+(`tests/nm_wire/`, python-dbusmock, run in CI, #252). The manual
 `desktop-hwsim.yml` workflow also runs live D-Bus checks for device lookup
 and the active AP security properties (#217).
 

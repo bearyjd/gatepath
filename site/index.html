@@ -110,7 +110,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
       <p>We tested sign-in on one Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router. An automated test also checks that sign-in traffic doesn't escape onto the VPN.</p></div>
     <div><h3>Linux desktop, preview</h3>
       <p>A small host helper moves the Wi-Fi radio into its own network namespace, and the sign-in window runs in there. The rest of your computer has no Wi-Fi until the session ends.</p>
-      <p>This is proven on virtual Wi-Fi radios. A test on a physical card is still to come, and it supports open networks only.</p></div>
+      <p>This is proven on virtual Wi-Fi radios. A test on a physical card is still to come, and it supports open networks only. We also haven't confirmed sign-in with a real VPN client running: an active VPN can hide the sign-in page from Gatepath.</p></div>
   </div>
   <figure><img src="desktop-sign-in.png" width="888" height="640" alt="Gatepath on Linux showing a hotel guest Wi-Fi sign-in page"><figcaption>Gatepath on Linux with a made-up demo portal, captured without the host helper.</figcaption></figure>
 </div></section>
@@ -123,7 +123,9 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
     <li><b>Insist on a valid certificate</b>Many gateways don't have one, so Gatepath accepts a bad certificate from the portal's own host and its subdomains. Other sites are checked as usual.</li>
     <li><b>Work without setup on Android</b>You must exclude Gatepath in your VPN app. It then stays outside the VPN until you undo that.</li>
     <li><b>Get past Android's “Block connections without VPN”</b>Expect to turn that setting off to sign in. <a href="https://mullvad.net/en/help/split-tunneling-with-the-mullvad-app">Mullvad says</a> it blocks excluded apps too. We haven't tested it. With it off, only your VPN app's own kill switch protects other apps until the VPN reconnects, so turn it back on afterwards.</li>
-    <li><b>Guarantee isolation on Linux</b>Without the helper there is none. If the helper refuses, for example on a password-protected network, the page can still open on your normal route. Gatepath warns you only if it detects a VPN.</li>
+    <li><b>Guarantee isolation on Linux</b>Without the helper there is none. If the helper refuses, for example on a password-protected network, the page can still open on your normal route, and the page itself doesn't say so.</li>
+    <li><b>Stay open for long</b>Sign-in pages are meant to close after 10 minutes, even if you're still using them.</li>
+    <li><b>Get past strict Private DNS</b>It can block some sign-in pages. Set it to Automatic while you sign in.</li>
     <li><b>Help if you don't use a VPN all the time</b>Your system's own sign-in window is probably fine.</li>
   </ul>
 </div></section>
@@ -135,7 +137,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
       <ol><li>Download <code>app-release.apk</code> from the <a href="https://github.com/bearyjd/gatepath/releases/latest">latest release</a> and install it.</li><li>In your VPN app, exclude Gatepath. The setting is often called split tunnelling. Expect to turn off Android's “Block connections without VPN” while you sign in. <a href="#limits">What that costs</a>.</li><li>If you like, <a href="https://github.com/bearyjd/gatepath/blob/main/docs/howto/android-default-sign-in-app.md">make Gatepath your sign-in app</a>. Read the warning there first.</li></ol>
       <p>It isn't in an app store yet, so you install updates yourself.</p></div>
     <div id="linux"><h3>Linux desktop, preview</h3>
-      <p>On Fedora, <a href="https://github.com/bearyjd/gatepath/blob/main/desktop/README.md#native-fedora-installation">build and install the RPM</a>. It includes the app and the host helper that isolates the page. On Bazzite and similar systems, build it in a Fedora toolbox and layer it.</p>
+      <p>On Fedora, <a href="https://github.com/bearyjd/gatepath/blob/main/desktop/README.md#native-fedora-installation">build and install the RPM</a>. It includes the app and the host helper that isolates the page. On Bazzite and similar systems, build it in a Fedora toolbox and layer it. We haven't tested that route.</p>
       <p>There is also a helper image. The <a href="https://github.com/bearyjd/gatepath/blob/main/docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have">deployment guide</a> lists what your system must already have to use it.</p>
       <p>The Flatpak on the release page is the app alone. It works, but <strong>it doesn't isolate anything on its own</strong>.</p></div>
   </div>
@@ -144,9 +146,9 @@ footer .in{display:flex;flex-wrap:wrap;gap:8px 24px}footer span{margin-right:aut
 
 <section class="band" id="questions"><div class="in">
   <h2>Questions</h2>
-  <details open><summary>Why does the Linux version need a root helper?</summary><p>Moving a Wi-Fi radio between network namespaces needs that privilege. The helper starts on demand, asks for an administrator password, handles only the captive Wi-Fi radio, and gives the radio back when the session ends. It may ask for the password again to do that. It is still extra privileged code, and the <a href="https://github.com/bearyjd/gatepath/blob/main/docs/RATIONALE.md">rationale</a> argues both sides.</p></details>
-  <details><summary>How is this different from captive-browser?</summary><p>captive-browser opens a clean browser that uses the Wi-Fi network's own DNS server. Gatepath also ties the page's traffic to the Wi-Fi itself. On Linux that needs the host helper.</p></details>
-  <details><summary>What does Gatepath send on its own?</summary><p>A connectivity check to a Google address on Android or an Ubuntu address on Linux, and a few extra diagnostic checks, which can include one DNS query to Cloudflare. On Android those run each time the app detects a sign-in page; on Linux, only when you ask. The <a href="https://github.com/bearyjd/gatepath/blob/main/docs/SECURITY_MODEL.md#what-gatepath-itself-sends">security model lists each one</a>.</p></details>
+  <details open><summary>Why does the Linux version need a root helper?</summary><p>Moving a Wi-Fi radio between network namespaces needs that privilege. The helper starts on demand, asks for an administrator password, handles only the captive Wi-Fi radio, and gives the radio back when the session ends. It may ask for the password again to do that. If the 10-minute limit is reached while the page is open, Wi-Fi stays off until you answer or close the page. The helper then stays idle in the background. It is still extra privileged code, and the <a href="https://github.com/bearyjd/gatepath/blob/main/docs/RATIONALE.md">rationale</a> argues both sides.</p></details>
+  <details><summary>How is this different from captive-browser?</summary><p>captive-browser opens a clean browser that uses the Wi-Fi network's own DNS server. It can also bind its traffic to the Wi-Fi, but that is off by default and needs extra privileges. Gatepath always binds the sign-in page on Android. On Linux, its host helper gives the page a separate network namespace.</p></details>
+  <details><summary>What does Gatepath send on its own?</summary><p>A connectivity check to a Google address on Android or an Ubuntu address on Linux, and a few extra diagnostic checks, which can include one DNS query to Cloudflare. On Android those run each time the app suspects a sign-in page; on Linux, only when you ask. The <a href="https://github.com/bearyjd/gatepath/blob/main/docs/SECURITY_MODEL.md#what-gatepath-itself-sends">security model lists each one</a>.</p></details>
   <details><summary>Does it work on GrapheneOS?</summary><p>It worked on the one phone we tested, a Pixel running GrapheneOS.</p></details>
   <details><summary>Does this website track me?</summary><p>The page has no scripts, cookies or outside fonts. It is hosted on GitHub, which handles your request like any web host.</p></details>
 </div></section>

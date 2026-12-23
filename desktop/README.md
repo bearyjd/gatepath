@@ -18,8 +18,8 @@ WebKitGTK window in a dedicated network namespace.
   and ends the attempt.
   [Desktop security model](../docs/SECURITY_MODEL.md#desktop-specific-limitations-be-explicit)
 - If the HTTP probe finds the portal and the helper is unavailable or refuses,
-  Gatepath can use the host's normal route. It warns before opening that
-  unconfined window when it detects a VPN.
+  Gatepath can use the host's normal route. If it detected a VPN, it shows
+  a warning, but you see it only after the sign-in page closes.
 
 ## Portal sessions
 
@@ -33,9 +33,9 @@ WebKitGTK window in a dedicated network namespace.
 
 ## Desktop limitations
 
-- The native app and Flatpak can both use an installed, reachable host
-  helper. The helper moves the captive Wi-Fi radio into a dedicated network
-  namespace and runs the portal window there. This has been validated with
+- The native app can use an installed host helper. The Flatpak is allowed to as
+  well, but we have not tested that. The helper moves the captive Wi-Fi radio into a dedicated network
+  namespace and runs the portal window there. The helper itself has been validated with
   `mac80211_hwsim` for open captive networks. Physical Wi-Fi-card confirmation
   is pending.
 - Without a reachable helper, a full-tunnel VPN can prevent the unconfined
@@ -49,7 +49,7 @@ WebKitGTK window in a dedicated network namespace.
 
 - GNOME Platform 49 (via Flatpak)
 - GTK 4 + libadwaita
-- WebKit2GTK 6.0 (preferred) or 4.1
+- WebKitGTK 6.0 (the GTK 4 build; WebKit2GTK 4.1 does not work)
 - GLib 2.80.1 or later (or a distro backport of the CVE-2024-34397 fix): older
   GLib does not stop other local processes from spoofing the NetworkManager
   signals the portal monitor listens to. The effect is bounded to extra

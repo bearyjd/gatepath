@@ -253,8 +253,8 @@ polkit reads **actions** only from read-only `/usr/share` — a polkit
 ### Recommendation
 
 For a security daemon that holds `CAP_NET_ADMIN` and moves your NIC, **prefer
-Option B (systemd-sysext) as the primary path on Bazzite**, with **Option A
-(layered RPM) as the close, more-conventional alternative**:
+Option B (systemd-sysext) on Bazzite if the host already has the app and its
+requirements**, and **Option A (layered RPM) otherwise**:
 
 - Choose **sysext** if the host app/runtime is already installed and your priority is *avoiding rpm-ostree layering and
   rebase friction* — a very Bazzite-aligned priority. It keeps the hardcoded
@@ -384,8 +384,8 @@ and Gatepath can open the page on the normal route without isolation:
 - PyGObject, `dasbus` 1.7 or later, GTK 4, libadwaita and WebKitGTK 6.0
 - NetworkManager, systemd and polkit
 
-The RPM (Option A) declares all of these, so on Fedora Atomic systems layering it
-with `rpm-ostree install` is the simpler route.
+The RPM (Option A) declares all of these, so it is the simpler route unless the host
+already has them. It is not a release download: build it with `packaging/build-rpm.sh`.
 
 ### Install (on the target box, as root)
 

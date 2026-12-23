@@ -19,15 +19,15 @@
 
 Hotel, airport and cafe Wi-Fi blocks everything until you click "I agree" on its
 page. Your VPN can't connect through that block, and its kill switch won't let
-you reach the page. So most people turn the VPN off, and every app on the device
-is exposed to a network they don't trust.
+you reach the page. If you turn the VPN off to sign in, every app on the device is
+exposed to a network you don't trust.
 
 On Android, and on Linux with the host helper, Gatepath opens the sign-in page in
 a temporary compartment on the captive Wi-Fi. It wipes cookies, cache and storage
 when you close it. Gatepath never changes your VPN's settings. On Android you
 exclude Gatepath in your VPN app yourself.
 
-<p align="center"><img src="docs/assets/how-it-works.svg" alt="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Everything else stays with your VPN." width="880"></p>
+<p align="center"><img src="docs/assets/how-it-works.svg" alt="On Android, and on Linux with the host helper: Gatepath's sign-in window runs in a temporary compartment that uses the captive Wi-Fi. Other apps are not moved into it: on Android they rely on your VPN app's kill switch until the VPN reconnects, and on Linux the rest of the computer has no Wi-Fi until you finish." width="880"></p>
 
 If you don't run an always-on VPN, you probably don't need Gatepath. Your
 system's own sign-in window is fine.
@@ -38,20 +38,24 @@ system's own sign-in window is fine.
 |---|---|---|
 | **Maturity** | The more complete app | Preview |
 | **How it isolates** | Binds its own traffic to the captive Wi-Fi, and checks the binding each time | A host helper moves the Wi-Fi radio into its own network namespace |
-| **What you must set up** | Exclude Gatepath in your VPN app, and keep Android's "Block connections without VPN" off ([why](#what-it-does-not-do)) | Install the host helper. Without it there is **no isolation** |
+| **What you must set up** | Exclude Gatepath in your VPN app. If you use Android's "Block connections without VPN", expect to turn it off while you sign in and back on afterwards ([why](#what-it-does-not-do)) | Install the host helper. Without it there is **no isolation** |
 | **Tested on** | One Pixel running GrapheneOS, with Tailscale and TorGuard, on a test router ([results](docs/TESTING_ANDROID.md#physical-results-2026-12-06-to-2026-12-07)), plus an emulator leak test in CI | Virtual Wi-Fi radios only. A physical card test is [still pending](https://github.com/bearyjd/gatepath/issues/45) |
 | **Networks** | Captive Wi-Fi | With the helper, open captive Wi-Fi only, not password-protected |
 
 Sign-in pages are meant to close after 10 minutes and be recorded in a local audit
 log. Desktop has [known gaps](docs/BLOCKERS.md#open) in both. On Android, a page has
-no log entry if the system kills the app while it is open.
+no log entry if the system kills the app while it is open, or if you opened it inside
+Gatepath and then closed the app. In version 1.2.2 and earlier, sign-ins opened from
+Android's own notification have no time limit and are not logged.
 
 Neither app has an account.
 
 ## Install
 
 Gatepath is not in an app store yet. Downloads are on the
-[latest release](https://github.com/bearyjd/gatepath/releases/latest).
+[latest release](https://github.com/bearyjd/gatepath/releases/latest). Gatepath does not
+update itself, and only the latest release gets security fixes, so check that page now
+and then.
 
 **Android 10 or later**
 
@@ -63,16 +67,18 @@ Gatepath is not in an app store yet. Downloads are on the
 
 - **With isolation, on Fedora:** [build and install the RPM](desktop/README.md#native-fedora-installation).
   It includes the app and the helper, and DNF installs what they need. On image-based
-  Fedora systems such as Bazzite, build it in a Fedora toolbox and layer it with
-  `rpm-ostree install`.
+  Fedora systems such as Bazzite, build it in a Fedora toolbox, layer it with
+  `rpm-ostree install`, then reboot. CI tests the DNF route; we have not tested this one.
 - **Helper only, for hosts that already have the rest:** `gatepath-netns-helper.raw` is
   the helper as a systemd sysext for x86-64. The host itself must already have
   [everything it needs](docs/DESKTOP_NETNS_DEPLOYMENT.md#what-the-host-must-already-have).
-- **Without isolation:** `gatepath.flatpak` is the app alone, on your normal network
-  route. It is allowed to use the helper if the host has it and its
+- **Without isolation:** `gatepath.flatpak` (x86-64) is the app alone, on your normal
+  network route. Install it with `flatpak install --user ./gatepath.flatpak` and start it
+  with `flatpak run com.ventouxlabs.Gatepath`. It is allowed to use the helper if the host has it and its
   requirements, but we have not tested that.
 
-The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers each route.
+The [desktop deployment guide](docs/DESKTOP_NETNS_DEPLOYMENT.md) covers the RPM and the
+helper image.
 Every release file is signed with cosign:
 [how to verify a download](docs/RELEASING.md#4-verify-release-provenance-cosign).
 
@@ -102,12 +108,13 @@ Every release file is signed with cosign:
 - **Strict Private DNS can block portals** that are reached by hostname.
 - **On desktop, having the helper does not guarantee isolation.** If it refuses, for
   example on a password-protected network or if you cancel the password prompt,
-  Gatepath can still open the page on your normal route. It warns you only if it
-  detects a VPN. The exception is the offer to sign in behind a VPN, which stops
+  Gatepath can still open the page on your normal route, and the page itself doesn't
+  say so. If Gatepath detected a VPN, its main window shows a warning after you close
+  the page. The exception is the offer to sign in behind a VPN, which stops
   instead.
 - **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
-  radio belongs to the compartment until you finish. The helper asks for an
-  administrator password to start, and may ask again to give the Wi-Fi back. The
+  radio belongs to the compartment until you finish. The helper is a small
+  system service that runs as root. It asks for an administrator password to start, and may ask again to give the Wi-Fi back. The
   10-minute limit may not take effect until you answer.
 - **On desktop without the helper,** the page uses the normal route. An active
   VPN can stop it loading or hide the portal from Gatepath. With the helper,
