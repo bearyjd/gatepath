@@ -54,7 +54,7 @@ release notes.
 
 ## 3. Cut a release
 
-The version PR prepares Gatepath 1.2.2 with Android version code 6.
+The version PR prepares Gatepath 1.2.3 with Android version code 7.
 
 1. Update each version source in the same PR.
 

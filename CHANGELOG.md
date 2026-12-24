@@ -12,6 +12,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-24
+
 ### Changed
 
 - **Android:** diagnostics, which can send one DNS query to Cloudflare, no longer run
@@ -23,9 +25,9 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
   your VPN app instead of pausing the VPN, and names the "Block connections
   without VPN" setting. Diagnostics now recheck the Wi-Fi when a VPN is up, and
   say the VPN "may be" the cause unless Android refused Gatepath's connection.
-- **Desktop:** the main window no longer suggests pausing your VPN. Diagnostics
+- **Desktop:** the waiting screen no longer suggests pausing your VPN. Diagnostics
   and the VPN warning mention pausing only as a last resort. The message after
-  the helper refuses a VPN sign-in offer is unchanged.
+  the helper refuses a VPN sign-in offer still says to pause the VPN.
 
 ### Fixed
 
@@ -504,8 +506,9 @@ from 1.2.0; no application or helper source changed.
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.2...main
-[1.2.2]: https://github.com/bearyjd/gatepath/compare/v1.2.1..v1.2.2
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.3...main
+[1.2.3]: https://github.com/bearyjd/gatepath/compare/v1.2.2...v1.2.3
+[1.2.2]: https://github.com/bearyjd/gatepath/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/bearyjd/gatepath/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bearyjd/gatepath/releases/tag/v1.1.0

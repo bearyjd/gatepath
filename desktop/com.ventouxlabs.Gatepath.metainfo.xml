@@ -51,6 +51,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="1.2.3" date="2026-12-24">
+      <description>
+        <p>Fixes a host helper bug that could leave the computer without Wi-Fi until a restart, if the app crashed or the second administrator prompt was cancelled or answered late.</p>
+        <p>With the host helper, a sign-in page address can no longer make the helper send your username or home folder path to the portal, and the isolated sign-in window can no longer write directly to your home folder.</p>
+        <p>The offer to sign in behind a VPN now appears only when the host helper is available, and the waiting screen no longer suggests pausing your VPN. Other messages can still suggest it.</p>
+      </description>
+    </release>
     <release version="1.2.2" date="2026-12-07">
       <description>
         <p>If a VPN hides a portal from Gatepath's probe and NetworkManager reports captive Wi-Fi, Gatepath can ask to open an isolated sign-in window with the host helper.</p>

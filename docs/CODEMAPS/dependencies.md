@@ -10,7 +10,7 @@
   NM wire-contract test), `PyGObject`/`dasbus` — installed by `desktop.yml`.
   The Rust helper's `tests/nm_wire/` uses the distro `python3-dbusmock` package
   in the same workflow's `rust-helper` job
-- Version: `1.2.2`; native RPM installs the app plus helper/runner. Required
+- Version: `1.2.3`; native RPM installs the app plus helper/runner. Required
   RPM GUI stack: `python3-gobject` (including Cairo), `python3-dasbus>=1.7`,
   GTK4, libadwaita and WebKitGTK 6.0. Fedora CI imports the installed UI/runner
   after installing with optional dependencies disabled and checks the runner's
@@ -47,9 +47,9 @@ NetworkManager (via D-Bus).
 - Compose BOM + ui/graphics/tooling-preview/material3
 - Hilt (`hilt.android` + `ksp` compiler, `hilt.navigation.compose`) — DI
 - `kotlinx.serialization.json`, `kotlinx.coroutines.android`
-- Build: AGP `9.5.2` (built-in Kotlin), compiler plugins `2.4.21`, Gradle
-  `9.9.2`, JDK 21; `compileSdk 37.1`, `targetSdk 35`, `minSdk 29`.
-  App version `1.2.2` (code 6) is set in the app build file. Dependency
+- Build: AGP `9.5.3` (built-in Kotlin), compiler plugins `2.4.21`, Gradle
+  `9.9.4`, JDK 21; `compileSdk 37.1`, `targetSdk 35`, `minSdk 29`.
+  App version `1.2.3` (code 7) is set in the app build file. Dependency
   and Gradle versions come from the version catalog and wrapper.
 - Dependabot-managed groups: `cargo` (desktop helper), `github-actions`, `gradle` (android) —
   see `.github/dependabot.yml`

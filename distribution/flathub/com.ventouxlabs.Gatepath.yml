@@ -19,7 +19,7 @@
 #   2. Select a published desktop release tag and pin `tag` + `commit` below — Flathub
 #      forbids floating branches.
 #   3. Check the metainfo <releases> entry at the chosen tag. The working tree prepares
-#      1.2.2; this draft keeps its placeholder until the distribution tag is selected.
+#      1.2.3; this draft keeps its placeholder until the distribution tag is selected.
 # Resolved: a top-level LICENSE (GPL-3.0-or-later) ships in the repo.
 
 app-id: com.ventouxlabs.Gatepath
