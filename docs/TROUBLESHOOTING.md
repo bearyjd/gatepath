@@ -77,8 +77,7 @@ refusal, returned as a typed D-Bus error
 
 ## Diagnosis findings
 
-The diagnosis panel ships on **both platforms** — Android (`MainScreen`, run
-automatically) and desktop (the **Run diagnostics** button in the monitoring
+The diagnosis panel ships on **both platforms** — Android (`MainScreen`; it runs by itself when the sign-in page can't be opened or fails to load, otherwise press **Run diagnostics** after closing the page, for example when the page shows a server error) and desktop (the **Run diagnostics** button in the monitoring
 window, manual-run today). It runs probes and surfaces the highest-severity
 finding plus a recommended action. The two engines share one **12-cause**
 vocabulary (Android `DiagnosticReport` ↔ desktop `Cause`, kept in sync by a

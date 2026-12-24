@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
                                 onBlockedResource = viewModel::onBlockedResource,
                                 onTlsCertErrorBypassed = viewModel::onTlsCertErrorBypassed,
                                 onCertSummary = viewModel::onCertSummary,
+                                onLoadFailed = viewModel::onPortalLoadFailed,
                                 // 0L is IncidentTracker's own "nothing is current"
                                 // sentinel — not a real incident id.
                                 incidentId = sessionIncidentId.takeIf { it != 0L },

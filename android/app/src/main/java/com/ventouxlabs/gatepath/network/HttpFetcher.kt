@@ -3,7 +3,6 @@ package com.ventouxlabs.gatepath.network
 import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
 import java.net.URL
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -50,7 +49,7 @@ class HttpFetcher {
     ): HttpFetchResult = withContext(Dispatchers.IO) {
         runCatching {
             val u = URL(url)
-            val conn = (if (network != null) network.openConnection(u) else u.openConnection()) as HttpURLConnection
+            val conn = openGatepathConnection(network, u)
             conn.apply {
                 instanceFollowRedirects = false
                 connectTimeout = FETCH_CONNECT_TIMEOUT_MS

@@ -134,11 +134,13 @@ failure `DiagnosisResult` would catch) leaves a trail that can be debugged
 off-device — the file never leaves the device on its own; it is only read
 when the user explicitly shares a diagnostics bundle.
 
-Redaction (default on, same toggle as the rest of the bundle) applies two
+Redaction (default on, same toggle as the rest of the bundle) applies three
 passes to console text: the same known-identifier substitution (SSID,
 gateway IP, portal domain) and IPv4 masking already applied to the diagnosis
-text, plus a generic heuristic that masks long alphanumeric/base64/hex runs
-(≥20 characters) and JWT-shaped strings. The patterns use explicit classes
+text, a generic heuristic that masks long alphanumeric/base64/hex runs (≥20 characters) and
+JWT-shaped strings, and last the sign-in log's own pass (`LogRedaction.redact`), which masks
+MAC addresses in the usual formats and cuts any URL to its scheme and host. A web address
+written without `http://` keeps its path. The patterns use explicit classes
 (ASCII token characters, `\p{Nd}` digits) rather than `\b`/`\d`, so
 Android's regex engine (ICU, where those are Unicode-aware) masks the same
 text the JVM tests check, including an address or token right after a
@@ -171,6 +173,10 @@ bind/fallback error text) is scrubbed by substitution as well, instead of
 depending on that pass. A session-less incident's portal host also reaches
 this set via `IncidentEvidence.portalHost` (from `DnsStrict`, or a `Confined`
 state's portal URL), scrubbed under `--redact` like the rest of it.
+
+A redirect loop in the diagnosis is written as origins only, never full URLs, and with
+redaction on as `host1`, `host2` and so on. In version 1.2.2 and earlier a redacted bundle
+could contain those full URLs, including a MAC address or session token.
 
 The incident-evidence section of the bundle carries one more identifier class
 the passes above don't cover by substitution: a captured TLS certificate's
@@ -233,19 +239,24 @@ is written to disk or sent until the user exports.
 
 Like the console capture, this is best-effort: the redaction is pattern-
 and parser-based, and the timeline lives in memory only (one per network,
-continued while active within 30 minutes, lost if the process dies). Known
-gaps in the backstop, which today only the probe's error text reaches
-unreduced (every URL at a call site goes through `origin` first): a MAC or
-IP whose own characters are percent-encoded, or that directly follows an
-escape left encoded (`%20`); a bare 12-hex MAC after other key names
-(`client_mac=`); lookalike separators (fullwidth colons, `%u003A`); an
-IPv4 address directly after another digit, in any script (`1172.20.9.99`);
-a bare 12-hex MAC used as a URL's scheme
-(`a1b2c3d4e5f6://`), printed like any other scheme; a path outside a
-recognised URL (a relative one, or one after something that is not a
-scheme, such as an IP address) or in a URL with no host (`file:///…`),
-kept as it is; and a query value holding a space of any kind, which ends
-the run that is dropped.
+continued while active within 30 minutes, lost if the process dies).
+
+Known gaps in the backstop, which in this log only the probe's error text reaches
+unreduced (every URL at a call site goes through `origin` first): a MAC written with
+spaces; a MAC or IP whose own characters are percent-encoded, or that directly follows
+an escape left encoded (`%20`); a bare 12-hex MAC after other key names (`client_mac=`);
+lookalike separators (fullwidth colons, `%u003A`); an IPv4 address directly after
+another digit, in any script (`1172.20.9.99`); a bare 12-hex MAC used as a URL's scheme
+(`a1b2c3d4e5f6://`), printed like any other scheme; a path outside a recognised URL (a
+relative one, or one after something that is not a scheme, such as an IP address) or in
+a URL with no host (`file:///…`), kept as it is; and a query value holding a space of
+any kind, which ends the run that is dropped.
+
+A redacted diagnostics bundle sends its console, diagnosis and evidence text through the
+same backstop, after passes of its own. `cutUrls` decodes escapes and drops the rest of
+each URL up to a space or a double quote, and `MAC_LOOSE` also masks a MAC in groups of
+four or six, with underscores, without separators, or after an escape. The other gaps
+above apply to the bundle too.
 
 ## What Gatepath itself sends
 
@@ -256,6 +267,11 @@ requests Gatepath originates on your behalf. Neither kind is the portal page.
 (`connectivitycheck.gstatic.com` on Android, `connectivity-check.ubuntu.com` on desktop)
 to decide whether a network is captive. Debug builds may retarget it so the e2e harness
 can aim at a mock (`AppModule.resolveProbeUrl`); release builds never do.
+
+On Android a second GET to the same address goes out on the default route when the one over
+the Wi-Fi neither found a portal nor validated, to record whether another path has
+internet. If a portal was found, its host name is also looked up over the Wi-Fi. While a network keeps looking captive with no portal found, the check repeats when Android reports the network again: at once if something relevant changed (Android's own captive verdict, your default network, Private DNS), otherwise after a wait that doubles from 5 s to 1 minute
+(`ReprobePolicy`). Version 1.2.2 and earlier had no such limit.
 
 On Android's system sign-in screen (`CaptivePortalActivity`) the probe is also repeated
 while the screen is STARTED and its sign-in watcher is armed, which happens only when the
@@ -279,9 +295,10 @@ range can trigger it. See
 membership in one place (Android `DiagnosticModule`, desktop `diag_context.default_engine()`).
 Some probes only read cached or context state; the rest issue network requests.
 
-*Android* (ten probes; four read cached state and send nothing). Runs each time the
-app flags a network as captive-suspected, even if sign-in then opens normally, and never on
-a healthy network. The other six
+*Android* (ten probes; four read cached state and send nothing). Runs when
+the app flags a network as captive but cannot open its sign-in page, when a page opened
+inside the app fails to load, or when you press "Run diagnostics"; never on a healthy
+network. Version 1.2.2 and earlier also ran it each time a sign-in page opened normally. The other six
 issue, at most:
 
 - one GET re-running the connectivity check over the captive Wi-Fi, only when a VPN is up,
@@ -321,6 +338,9 @@ without re-fetching. Beyond that connectivity GET, the four network probes issue
 > already require.** Cloudflare learns your current IP and that you resolved the
 > connectivity-check hostname: in practice, that a device at that address is behind a
 > captive portal right now. No device, user, SSID, or portal identifier is attached.
+> On Android that holds only after version 1.2.2: until then every request Gatepath made
+> itself carried Android's default `User-Agent`, which names the phone model and OS build.
+> They now send the fixed one AOSP's own captive check uses (`GENERIC_USER_AGENT`).
 >
 > It is not Gatepath's only third-party contact — the connectivity probe in §1 above
 > reaches Google's `connectivitycheck.gstatic.com`, as the operating system's own captive

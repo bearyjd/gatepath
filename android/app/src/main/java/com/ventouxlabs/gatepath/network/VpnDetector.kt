@@ -71,7 +71,7 @@ object VpnDetector {
 
     private fun checkTailscaleFullTunnel(): Boolean {
         return runCatching {
-            val conn = URL(TAILSCALE_STATUS_URL).openConnection() as java.net.HttpURLConnection
+            val conn = openGatepathConnection(network = null, URL(TAILSCALE_STATUS_URL))
             conn.connectTimeout = TAILSCALE_CONNECT_TIMEOUT_MS
             conn.readTimeout = TAILSCALE_READ_TIMEOUT_MS
             conn.requestMethod = "GET"

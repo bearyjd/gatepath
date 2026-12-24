@@ -149,7 +149,7 @@ object DiagnosticsBundle {
         appendLine()
 
         appendLine("--- Latest diagnosis ---")
-        val diagText = renderDiagnosis(diagnosis)
+        val diagText = renderDiagnosis(diagnosis, redact)
         appendLine(if (redact) redactDiagnosisText(diagText, entries, evidence) else diagText)
         appendLine()
 
@@ -218,6 +218,24 @@ object DiagnosticsBundle {
     )
     private val LONG_TOKEN = Regex("""(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*(?![A-Za-z0-9_-])""")
 
+    private val MAC_COLON_OR_DOT = Regex(
+        """(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}(?![0-9A-Fa-f])|""" +
+            """(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Fa-f.])""",
+    )
+
+    /**
+     * MAC addresses [LogRedaction] leaves alone: any run of exactly 12 hex
+     * digits (in JSON, or after a key such as `client_mac=`), groups of four or
+     * six (`aabb-ccdd-eeff`, `aabbcc-ddeeff`), underscores, and one right
+     * after an escape such as `%20`. It can hide an ordinary 12-digit id, which
+     * a file the user is told is redacted can afford.
+     */
+    private val MAC_LOOSE = Regex(
+        """(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{2}))""" +
+            """(?:[0-9A-Fa-f]{2}(?:[:_-][0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{4}(?:[._-][0-9A-Fa-f]{4}){2}|""" +
+            """[0-9A-Fa-f]{6}[_-][0-9A-Fa-f]{6}|[0-9A-Fa-f]{12})(?![0-9A-Za-z])""",
+    )
+
     /**
      * Console text gets the known-identifier/IPv4 scrub first, then the
      * generic token pass. Order matters: LONG_TOKEN matches any 20+ char
@@ -227,10 +245,14 @@ object DiagnosticsBundle {
      * fragment. Running known-identifier first is safe because its
      * replacement is the literal "REDACTED" (8 chars), below the 20-char
      * LONG_TOKEN threshold, so it isn't re-matched by the generic pass.
+     * [maskAddresses] comes last for the same reason: a MAC address with
+     * dashes, or an escape it decodes, can sit inside a token, and what is left
+     * on either side would be too short to be masked. A MAC with colons or dots
+     * goes first instead, or a token in front would take its first digits.
      */
     private fun redactConsoleText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence?): String {
-        val knownMasked = redactDiagnosisText(text, entries, evidence)
-        return knownMasked.replace(JWT, REDACTED).replace(LONG_TOKEN, REDACTED)
+        val knownMasked = maskKnown(text, entries, evidence).replace(MAC_COLON_OR_DOT, "[mac]")
+        return maskAddresses(knownMasked.replace(JWT, REDACTED).replace(LONG_TOKEN, REDACTED))
     }
 
     private fun redactEntry(entry: AuditEntry): AuditEntry = entry.copy(
@@ -253,7 +275,66 @@ object DiagnosticsBundle {
      * [IncidentEvidence.fallbackError] independently echoes would have
      * nothing in `known` to match against and would leak.
      */
-    private fun redactDiagnosisText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence? = null): String {
+    private fun redactDiagnosisText(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence? = null): String =
+        maskAddresses(maskKnown(text, entries, evidence))
+
+    /** Line by line: MAC addresses, and whatever URL a message quotes, cut to its origin. */
+    private fun maskAddresses(text: String): String =
+        text.split('\n').joinToString("\n") { LogRedaction.redact(cutUrls(it)).replace(MAC_LOOSE, "[mac]") }
+
+    /** `\u002F` and the other escapes of a URL's delimiters, then any backslashes in front of a slash. */
+    private fun unescapeJson(line: String): String {
+        var text = line
+        for (c in "/:?#") {
+            val escape = "\\u00" + c.code.toString(16)
+            text = text.replace(escape, c.toString(), ignoreCase = true)
+        }
+        val out = StringBuilder(text.length)
+        for (c in text) {
+            if (c == '/') while (out.endsWith('\\')) out.setLength(out.length - 1)
+            out.append(c)
+        }
+        return out.toString()
+    }
+
+    /**
+     * Drops everything after the host of each URL, and every other query or
+     * fragment, up to a space, a double quote or an angle bracket.
+     * [LogRedaction] also stops at quotes and parentheses, which a URL may
+     * contain, and does not know the `http:\/\/` that JSON encoders write.
+     * Escapes are decoded first, so that an encoded URL is cut the same way.
+     */
+    private fun cutUrls(line: String): String {
+        val text = LogRedaction.decodeDelimiterEscapes(unescapeJson(line))
+        val out = StringBuilder(text.length)
+        var inHost = false
+        var cutting = false
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isWhitespace() || c == '"' || c == '<' || c == '>') {
+                inHost = false
+                cutting = false
+            } else if (cutting) {
+                i++
+                continue
+            } else if (!inHost && text.startsWith("://", i)) {
+                out.append("://")
+                inHost = true
+                i += 3
+                continue
+            } else if (c == '?' || c == '#' || (inHost && c in "/'()")) {
+                cutting = true
+                continue
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString()
+    }
+
+    /** The named identifiers and bare IP literals of [redactDiagnosisText]. */
+    private fun maskKnown(text: String, entries: List<AuditEntry>, evidence: IncidentEvidence?): String {
         val known = buildSet {
             for (e in entries) {
                 e.ssid?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -314,14 +395,14 @@ object DiagnosticsBundle {
             else -> null
         }
 
-    private fun renderDiagnosis(diagnosis: DiagnosisResult?): String {
+    private fun renderDiagnosis(diagnosis: DiagnosisResult?, redact: Boolean): String {
         if (diagnosis == null) return "(no diagnosis captured)"
         return buildString {
-            appendLine("top_finding: ${renderReport(diagnosis.top)}")
+            appendLine("top_finding: ${renderReport(diagnosis.top, redact)}")
             appendLine("recommended_action: ${renderAction(diagnosis.recommended)}")
             append("all_findings:")
             for (check in diagnosis.checks) {
-                append("\n  - ${check.probeName}: ${renderReport(check.report)}")
+                append("\n  - ${check.probeName}: ${renderReport(check.report, redact)}")
             }
         }
     }
@@ -410,7 +491,7 @@ object DiagnosticsBundle {
         else -> fingerprint
     }
 
-    private fun renderReport(r: DiagnosticReport): String = when (r) {
+    private fun renderReport(r: DiagnosticReport, redact: Boolean): String = when (r) {
         is DiagnosticReport.Healthy ->
             "Healthy"
         is DiagnosticReport.VpnBlocking ->
@@ -430,11 +511,39 @@ object DiagnosticsBundle {
         is DiagnosticReport.NoDnsServers ->
             "NoDnsServers"
         is DiagnosticReport.PortalRedirectLoop ->
-            "PortalRedirectLoop(chain=${r.chain.joinToString(" -> ")})"
+            "PortalRedirectLoop(chain=${renderChain(r.chain, redact)})"
         is DiagnosticReport.ClockSkew ->
             "ClockSkew(skewSeconds=${r.skewSeconds})"
         is DiagnosticReport.Inconclusive ->
             "Inconclusive(errors=${r.probeErrors.joinToString("; ")})"
+    }
+
+    /**
+     * Never the URLs: a portal's carry the MAC address and session token in
+     * their path and query. Origins are enough to follow the loop; with
+     * [redact] each host becomes `hostN`, the same number for the same host.
+     */
+    private fun renderChain(chain: List<String>, redact: Boolean): String {
+        val origins = chain.map { LogRedaction.origin(it) }
+        val hops = if (!redact) origins else {
+            val hosts = origins.mapNotNull(::hostOfOrigin).distinct()
+            origins.map { origin ->
+                // A placeholder such as "(relative URL)" names no host.
+                val host = hostOfOrigin(origin) ?: return@map origin
+                val (scheme, authority) = origin.split("://", limit = 2)
+                "$scheme://host${hosts.indexOf(host) + 1}${authority.drop(host.length)}"
+            }
+        }
+        val repeats = chain.indexOf(chain.lastOrNull())
+        return hops.joinToString(" -> ") + if (repeats in 0 until chain.lastIndex) " (back to hop ${repeats + 1})" else ""
+    }
+
+    /** The host in a [LogRedaction.origin] result, lowercase and without the port; null if there is none. */
+    private fun hostOfOrigin(origin: String): String? {
+        if ("://" !in origin) return null
+        val authority = origin.substringAfter("://").lowercase()
+        // An IPv6 host has colons of its own, inside brackets.
+        return if (authority.startsWith("[")) authority.substringBefore("]") + "]" else authority.substringBefore(":")
     }
 
     private fun renderAction(a: RecommendedAction): String = when (a) {

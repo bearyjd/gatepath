@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val TAG = "GatepathMonitor"
@@ -105,9 +107,8 @@ class CaptivePortalMonitor(
             .build()
 
         val ioScope = CoroutineScope(Dispatchers.IO)
-        // Networks we have probed (or have a probe in flight for) — prevents
-        // capability churn from queueing dozens of probes for the same net.
-        val probed = java.util.concurrent.ConcurrentHashMap.newKeySet<Network>()
+        // Keeps capability churn from probing the same network over and over.
+        val reprobe = ReprobePolicy<Network>(SystemClock::elapsedRealtime)
         // Networks whose bound probe actually found the portal. Used to gate
         // both NetworkValidated (success signal) and CaptiveNetworkLost
         // (don't emit Lost for non-captive networks the caller never cared about).
@@ -125,8 +126,26 @@ class CaptivePortalMonitor(
         // only when this transitions, so logcat isn't drowned in churn.
         val lastCaps = java.util.concurrent.ConcurrentHashMap<Network, Pair<Boolean, Boolean>>()
 
-        fun probeAndEmit(network: Network) {
-            if (!probed.add(network)) return
+        fun probeAndEmit(network: Network, caps: NetworkCapabilities) {
+            // Tries again with the network as it is now; a no-op once it is gone or validated.
+            fun recheck() {
+                val now = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: return
+                if (now.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !now.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ) {
+                    probeAndEmit(network, now)
+                }
+            }
+            val run = reprobe.begin(network, reprobeState(network, caps))
+            if (run == null) {
+                val waitMs = reprobe.retryIn(network) ?: return
+                ioScope.launch {
+                    delay(waitMs)
+                    reprobe.retryDue(network)
+                    recheck()
+                }
+                return
+            }
             ioScope.launch {
                 Log.d(TAG, "Probing network $network (bind path)")
                 val bindResult = processBinding.borrow(network) {
@@ -135,6 +154,7 @@ class CaptivePortalMonitor(
                 if (bindResult is ProbeResult.Validated) {
                     // Capability said NOT validated; the Wi-Fi itself answered 204. Not an incident.
                     Log.d(TAG, "Network $network probed validated despite NOT_VALIDATED capability")
+                    reprobe.finished(run, settled = true)
                     return@launch
                 }
                 // The default-route probe is evidence, never the decision: it
@@ -175,8 +195,7 @@ class CaptivePortalMonitor(
                 incidents.add(network)
                 Log.i(TAG, "Captive incident on $network: bound=${bindResult::class.simpleName}")
                 trySend(NetworkEvent.CaptiveIncident(network, inputs, ProbePath.BOUND_WIFI, diagnostics))
-                // Allow re-probing on the next capability change unless we found the portal.
-                if (bindResult !is ProbeResult.Portal) probed.remove(network)
+                if (reprobe.finished(run, settled = bindResult is ProbeResult.Portal)) recheck()
             }
         }
 
@@ -227,16 +246,16 @@ class CaptivePortalMonitor(
                         Log.d(TAG, "Network $network observed validated, no portal")
                         trySend(NetworkEvent.NetworkObservedNoPortal(network))
                     }
-                    probed.remove(network)
+                    reprobe.forget(network)
                     return
                 }
                 // INTERNET present but NOT validated → likely captive. Probe it.
-                probeAndEmit(network)
+                probeAndEmit(network, caps)
             }
 
             override fun onLost(network: Network) {
                 Log.d(TAG, "Network lost: $network")
-                probed.remove(network)
+                reprobe.forget(network)
                 lastCaps.remove(network)
                 reportedNoPortal.remove(network)
                 captive.remove(network)
@@ -261,6 +280,18 @@ class CaptivePortalMonitor(
             ioScope.cancel()
         }
     }
+
+    /**
+     * What could change the answer of a probe that found no portal: Android's own
+     * captive verdict, the network Gatepath's traffic uses by default (a VPN
+     * starting or stopping, or Gatepath being excluded from one), and Private DNS.
+     */
+    private fun reprobeState(network: Network, caps: NetworkCapabilities): Any = listOf(
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+        runCatching { connectivityManager.activeNetwork }.getOrNull(),
+        runCatching { connectivityManager.getLinkProperties(network) }.getOrNull()
+            ?.let { it.isPrivateDnsActive to it.privateDnsServerName },
+    )
 
     /**
      * Resolve the portal hostname through THIS network's resolver. Under strict

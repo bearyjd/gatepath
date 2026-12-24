@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ventouxlabs.gatepath.audit.AuditLog
 import com.ventouxlabs.gatepath.audit.sessionAuditEntry
+import com.ventouxlabs.gatepath.diag.DiagnosisTrigger
 import com.ventouxlabs.gatepath.diag.CertSummary
 import com.ventouxlabs.gatepath.diag.DiagnosisResult
 import com.ventouxlabs.gatepath.diag.DiagnosticEngine
@@ -320,7 +321,25 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
-        runDiagnosticEngine(begun.id, event.network, event.diagnostics)
+        if (DiagnosisTrigger.onIncident(state)) {
+            runDiagnosticEngine(begun.id, event.network, event.diagnostics)
+        } else {
+            engineJob?.cancel()
+        }
+    }
+
+    /**
+     * The sign-in page did not load: find out why. Uses the monitor's snapshot,
+     * not a fresh one: that would be taken on the main thread, where the
+     * Tailscale request always fails.
+     */
+    fun onPortalLoadFailed() {
+        val id = _sessionIncidentId.value
+        val running = engineJob?.isActive == true
+        if (!DiagnosisTrigger.onLoadFailure(id, incidents.currentId, diagnosis.value != null, running)) return
+        val network = incidents.suspectedNetwork ?: return
+        val diagnostics = incidents.lastDiagnostics ?: return
+        runDiagnosticEngine(id, network, diagnostics)
     }
 
     /**
@@ -346,6 +365,8 @@ class MainViewModel @Inject constructor(
      */
     private fun runDiagnosticEngine(id: Long, network: Network, diagnostics: NetworkDiagnostics) {
         engineJob?.cancel()
+        // The emulator test fails if this appears during a normal sign-in.
+        Log.i(TAG, "Running diagnostics on $network")
         engineJob = viewModelScope.launch {
             val ctx = ProbeContext(
                 networkId = diagnostics.networkId,

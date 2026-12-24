@@ -126,6 +126,123 @@ class DiagnosticsBundleTest {
         assertFalse("portal domain must not leak via the diagnosis text", out.contains("portal.example.com"))
     }
 
+    private val portalUrl = "http://login.vendor.example/guest/sid-7f3a?mac=AA-BB-CC-11-22-33&token=s3cr3t"
+
+    /** One of every report type, each text field holding a portal URL and both MAC shapes. */
+    private fun reportsQuotingAPortal(): List<DiagnosticReport> {
+        val text = "failed at $portalUrl for aa:bb:cc:11:22:33"
+        return listOf(
+            DiagnosticReport.Healthy,
+            DiagnosticReport.VpnBlocking(text, isFullTunnel = true, confirmed = true),
+            DiagnosticReport.DnsHijack(text, text, text),
+            DiagnosticReport.PrivateDnsBlocking(text),
+            DiagnosticReport.HttpProxyBlocking(text),
+            DiagnosticReport.SandboxedWebView(1, text),
+            DiagnosticReport.HttpsOnlyCaptive(text),
+            DiagnosticReport.CellularFallback(true),
+            DiagnosticReport.NoDnsServers,
+            DiagnosticReport.PortalRedirectLoop(listOf(portalUrl, "https://other.example/x?token=s3cr3t", portalUrl)),
+            DiagnosticReport.ClockSkew(5),
+            DiagnosticReport.Inconclusive(listOf(text, text)),
+        )
+    }
+
+    @Test
+    fun `no report type leaks a portal url or mac address into a redacted bundle`() {
+        // A type added later must be added above.
+        assertEquals(DiagnosticReport::class.java.permittedOrNestedNames(), reportsQuotingAPortal().map { it.javaClass.simpleName }.toSet())
+        for (report in reportsQuotingAPortal()) {
+            val diagnosis = DiagnosisResult(report, listOf(ProbeCheck("p", report)), RecommendedAction.NoActionAvailable)
+            val out = DiagnosticsBundle.build(meta, listOf(entry()), diagnosis, redact = true).lowercase()
+            for (secret in listOf("aa:bb:cc", "aa-bb-cc", "s3cr3t", "sid-7f3a")) {
+                assertFalse("$secret leaked by ${report.javaClass.simpleName}: $out", secret in out)
+            }
+        }
+    }
+
+    private fun Class<*>.permittedOrNestedNames(): Set<String> =
+        declaredClasses.filter { isAssignableFrom(it) }.map { it.simpleName }.toSet()
+
+    @Test
+    fun `a redirect loop keeps its shape without its urls in both modes`() {
+        val loop = DiagnosticReport.PortalRedirectLoop(listOf(portalUrl, "https://other.example/x?token=s3cr3t", portalUrl))
+        val diagnosis = DiagnosisResult(loop, emptyList(), RecommendedAction.NoActionAvailable)
+        val redacted = DiagnosticsBundle.build(meta, emptyList(), diagnosis, redact = true)
+        assertTrue(redacted, "http://host1 -> https://host2 -> http://host1 (back to hop 1)" in redacted)
+        assertFalse(redacted, "vendor.example" in redacted || "other.example" in redacted)
+        val full = DiagnosticsBundle.build(meta, emptyList(), diagnosis, redact = false)
+        assertTrue(full, "http://login.vendor.example -> https://other.example -> http://login.vendor.example" in full)
+        assertFalse(full, "s3cr3t" in full || "AA-BB" in full)
+    }
+
+    @Test
+    fun `a redacted loop numbers hosts, whatever their scheme or port`() {
+        fun render(vararg chain: String) = DiagnosticsBundle.build(
+            meta, emptyList(),
+            DiagnosisResult(DiagnosticReport.PortalRedirectLoop(chain.toList()), emptyList(), RecommendedAction.NoActionAvailable),
+            redact = true,
+        ).lineSequence().first { it.startsWith("top_finding") }.substringAfter("chain=")
+        assertEquals(
+            "http://host1 -> https://host1 -> http://host1:8080 -> http://host1 (back to hop 1))",
+            render("http://p.example/a", "https://P.example/a", "http://p.example:8080/a", "http://p.example/a"),
+        )
+        assertEquals("(relative URL) -> http://host1 -> (unparseable URL))", render("/login", "http://p.example/", "http://b.example/y|2"))
+    }
+
+    private fun redactedConsole(message: String): String =
+        DiagnosticsBundle.build(meta, emptyList(), diagnosis = null, consoleEntries = listOf(consoleEntry(message)), redact = true)
+
+    @Test
+    fun `a mac address or an escape inside a token does not expose the rest of it`() {
+        for (token in listOf(
+            "sid7f3a91c2-AA-BB-CC-11-22-33-1719239911",
+            "guest-7f3a9c-AA-BB-CC-11-22-33-k9x2q7",
+            "mac=aabbcc112233ghjkmnpq77",
+            "0a1b2c3d4e5f6a7b8c9d-AA:BB:CC:11:22:33",
+            "AAAAAAAA%2FBBBBBBBBBBBBBBBBBB",
+        )) {
+            val out = redactedConsole("tok $token")
+            for (part in listOf("7f3a", "k9x2q7", "ghjkmnpq77", "BB:CC", "0a1b2c", "BBBBBB")) {
+                assertFalse("$token: $out", part in out)
+            }
+        }
+    }
+
+    @Test
+    fun `redact masks a mac address without separators, in json, or after an escape`() {
+        for (message in listOf(
+            "{\"mac\":\"aabbccddeeff\",\"x\":1}", "client_mac=aabbccddeeff", "clientMac: AABBCCDDEEFF",
+            "joined aabbccddeeff", "client aabb-ccdd-eeff x", "/guest/aabb-ccdd-eeff", "aabbcc-ddeeff", "aa_bb_cc_dd_ee_ff",
+            "/login/aabbccddeeff?t=1", "client%20aa:bb:cc:dd:ee:ff", "client%20aabbccddeeff",
+        )) {
+            val out = redactedConsole(message).lowercase()
+            assertFalse("$message: $out", "aabbccddeeff" in out.filter { it.isLetterOrDigit() })
+        }
+    }
+
+    @Test
+    fun `redact cuts a whole url, whatever it contains`() {
+        for (message in listOf(
+            "Location: http://p.example/g?x=(tok-9)&t=s3cr3t", "http://p.example/g/John's/s3cr3t",
+            "{\"u\":\"http:\\/\\/p.example\\/g\\/s3cr3t\"}", "/g?x=(a)&t=s3cr3t", "http://p.example#(a)s3cr3t",
+            "go http%3A%2F%2Fp.example%2Fg%3Fx=(tok)&t=s3cr3t end", "go /r/http%3A%2F%2Fp.example%2Fg%2FJohn's%2Fs3cr3t end",
+            "go /g%3Fx=(a)&t=s3cr3t end", "{\"u\":\"http:\\u002F\\u002Fp.example\\u002Fg\\u002Fs3cr3t\"}",
+            "{\\\"u\\\":\\\"http:\\\\\\/\\\\\\/p.example\\\\\\/s3cr3t\\\"}",
+        )) {
+            assertFalse(message, "s3cr3t" in redactedConsole(message))
+        }
+        val kept = redactedConsole("loading http://p.example/a then \"http://q.example:8080/b\" failed")
+        assertTrue(kept, "loading http://p.example then \"http://q.example:8080\" failed" in kept)
+    }
+
+    @Test
+    fun `redact masks a mac address and cuts a url in a console message`() {
+        val message = "client AA-BB-CC-11-22-33 aa:bb:cc:11:22:33 at $portalUrl"
+        val out = DiagnosticsBundle.build(meta, emptyList(), diagnosis = null, consoleEntries = listOf(consoleEntry(message)), redact = true)
+        assertTrue(out, "client [mac] [mac] at" in out)
+        assertFalse(out, "s3cr3t" in out || "sid-7f3a" in out)
+    }
+
     @Test
     fun `an unknown portal domain does not scrub that word elsewhere`() {
         val diagnosis = DiagnosisResult(
