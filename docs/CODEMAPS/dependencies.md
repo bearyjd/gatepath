@@ -47,8 +47,8 @@ NetworkManager (via D-Bus).
 - Compose BOM + ui/graphics/tooling-preview/material3
 - Hilt (`hilt.android` + `ksp` compiler, `hilt.navigation.compose`) — DI
 - `kotlinx.serialization.json`, `kotlinx.coroutines.android`
-- Build: AGP `9.5.2` (built-in Kotlin), compiler plugins `2.4.21`, Gradle
-  `9.9.2`, JDK 21; `compileSdk 37.1`, `targetSdk 35`, `minSdk 29`.
+- Build: AGP `9.5.3` (built-in Kotlin), compiler plugins `2.4.21`, Gradle
+  `9.9.4`, JDK 21; `compileSdk 37.1`, `targetSdk 35`, `minSdk 29`.
   App version `1.2.3` (code 7) is set in the app build file. Dependency
   and Gradle versions come from the version catalog and wrapper.
 - Dependabot-managed groups: `cargo` (desktop helper), `github-actions`, `gradle` (android) —
