@@ -24,6 +24,15 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Fixed
 
+- **Android:** a sign-in page that asks "leave this page?" could keep itself open after
+  its session ended, and use your VPN or mobile data from then on.
+- **Android:** one bad certificate on an embedded image or script covered a working
+  sign-in page with "Sign-in page blocked for safety".
+- **Android:** cookies left by a sign-in page that Android killed in the background are
+  now wiped before the next page loads.
+- **Android:** closing the app with a sign-in page open is now normally recorded in the
+  audit log. An entry can still be missing if Android kills the app, which swiping it
+  away can cause.
 - **Desktop:** the root helper could hang and leave the computer without Wi-Fi until
   a restart, if the app crashed or the second administrator prompt was cancelled or
   answered more than 30 seconds after the sign-in page closed.

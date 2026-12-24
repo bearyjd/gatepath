@@ -34,6 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
@@ -508,11 +510,9 @@ class MainViewModel @Inject constructor(
     private fun startSessionTimeout() {
         timeoutJob = viewModelScope.launch {
             delay(SESSION_TIMEOUT_MS)
-            val current = _session.value
-            if (current is PortalSession.Active) {
+            if (_session.value is PortalSession.Active) {
                 Log.d(TAG, "Session timed out after 10 minutes")
-                val next = sessionManager.timeout(current, utcNow())
-                _session.value = next
+                val next = _session.updateAndGet { sessionManager.timeout(it, utcNow()) }
                 writeAuditLog(next)
                 resetSessionIncidentState(SessionIncidentState.TerminalTransition.Timeout)
             }
@@ -522,9 +522,7 @@ class MainViewModel @Inject constructor(
     fun onDismiss() {
         timeoutJob?.cancel()
         timeoutJob = null
-        val current = _session.value
-        val next = sessionManager.dismiss(current, utcNow())
-        _session.value = next
+        val next = _session.updateAndGet { sessionManager.dismiss(it, utcNow()) }
         writeAuditLog(next)
         resetSessionIncidentState(SessionIncidentState.TerminalTransition.Dismissed)
         // The confinement card deliberately stays on screen: the user can press
@@ -544,22 +542,24 @@ class MainViewModel @Inject constructor(
             Log.d(TAG, "NetworkValidated received but session not Active (was $current)")
             return
         }
-        val next = sessionManager.completePortal(current, utcNow())
-        _session.value = next
+        val next = _session.updateAndGet { sessionManager.completePortal(it, utcNow()) }
         writeAuditLog(next)
         resetSessionIncidentState(SessionIncidentState.TerminalTransition.SignInSucceeded)
     }
 
+    // These atomic updates, and those that end a session, matter: requests are
+    // counted on a WebView thread, and a plain read and write there could put a
+    // session back to Active just after it ended.
     fun onBlockedNavigation() {
-        _session.value = sessionManager.recordBlockedNavigation(_session.value)
+        _session.update(sessionManager::recordBlockedNavigation)
     }
 
     fun onBlockedResource() {
-        _session.value = sessionManager.recordBlockedResource(_session.value)
+        _session.update(sessionManager::recordBlockedResource)
     }
 
     fun onTlsCertErrorBypassed() {
-        _session.value = sessionManager.recordTlsCertErrorBypassed(_session.value)
+        _session.update(sessionManager::recordTlsCertErrorBypassed)
     }
 
     /**
@@ -590,13 +590,13 @@ class MainViewModel @Inject constructor(
     private fun handleClose(requestedReason: CloseReason, errorMsg: String = "") {
         timeoutJob?.cancel()
         timeoutJob = null
-        val current = _session.value
-        val next = if (requestedReason == CloseReason.ERROR) {
-            sessionManager.error(current, utcNow(), errorMsg)
-        } else {
-            sessionManager.dismiss(current, utcNow())
+        val next = _session.updateAndGet {
+            if (requestedReason == CloseReason.ERROR) {
+                sessionManager.error(it, utcNow(), errorMsg)
+            } else {
+                sessionManager.dismiss(it, utcNow())
+            }
         }
-        _session.value = next
         writeAuditLog(next)
         resetSessionIncidentState(SessionIncidentState.TerminalTransition.NetworkClosed)
     }
@@ -619,15 +619,22 @@ class MainViewModel @Inject constructor(
         // validated or lost network is conditional on that network still being
         // the suspected one, so reading incidents.confinement.value here would
         // not reliably report "unconfined" for precisely the confined sessions.
-        val entry = sessionAuditEntry(
-            session = finalState,
-            vpn = VpnDetector.detect(),
-            confined = sessionIncidentState.value.wasConfined,
-        )
-
-        viewModelScope.launch {
-            AuditLog.append(entry)
+        val confined = sessionIncidentState.value.wasConfined
+        // Not tied to viewModelScope, which is already cancelled when this runs
+        // from onCleared. No Tailscale request: it is slow enough to lose the
+        // entry if the process dies, and it never worked here (it was made on
+        // the main thread, which Android refuses).
+        AuditLog.appendDetached {
+            sessionAuditEntry(finalState, VpnDetector.detect(askTailscale = false), confined)
         }
+    }
+
+    /**
+     * The activity was closed with the sign-in page open: end the session, so it
+     * is logged. Not reached if Android kills the process, as a swipe-away can.
+     */
+    override fun onCleared() {
+        if (_session.value is PortalSession.Active) onDismiss()
     }
 
     /** Keeps the Compose-visible id in lockstep with the pure lifecycle state. */
