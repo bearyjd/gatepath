@@ -75,6 +75,10 @@ pub mod validation;
 #[cfg(test)]
 mod dbus_contract_test;
 
+// Teardown with the real timer and the real name watcher. Test-only.
+#[cfg(test)]
+mod teardown_tests;
+
 /// Request shape for the D-Bus method `SetupCaptiveNetns(interface_name: s)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupCaptiveRequest {

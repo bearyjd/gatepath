@@ -34,19 +34,19 @@ and MAC checks are still pending, as is H1, whether real NetworkManager reports
 `TeardownCaptive` has its own polkit action with `auth_admin_keep`, separate from
 `SetupCaptive`. At the 10-minute limit the app asks the helper to tear down. If
 nobody answers the prompt, the page stays open and the computer stays without Wi-Fi.
-If it is refused, the app does not ask again, and closing the window then leads to the
-hang described below. Found by
+If it is refused, the app does not ask again, and closing the window then gives the
+Wi-Fi back after 30 s. Found by
 reading the code and with a stub helper; the real prompt has not been observed.
 
-### Open — the helper's automatic cleanup can hang, leaving the computer without Wi-Fi
+### Open — a failed automatic teardown is retried at most once or twice
 
-The helper should give the Wi-Fi back by itself when the app disappears from the bus,
-or 30 s after the window exits if no teardown has been authorised by then. That includes
-a teardown the app asked for whose administrator prompt is still open or was cancelled. Both paths (`name_watch.rs`,
-`backstop.rs`) run their cleanup while holding a lock that the cleanup also takes, so
-the helper hangs instead. Reproduced with the real timer and bus watcher but fake
-kernel operations, not on a real card; the existing tests use fakes that hide it. A teardown authorised within those 30 s is not affected. A restart of the computer should give
-the Wi-Fi back.
+If the kernel refuses to delete the namespace after the app has gone, or at the 30 s
+backstop, the helper logs the failure and keeps the session. The Wi-Fi then
+stays in the namespace, and a new session is refused with `already_active`. What tries
+again: the 30 s backstop, if the sign-in window was still open when the app went; quitting
+the app, if it is still running; or restarting the helper. If that fails too, follow
+[If the session wedges](PHYSICAL_CARD_TEST.md#if-the-session-wedges). Found by reading
+the code; no such failure has been observed.
 
 ### Open — some desktop sessions are missing from the audit log or logged with zero counts
 
@@ -254,6 +254,16 @@ future, in-sandbox angle unrelated to DoH: the NetworkMonitor portal's
 ---
 
 ## Resolved
+
+### Resolved 2026-12-23 — The helper's automatic cleanup hung and left the computer without Wi-Fi
+
+In version 1.2.2 and earlier, the 30 s backstop (`backstop.rs`) and the watch for the
+app leaving the bus (`name_watch.rs`) ran their cleanup while holding a lock that the
+cleanup also takes. The helper hung with the Wi-Fi still in the namespace: after a
+crash of the app, or when the second administrator prompt was cancelled or answered
+more than 30 s after the window closed. The unit tests used fakes that hid it.
+`teardown_tests.rs` now covers these paths with the real timer and the real watcher on a
+private bus. They still use fake kernel operations; not confirmed on a real card.
 
 ### Resolved 2026-12-23 — Desktop VPN offers appeared before helper reachability was verified
 

@@ -28,6 +28,7 @@
 //! subsystem misbehaves, an attacker cannot reach privileged code paths
 //! with a malicious interface name.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -129,6 +130,16 @@ pub struct GatepathHelperService<N: NetnsOps, A: Authorizer, C: CaptiveStateChec
     /// Mutex because the D-Bus service handles concurrent calls; this field
     /// is the lock that prevents two concurrent setups racing.
     active: Mutex<Option<String>>,
+    /// Held for a whole teardown, all phases, so that only one runs at a time
+    /// (the app's call, a disconnect, the backstop and SIGTERM can overlap).
+    /// Lock order: this before `active`. Never taken by setup, and never held
+    /// across the polkit check, which can wait on a person for minutes.
+    teardown_lock: Mutex<()>,
+    /// Number of the latest session, bumped under `active` before setup
+    /// installs its watch, so a refused setup uses one up too. Callbacks and
+    /// teardown calls carry the number of the session they belong to, so a
+    /// late one cannot tear down the next session.
+    generation: AtomicU64,
     /// Phase 5b.7: bus name of the sender that opened the active session.
     /// `LaunchPortal` refuses callers whose sender doesn't match this —
     /// prevents one bus client from launching a subprocess inside another
@@ -194,6 +205,8 @@ impl<
             connectivity,
             audit,
             active: Mutex::new(None),
+            teardown_lock: Mutex::new(()),
+            generation: AtomicU64::new(0),
             active_sender: Mutex::new(None),
             active_guard: Mutex::new(None),
             external_exit_cb: Mutex::new(None),
@@ -403,11 +416,14 @@ impl<
         //    the watch can't be installed, undo the kernel ops and return
         //    KernelError — running without an auto-teardown would leak the
         //    netns past UI crashes, which 5b.6 exists to prevent.
+        //    That includes a UI that died during the slow steps above. The
+        //    callback needs `active`, held here, so it waits for setup to end.
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let weak: Weak<Self> = Arc::downgrade(self);
         let sender_for_cb = sender.to_string();
         let cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
             if let Some(strong) = weak.upgrade() {
-                strong.handle_disconnect(&sender_for_cb);
+                strong.handle_disconnect(&sender_for_cb, generation);
             }
         });
         let guard = match self.watcher.watch(sender, cb) {
@@ -416,7 +432,12 @@ impl<
                 tracing::error!(error = %err, "name watch install failed");
                 // Stop wpa_supplicant/DHCP before tearing the netns down.
                 drop(connectivity_session);
-                let _ = self.ops.destroy_netns(NETNS_NAME);
+                if let Err(err) = self.ops.destroy_netns(NETNS_NAME) {
+                    // The radio is still in there. Record a session, though
+                    // the caller gets none, so that shutdown tries again.
+                    tracing::error!(error = %err, "destroy_netns failed while undoing setup");
+                    *active = Some(request.interface_name.clone());
+                }
                 return SetupCaptiveResponse::Refused {
                     reason: RefusalReason::KernelError,
                 };
@@ -447,6 +468,15 @@ impl<
     }
 
     fn teardown_captive_inner(&self, sender: &str) -> TeardownCaptiveResponse {
+        // The session this call is about. The prompt below can stay open while
+        // that one ends and another starts, which an old answer must not end.
+        let requested = {
+            let active = self.active.lock().expect("active mutex poisoned");
+            active
+                .is_some()
+                .then(|| self.generation.load(Ordering::SeqCst))
+        };
+
         if let Err(err) = self.auth.check(ACTION_TEARDOWN_CAPTIVE, sender) {
             tracing::error!(error = %err, "teardown auth check failed");
             // Same policy as setup: a denial is reported as such; only a
@@ -457,21 +487,20 @@ impl<
             };
         }
 
-        // Phase 1 (under the `active` lock): confirm a session is active,
-        // detach the watch guard + backstop, and TAKE the connectivity session
-        // out — without dropping it yet. We deliberately leave `active` = Some
-        // so a concurrent setup is refused (AlreadyActive) while the slow
-        // connectivity stop runs lock-free below.
-        //
-        // Race note: because the lock is released during Phase 2/3, another
-        // teardown-class path (disconnect/backstop) could also pass its
-        // is-active gate in this window. That is benign — the second `take()`
-        // yields `None`, `destroy_netns` is idempotent, and both null `active`
-        // together; the only visible effect is a possible duplicate audit
-        // entry for one logical teardown.
+        // One teardown at a time. Taken only now, so a prompt left open cannot
+        // hold back the automatic paths; if one of them finished first, the
+        // check below answers NotActive.
+        let _one_at_a_time = self.teardown_lock.lock().expect("teardown lock poisoned");
+
+        // Phase 1 (under the `active` lock): confirm a session is active and
+        // TAKE the connectivity session out — without dropping it yet. We
+        // deliberately leave `active` = Some so a concurrent setup is refused
+        // (AlreadyActive) while the slow connectivity stop runs without that
+        // lock. The watch and the backstop stay armed until the netns is gone,
+        // so a failed teardown still has them to fall back on.
         let session = {
             let active = self.active.lock().expect("active mutex poisoned");
-            if active.is_none() {
+            if active.is_none() || !requested.is_some_and(|g| self.is_current(g)) {
                 return TeardownCaptiveResponse::NotActive;
             }
             // Only the session owner may tear it down (same rule as
@@ -485,80 +514,71 @@ impl<
                 Some(owner) if owner == sender => {}
                 Some(_) | None => return TeardownCaptiveResponse::SenderMismatch,
             }
-            // Drop the watch guard BEFORE destroy so the auto-teardown callback
-            // can't race in. Cancel the backstop timer too (5b.8).
-            *self.active_guard.lock().expect("guard mutex poisoned") = None;
-            *self
-                .active_backstop
-                .lock()
-                .expect("backstop mutex poisoned") = None;
             self.active_connectivity
                 .lock()
                 .expect("connectivity mutex poisoned")
                 .take()
         };
 
-        // Phase 2 (DESK-002): stop wpa_supplicant/DHCP with NO lock held — the
-        // kill + reap must not stall every other D-Bus method on `active`. This
-        // runs BEFORE destroy_netns so the processes release their netns
-        // sockets first (a process still pinned would outlive `ip netns del`).
+        // Phase 2 (DESK-002): stop wpa_supplicant/DHCP without `active` held —
+        // the kill + reap must not stall every other D-Bus method. This runs
+        // BEFORE destroy_netns so the processes release their netns sockets
+        // first (a process still pinned would outlive `ip netns del`).
         drop(session);
 
         // Phase 3: destroy the netns, then clear state. On a kernel error we
         // leave `active` = Some so an explicit teardown can be retried.
         match self.ops.destroy_netns(NETNS_NAME) {
             Ok(()) => {
-                let mut active = self.active.lock().expect("active mutex poisoned");
-                *active = None;
-                *self
-                    .active_sender
-                    .lock()
-                    .expect("active_sender mutex poisoned") = None;
+                self.clear_session();
                 TeardownCaptiveResponse::Success
             }
-            Err(_) => TeardownCaptiveResponse::KernelError,
+            Err(err) => {
+                tracing::error!(error = %err, "destroy_netns failed");
+                TeardownCaptiveResponse::KernelError
+            }
         }
     }
 
-    /// Auto-teardown path. Fired by the name watcher when the requesting
-    /// sender's D-Bus connection disconnects without an explicit teardown.
-    /// No PolicyKit check — see module docs in [`crate::name_watch`] for the
-    /// security argument. Idempotent: if an explicit teardown already
-    /// cleared the session, this call is a no-op.
-    fn handle_disconnect(&self, sender: &str) {
-        // Phase 1 (under the `active` lock): confirm active, detach the guard +
-        // backstop (the guard's cancel closure no-ops here — the callback we're
-        // running was already taken), and TAKE the connectivity session out.
-        // Leave `active` = Some during the lock-free stop below.
+    /// Forget the session: state, watch and backstop. The guards' cancel
+    /// closures lock their own callback holders, so no holder may be locked
+    /// while its callback runs (see `backstop.rs`, `name_watch.rs`).
+    fn clear_session(&self) {
+        let mut active = self.active.lock().expect("active mutex poisoned");
+        *active = None;
+        *self
+            .active_sender
+            .lock()
+            .expect("active_sender mutex poisoned") = None;
+        *self.active_guard.lock().expect("guard mutex poisoned") = None;
+        *self
+            .active_backstop
+            .lock()
+            .expect("backstop mutex poisoned") = None;
+    }
+
+    /// Teardown without a caller: no PolicyKit check. A no-op if the session
+    /// is already gone or, with `generation` given, if another session has
+    /// started since. If the kernel refuses, the session is kept, so the
+    /// owner, the owner leaving the bus or a helper restart can try again.
+    /// Audited as `audit_sender`.
+    fn force_teardown(&self, generation: Option<u64>, audit_sender: &str) {
+        let _one_at_a_time = self.teardown_lock.lock().expect("teardown lock poisoned");
         let session = {
             let active = self.active.lock().expect("active mutex poisoned");
-            if active.is_none() {
+            if active.is_none() || generation.is_some_and(|g| !self.is_current(g)) {
                 return;
             }
-            *self.active_guard.lock().expect("guard mutex poisoned") = None;
-            *self
-                .active_backstop
-                .lock()
-                .expect("backstop mutex poisoned") = None;
             self.active_connectivity
                 .lock()
                 .expect("connectivity mutex poisoned")
                 .take()
         };
-
-        // Phase 2 (DESK-002): stop wpa_supplicant/DHCP without holding `active`.
+        // Stop wpa_supplicant/DHCP without holding `active` (DESK-002).
         drop(session);
-
-        // Phase 3: destroy the netns and clear state unconditionally — the
-        // sender is gone, so there is nobody to retry a kernel failure.
         let result = self.ops.destroy_netns(NETNS_NAME);
-        {
-            let mut active = self.active.lock().expect("active mutex poisoned");
-            *active = None;
-            *self
-                .active_sender
-                .lock()
-                .expect("active_sender mutex poisoned") = None;
+        if result.is_ok() {
+            self.clear_session();
         }
 
         let decision = match &result {
@@ -567,8 +587,22 @@ impl<
                 reason: format!("kernel_error: {err}"),
             },
         };
-        let entry = entry_now(AuditAction::AutoTeardown, sender, None, decision);
+        let entry = entry_now(AuditAction::AutoTeardown, audit_sender, None, decision);
         self.audit.append(&entry);
+    }
+
+    /// Whether `generation` is the latest session. Call with `active` held.
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == generation
+    }
+
+    /// Auto-teardown path. Fired by the name watcher when the requesting
+    /// sender's D-Bus connection disconnects without an explicit teardown.
+    /// No PolicyKit check — see module docs in [`crate::name_watch`] for the
+    /// security argument. Idempotent: if an explicit teardown already
+    /// cleared the session, this call is a no-op.
+    fn handle_disconnect(&self, sender: &str, generation: u64) {
+        self.force_teardown(Some(generation), sender);
     }
 
     /// Phase 5b.7: launch a portal subprocess inside the active netns.
@@ -599,12 +633,16 @@ impl<
         request: &LaunchPortalRequest,
         sender: &str,
     ) -> LaunchPortalResponse {
-        // 1. Active session must exist.
-        if self.active.lock().expect("active mutex poisoned").is_none() {
-            return LaunchPortalResponse::Refused {
-                reason: RefusalReason::NoActiveSession,
-            };
-        }
+        // 1. Active session must exist. Its number goes to the exit callback.
+        let generation = {
+            let active = self.active.lock().expect("active mutex poisoned");
+            if active.is_none() {
+                return LaunchPortalResponse::Refused {
+                    reason: RefusalReason::NoActiveSession,
+                };
+            }
+            self.generation.load(Ordering::SeqCst)
+        };
 
         // 2. Caller must be the session owner.
         match self
@@ -650,7 +688,7 @@ impl<
         let weak: Weak<Self> = Arc::downgrade(self);
         let cb: ExitCallback = Arc::new(move |exit: SpawnExit| {
             if let Some(strong) = weak.upgrade() {
-                strong.handle_subprocess_exit(exit);
+                strong.handle_subprocess_exit(exit, generation);
             }
         });
         self.spawner.set_exit_callback(Some(cb));
@@ -672,7 +710,7 @@ impl<
     /// auto-tear-down if `TeardownCaptive` doesn't arrive in time. Does
     /// NOT itself clear `active` — the orchestrator drives `TeardownCaptive`
     /// in the happy path.
-    fn handle_subprocess_exit(self: &Arc<Self>, exit: SpawnExit) {
+    fn handle_subprocess_exit(self: &Arc<Self>, exit: SpawnExit, generation: u64) {
         let decision = if exit.is_clean() {
             AuditDecision::Success
         } else {
@@ -701,10 +739,17 @@ impl<
         // teardown path drops the guard and the timer is cancelled.
         // Otherwise the timer fires fire_backstop_teardown, which audits
         // and force-tears-down.
+        //
+        // Only for the session this window belonged to: a teardown kills the
+        // window, and its exit can arrive after the next session has started.
+        let active = self.active.lock().expect("active mutex poisoned");
+        if active.is_none() || !self.is_current(generation) {
+            return;
+        }
         let weak: Weak<Self> = Arc::downgrade(self);
         let cb: crate::backstop::BackstopCallback = Box::new(move || {
             if let Some(strong) = weak.upgrade() {
-                strong.fire_backstop_teardown();
+                strong.fire_backstop_teardown(generation);
             }
         });
         let guard = self.backstop_timer.schedule(self.backstop_duration, cb);
@@ -718,49 +763,8 @@ impl<
     /// orchestrator hasn't called `TeardownCaptive` within the configured
     /// duration of a subprocess exit. Idempotent: if the orchestrator's
     /// teardown raced in just before the timer, this is a no-op.
-    fn fire_backstop_teardown(&self) {
-        // Phase 1 (under the `active` lock): confirm active, detach backstop +
-        // guard, and TAKE the connectivity session out. The timer thread that
-        // fired us has already exited, so the guard cancel is a no-op. Leave
-        // `active` = Some during the lock-free stop below.
-        let session = {
-            let active = self.active.lock().expect("active mutex poisoned");
-            if active.is_none() {
-                return;
-            }
-            *self
-                .active_backstop
-                .lock()
-                .expect("backstop mutex poisoned") = None;
-            *self.active_guard.lock().expect("guard mutex poisoned") = None;
-            self.active_connectivity
-                .lock()
-                .expect("connectivity mutex poisoned")
-                .take()
-        };
-
-        // Phase 2 (DESK-002): stop wpa_supplicant/DHCP without holding `active`.
-        drop(session);
-
-        // Phase 3: destroy the netns and clear state.
-        let result = self.ops.destroy_netns(NETNS_NAME);
-        {
-            let mut active = self.active.lock().expect("active mutex poisoned");
-            *active = None;
-            *self
-                .active_sender
-                .lock()
-                .expect("active_sender mutex poisoned") = None;
-        }
-
-        let decision = match &result {
-            Ok(()) => AuditDecision::Success,
-            Err(err) => AuditDecision::Refused {
-                reason: format!("kernel_error: {err}"),
-            },
-        };
-        let entry = entry_now(AuditAction::AutoTeardown, "<backstop>", None, decision);
-        self.audit.append(&entry);
+    fn fire_backstop_teardown(&self, generation: u64) {
+        self.force_teardown(Some(generation), "<backstop>");
     }
 
     /// Unconditional teardown for process shutdown (SIGTERM / systemd stop).
@@ -773,7 +777,7 @@ impl<
     /// and panics on a tokio worker — "Cannot start a runtime from within a
     /// runtime"). Audit entries flush on append, so a hard exit loses nothing.
     pub fn shutdown_teardown(&self) {
-        self.fire_backstop_teardown();
+        self.force_teardown(None, "<backstop>");
     }
 
     fn audit_launch(&self, sender: &str, response: &LaunchPortalResponse) {

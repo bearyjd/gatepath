@@ -37,6 +37,8 @@ type CallbackHolder = Arc<Mutex<Option<DisconnectCallback>>>;
 pub enum WatchError {
     #[error("D-Bus signal subscription failed: {0}")]
     DbusFailed(String),
+    #[error("the watched name has already left the bus")]
+    AlreadyGone,
 }
 
 /// Cancellation handle for an installed name watch. Dropping the guard
@@ -52,13 +54,6 @@ impl WatchGuard {
         Self {
             cancel: Some(cancel),
         }
-    }
-
-    /// Sentinel guard used when the watch wasn't actually installed (e.g.
-    /// the watched name had already disconnected and the callback fired
-    /// synchronously). Drop is a no-op.
-    pub fn noop() -> Self {
-        Self { cancel: None }
     }
 }
 
@@ -81,6 +76,9 @@ pub trait NameWatcher: Send + Sync + 'static {
     ///
     /// - [`WatchError::DbusFailed`] if the underlying signal-match
     ///   subscription couldn't be installed.
+    /// - [`WatchError::AlreadyGone`] if `name` had already left the bus. The
+    ///   callback does not run on the calling thread: the caller, which may
+    ///   hold locks the callback needs, must undo its own work.
     fn watch(
         &self,
         name: &str,
@@ -173,7 +171,10 @@ impl NameWatcher for LinuxNameWatcher {
                 if args.new_owner.is_some() {
                     continue;
                 }
-                if let Some(cb) = cb_for_thread.lock().expect("cb mutex").take() {
+                // Release the mutex before running the callback: it drops
+                // this watch's own guard, which locks the same mutex.
+                let cb = cb_for_thread.lock().expect("cb mutex").take();
+                if let Some(cb) = cb {
                     debug!(name = %target_for_thread, "watched name disconnected");
                     cb();
                 }
@@ -189,11 +190,12 @@ impl NameWatcher for LinuxNameWatcher {
         match dbus.name_has_owner(bus_name) {
             Ok(true) => {}
             Ok(false) => {
-                if let Some(cb) = cb_holder.lock().expect("cb mutex").take() {
-                    cancel_flag.store(true, Ordering::SeqCst);
-                    cb();
-                    return Ok(WatchGuard::noop());
-                }
+                // The caller sees the error and undoes its own setup. Running
+                // the callback here instead would re-enter the service while
+                // `setup_captive` still holds its `active` lock.
+                cancel_flag.store(true, Ordering::SeqCst);
+                let _ = cb_holder.lock().expect("cb mutex").take();
+                return Err(WatchError::AlreadyGone);
             }
             Err(e) => {
                 // Couldn't check — trust the signal stream. Log and continue.
