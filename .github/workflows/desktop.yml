@@ -181,6 +181,9 @@ jobs:
         env:
           GATEPATH_DBUSMOCK_PYTHON: /usr/bin/python3
         run: cargo test --test nm_wire -- --include-ignored
+      - name: Teardown tests with the real name watcher (private bus, no root)
+        # #[ignore]d so `cargo test` works without dbus-daemon; here they must run.
+        run: cargo test --lib teardown_tests -- --include-ignored
 
   portal-confinement:
     name: portal WebView unit confinement (real systemd)

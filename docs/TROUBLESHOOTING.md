@@ -163,9 +163,9 @@ A helper entry looks like:
 - **It asks for an admin password twice.** Expected. Opening the isolated window and
   giving the Wi-Fi back are separate permissions, and polkit remembers each only
   briefly (about five minutes). If the 10-minute limit is reached while the window is
-  open, the computer stays without Wi-Fi until you answer. After
-  closing the window, answer within 30 seconds. A late or cancelled answer can leave the
-  computer without Wi-Fi until a restart ([BLOCKERS.md](BLOCKERS.md#open)).
+  open, the computer stays without Wi-Fi until you answer. In version
+  1.2.2 and earlier, answer within 30 seconds of closing the window: a late or cancelled
+  answer can leave the computer without Wi-Fi until a restart.
 - **"This network isn't supported."** `unsupported_security` means the
   password-protected Wi-Fi is outside the desktop namespace helper's scope.
 - **Nothing happens / `backend_unavailable`.** NetworkManager isn't running or

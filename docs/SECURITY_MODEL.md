@@ -21,7 +21,16 @@ session**.
   (`DisposableEffect.onDispose`):
   `CookieManager.removeAllCookies` + `CookieManager.flush` +
   `WebStorage.deleteAllData` + `clearCache(true)` + `clearFormData` +
-  `clearHistory`.
+  `clearHistory`. On Android the closing page's requests are refused until its blank
+  replacement has loaded (2 s at most); the WebView is then destroyed, and 1 s later the
+  shared stores are wiped again unless another sign-in page is open. If the page takes
+  longer than that to go, a last request could follow the phone's default route.
+  The same wipe runs before each session's first load, because a process
+  killed with the page open never reaches the first one; until then, what it left
+  stays in the app's private storage. That load waits for the cookies to be gone, for
+  2 s at most; it does not wait for DOM storage, whose deletion Android does not report.
+- On Android a page cannot stop itself being closed: "leave this page?" is answered yes
+  without asking.
 - Off-domain navigations and tracker subresource requests are **observed and
   counted** (audit log) but **allowed to load**. Captive vendors POST sign-in
   forms to backend hosts (e.g. `n143.network-auth.com`) different from the splash
@@ -74,8 +83,8 @@ session**.
   was opened, not that Android asked for it, and such an app can add entries.
 - **Known gaps:** on desktop, closing an isolated session can wait for an
   administrator prompt, and some sessions are missed by the audit log or logged
-  with zero counts. On Android, a sign-in started inside the app has no entry if the app
-  is closed while the page is open. In version 1.2.2 and earlier, sign-ins opened from
+  with zero counts. On Android, no session has an entry if the process is killed while the page is open, which swiping the app away can cause. In version 1.2.2 and earlier, a sign-in started inside the app also had none if
+  the app was closed with the page open. In version 1.2.2 and earlier, sign-ins opened from
   the notification have no time limit and no entry. See [BLOCKERS.md](BLOCKERS.md).
 
 ### Certificate errors during the captive session (both platforms)
@@ -96,8 +105,10 @@ where an on-path attacker is assumed.
   host and lasts only for the ephemeral session.
 
 Both fail closed: if either host cannot be parsed, the certificate is enforced,
-never bypassed. A refused certificate is surfaced to the user as a warning
-rather than a blank page.
+never bypassed. When the page itself is refused, the user sees a
+warning rather than a blank page. On Android, refused embedded content (an image, a script,
+a form in a frame) is only logged, and so is a refused redirect that no WebView callback
+reported while another page was showing.
 
 **Audit recording.** Both platforms record each bypass in
 `tls_cert_errors_bypassed`. Android counts it in-process. On desktop the portal
