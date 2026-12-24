@@ -27,9 +27,9 @@ WebKitGTK window in a dedicated network namespace.
   resource requests, but allows them so captive portals remain compatible.
 - Wipes all session data (cookies, cache, localStorage) on close.
 - Auto-closes after 10 minutes. With the helper, that waits for a second
-  administrator prompt. After closing the page, answer that prompt within 30 seconds: a
-  late or cancelled answer can leave the computer without Wi-Fi until you restart it
-  ([known bug](../docs/BLOCKERS.md#open)).
+  administrator prompt. In version 1.2.2 and earlier, answer it within 30 seconds of
+  closing the page: a late or cancelled answer can leave the computer without Wi-Fi until
+  you restart it.
 - Writes an append-only audit log to `~/.local/share/gatepath/audit.jsonl`.
   [Some sessions are missed or logged with zero counts](../docs/BLOCKERS.md#open).
 

@@ -118,10 +118,10 @@ Every release file is signed with cosign:
 - **On desktop with the helper, your computer has no Wi-Fi during sign-in.** The
   radio belongs to the compartment until you finish. The helper is a small
   system service that runs as root. It asks for an administrator
-  password to start, and usually again to give the Wi-Fi back. **Answer that second
-  prompt within 30 seconds of closing the page.** If you cancel it or answer late, a
-  [known bug](docs/BLOCKERS.md#open) can leave the computer without Wi-Fi until you
-  restart it. At the 10-minute limit the page stays open until you answer.
+  password to start, and usually again to give the Wi-Fi back. **In version 1.2.2
+  and earlier, answer that second prompt within 30 seconds of closing the page:** if you
+  cancel it or answer late, a bug can leave the computer without Wi-Fi until you restart
+  it. At the 10-minute limit the page stays open until you answer.
 - **On desktop without the helper,** the page uses the normal route. An active
   VPN can stop it loading or hide the portal from Gatepath. With the helper,
   Gatepath can still offer to sign in behind a VPN, but we have not confirmed that

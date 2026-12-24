@@ -101,9 +101,13 @@ impl BackstopTimer for StdThreadBackstop {
             if rx.recv_timeout(duration).is_ok() {
                 return;
             }
-            // Took the callback under the mutex so we don't double-fire
-            // if a cancel races in immediately after the timeout.
-            if let Some(cb) = cb_for_thread.lock().expect("backstop cb mutex").take() {
+            // Take the callback under the mutex so we don't double-fire if a
+            // cancel races in immediately after the timeout, but RELEASE the
+            // mutex before running it: the callback drops this timer's own
+            // guard, whose cancel closure locks the same mutex. (`if let
+            // Some(cb) = lock().take() { cb() }` keeps it locked: hang.)
+            let cb = cb_for_thread.lock().expect("backstop cb mutex").take();
+            if let Some(cb) = cb {
                 cb();
             }
         });
