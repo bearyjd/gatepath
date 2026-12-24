@@ -17,7 +17,7 @@ body:
     id: version
     attributes:
       label: Gatepath version and system version
-      placeholder: Gatepath 1.2.2, Android 16
+      placeholder: Gatepath 1.2.3, Android 16
     validations: {required: true}
   - type: input
     id: vpn

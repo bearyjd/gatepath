@@ -22,7 +22,7 @@
 # Version is supplied by build-rpm.sh (`--define "version <x>"`, read from the
 # committed Cargo.toml) so it can't drift from the crate. Fallback keeps a direct
 # `rpmbuild` invocation working; bump it if you build the spec by hand.
-%{!?version: %global version 1.2.2}
+%{!?version: %global version 1.2.3}
 
 Name:           gatepath-netns-helper
 Version:        %{version}
@@ -166,6 +166,11 @@ install -Dm0644 data/gatepath-helper-audit.logrotate \
 %systemd_postun_with_restart %{name}.service
 
 %changelog
+* Thu Dec 24 2026 Gatepath Contributors - 1.2.3-1
+- Fix automatic cleanup hanging and leaving the computer without Wi-Fi.
+- Stop systemd expanding variables in the sign-in page address.
+- Keep the sign-in window from writing directly to the home directory.
+
 * Mon Dec 07 2026 Gatepath Contributors - 1.2.2-1
 - Offer confined sign-in when NetworkManager detects a captive Wi-Fi behind a VPN.
 - Check that the Wi-Fi MAC survives the namespace move before associating.

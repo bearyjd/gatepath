@@ -19,7 +19,7 @@ App ids (post-rebrand, see the `identity-rename` history): Android/F-Droid
 1. ~~**Add a `LICENSE` file.**~~ **Done** — the canonical GPL-3.0 text ships at
    the repo root as `LICENSE` (the declared license is `GPL-3.0-or-later`).
 2. **Refresh release pins.** The F-Droid draft still targets `v1.0.0` /
-   versionCode 1. Android release preparation sets `1.2.2` / versionCode 6.
+   versionCode 1. Android release preparation sets `1.2.3` / versionCode 7.
    The Flathub draft retains a placeholder source pin. Before submitting either
    recipe, select a published release tag, verify the versions in its source,
    and pin the Flathub source to that tag's full commit.

@@ -12,6 +12,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-24
+
 ### Changed
 
 - **Android:** diagnostics, which can send one DNS query to Cloudflare, no longer run
@@ -504,7 +506,8 @@ from 1.2.0; no application or helper source changed.
 - Desktop DoH-forwarder detection is intentionally not implemented (no D-Bus/portal
   signal exists). See `docs/BLOCKERS.md`.
 
-[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.2...main
+[Unreleased]: https://github.com/bearyjd/gatepath/compare/v1.2.3...main
+[1.2.3]: https://github.com/bearyjd/gatepath/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/bearyjd/gatepath/compare/v1.2.1..v1.2.2
 [1.2.1]: https://github.com/bearyjd/gatepath/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/bearyjd/gatepath/compare/v1.1.0...v1.2.0
