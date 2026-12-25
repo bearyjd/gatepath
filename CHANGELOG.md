@@ -38,6 +38,8 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Android:** Gatepath's own requests no longer name your phone model and Android build.
 - **Android:** a sign-in page that asks "leave this page?" could keep itself open after
   its session ended, and use your VPN or mobile data from then on.
+- **Android:** sign-in pages sized by the height of the screen could look squashed or
+  blank, because the page was told that height was zero.
 - **Android:** one bad certificate on an embedded image or script covered a working
   sign-in page with "Sign-in page blocked for safety".
 - **Android:** cookies left by a sign-in page that Android killed in the background are

@@ -163,6 +163,13 @@ fun GatepathWebView(
         }
         // Keep the light prefers-color-scheme for portal pages in either app theme.
         WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
+            // Without this Compose gives the view WRAP_CONTENT, and WebView then
+            // tells the page that 100vh is 0: a portal laid out by screen height
+            // collapses.
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
             settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = false
