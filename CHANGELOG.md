@@ -60,6 +60,10 @@ detailed status lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ### Security
 
+- **Desktop:** the host helper's D-Bus libraries (zbus, zvariant) are updated past
+  RUSTSEC-2026-0724, -0740 and -0741. Any local user can send the helper a
+  message, and a crafted one could cut it off the bus or use much memory
+  (from the advisories; not reproduced here).
 - **Desktop:** the confined sign-in window can no longer write directly to the
   user's home directory, including Gatepath's own settings and state. Its caches
   go to a private, size-capped area that disappears when the window closes.
