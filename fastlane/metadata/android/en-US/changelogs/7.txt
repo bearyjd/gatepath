@@ -2,6 +2,6 @@
 • Sign-ins from Android's notification now close after 10 minutes and are logged.
 • A sign-in page can no longer outlive its session.
 • Diagnostics no longer run on every sign-in; redacted files hide more addresses.
-• Gatepath's requests no longer name your phone model.
-• If your VPN blocks sign-in, Gatepath suggests excluding it instead of pausing it.
+• Gatepath's own requests no longer name your phone model.
+• If your VPN blocks sign-in, Gatepath suggests excluding Gatepath, not pausing the VPN.
 • A bad certificate on one image no longer blocks a page.
